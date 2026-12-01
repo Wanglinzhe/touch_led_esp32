@@ -160,6 +160,11 @@ static void paint_signal_lock_pattern(esp_lcd_panel_handle_t panel, uint8_t fb_c
     }
 }
 
+esp_err_t waveshare_i2c_bus_init(void)
+{
+    return i2c_master_init_if_needed();
+}
+
 esp_err_t waveshare_rgb_lcd_backlight_on(void)
 {
     esp_err_t ret = i2c_master_init_if_needed();

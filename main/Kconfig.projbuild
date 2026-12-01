@@ -7,6 +7,65 @@ menu "Example Configuration"
             Temporarily route ESP-IDF logs to UART0 and skip the binary STC
             protocol task. Use this only for serial diagnostics on COM17.
 
+    menu "ADC link"
+        choice ADC_LINK
+            prompt "ADC source link"
+            default ADC_LINK_LOWER_I2C
+            config ADC_LINK_LOWER_I2C
+                bool "Lower board (LTC2324 + H7P20), I2C register/FIFO mode"
+            config ADC_LINK_LOWER_I2C_TUNNEL
+                bool "Lower board, legacy STC frames tunneled over I2C"
+            config ADC_LINK_STC_UART
+                bool "Legacy STC32 board on UART0 GPIO43/44"
+        endchoice
+
+        config LOWER_DRDY_GPIO
+            int "Lower board DRDY GPIO (-1 = poll only)"
+            depends on ADC_LINK_LOWER_I2C
+            default 44
+            range -1 48
+            help
+                GPIO44 is the UART2 header RX pin, free once the STC UART link is
+                no longer used. DRDY is active low, open drain on the lower board.
+
+        config LOWER_RATE_DIV
+            int "Lower board RATE_DIV (conversion rate = 2 Msps / (RATE_DIV + 1))"
+            depends on ADC_LINK_LOWER_I2C
+            default 155
+            range 0 65535
+
+        config LOWER_AVG_LOG2
+            int "Lower board averaging, 2^n conversions per output sample"
+            depends on ADC_LINK_LOWER_I2C
+            default 3
+            range 0 8
+            help
+                Default 155 / 3 gives 2 Msps / 156 / 8 = about 1.6 kS/s, which
+                uses about 30% of the 400 kHz bus shared with GT911 touch.
+
+        config LOWER_FIFO_BURST
+            int "FIFO records per I2C burst read (also DRDY threshold)"
+            depends on ADC_LINK_LOWER_I2C
+            default 32
+            range 1 64
+
+        config LOWER_ADC_LSB_NV
+            int "ADC LSB in nanovolts"
+            depends on ADC_LINK_LOWER_I2C
+            default 2000000
+            help
+                LTC2324-12 with the 4.096 V reference: 8.192 V differential span
+                over 4096 codes = 2 mV per LSB. Adjust if REF or resolution changes.
+
+        config LOWER_AFE_GAIN_MILLI
+            int "AFE differential gain x1000"
+            depends on ADC_LINK_LOWER_I2C
+            default 3000
+            help
+                Gain of the fully differential driver in front of the ADC. The UI
+                divides by this so the plot shows input-referred grating volts.
+    endmenu
+
     # Keep optional LVGL asset components disabled for this firmware. These
     # symbols are referenced by managed component manifests during discovery.
     config LV_USE_LIBJPEG_TURBO

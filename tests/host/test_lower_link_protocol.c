@@ -1,0 +1,170 @@
+/*
+ * PC unit test for main/lower_link_protocol.c.
+ *   gcc -std=c11 -Wall -Wextra -Werror -I../../main test_lower_link_protocol.c \
+ *       ../../main/lower_link_protocol.c -o test_lower && ./test_lower
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "lower_link_protocol.h"
+
+static int s_failures;
+
+#define CHECK(cond)                                                         \
+    do {                                                                    \
+        if (!(cond)) {                                                      \
+            fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond); \
+            s_failures++;                                                   \
+        }                                                                   \
+    } while (0)
+
+static void test_crc(void)
+{
+    /* CRC16-CCITT-FALSE check value for "123456789" is 0x29B1. */
+    CHECK(lower_crc16((const uint8_t *)"123456789", 9) == 0x29B1U);
+}
+
+static void test_sign_extend(void)
+{
+    CHECK(lower_sign_extend(0x7FF, 12) == 2047);
+    CHECK(lower_sign_extend(0x800, 12) == -2048);
+    CHECK(lower_sign_extend(0xFFF, 12) == -1);
+    CHECK(lower_sign_extend(0x000, 12) == 0);
+}
+
+static void test_fifo_roundtrip(void)
+{
+    lower_sample_t in[5];
+    lower_sample_t out[LOWER_FIFO_MAX_BURST];
+    uint8_t buffer[LOWER_FIFO_BURST_LEN(LOWER_FIFO_MAX_BURST)];
+    unsigned count = 0;
+    uint32_t seq_state = 0;
+    size_t length;
+    unsigned i;
+
+    for (i = 0; i < 5; i++) {
+        in[i].seq = 100U + i;
+        in[i].ch[0] = (int16_t)(-2048 + (int)i);
+        in[i].ch[1] = (int16_t)(2047 - (int)i);
+        in[i].ch[2] = (int16_t)i;
+        in[i].ch[3] = (int16_t)-1;
+    }
+    length = lower_encode_fifo_burst(in, 5, 8, buffer, sizeof(buffer));
+    CHECK(length == LOWER_FIFO_BURST_LEN(8));
+    CHECK(lower_parse_fifo_burst(buffer, length, 8, out, &count, &seq_state) == LOWER_PARSE_OK);
+    CHECK(count == 5);
+    for (i = 0; i < 5 && i < count; i++) {
+        CHECK(out[i].seq == in[i].seq);
+        CHECK(memcmp(out[i].ch, in[i].ch, sizeof(in[i].ch)) == 0);
+    }
+    CHECK(seq_state == 104U);
+
+    buffer[3] ^= 0x01U;
+    CHECK(lower_parse_fifo_burst(buffer, length, 8, out, &count, &seq_state) == LOWER_PARSE_BAD_CRC);
+    CHECK(count == 0);
+
+    CHECK(lower_parse_fifo_burst(buffer, length - 1U, 8, out, &count, &seq_state) ==
+          LOWER_PARSE_BAD_LENGTH);
+}
+
+static void test_fifo_empty(void)
+{
+    lower_sample_t out[4];
+    uint8_t buffer[LOWER_FIFO_BURST_LEN(4)];
+    unsigned count = 99;
+    uint32_t seq_state = 0;
+    const size_t length = lower_encode_fifo_burst(NULL, 0, 4, buffer, sizeof(buffer));
+
+    CHECK(length == LOWER_FIFO_BURST_LEN(4));
+    CHECK(lower_parse_fifo_burst(buffer, length, 4, out, &count, &seq_state) == LOWER_PARSE_OK);
+    CHECK(count == 0);
+}
+
+static void test_bad_count(void)
+{
+    lower_sample_t out[4];
+    uint8_t buffer[LOWER_FIFO_BURST_LEN(4)];
+    unsigned count = 0;
+    uint32_t seq_state = 0;
+    size_t length = lower_encode_fifo_burst(NULL, 0, 4, buffer, sizeof(buffer));
+    uint16_t crc;
+
+    buffer[0] = 5;  /* more than requested */
+    crc = lower_crc16(buffer, length - 2U);
+    buffer[length - 2U] = (uint8_t)(crc >> 8);
+    buffer[length - 1U] = (uint8_t)crc;
+    CHECK(lower_parse_fifo_burst(buffer, length, 4, out, &count, &seq_state) ==
+          LOWER_PARSE_BAD_COUNT);
+}
+
+static void test_seq_wrap(void)
+{
+    lower_sample_t in[3];
+    lower_sample_t out[3];
+    uint8_t buffer[LOWER_FIFO_BURST_LEN(3)];
+    unsigned count = 0;
+    uint32_t seq_state = 0x0001FFFEU;
+    size_t length;
+
+    memset(in, 0, sizeof(in));
+    in[0].seq = 0xFFFF;
+    in[1].seq = 0x0000;
+    in[2].seq = 0x0001;
+    length = lower_encode_fifo_burst(in, 3, 3, buffer, sizeof(buffer));
+    CHECK(lower_parse_fifo_burst(buffer, length, 3, out, &count, &seq_state) == LOWER_PARSE_OK);
+    CHECK(count == 3);
+    CHECK(out[0].seq == 0x0001FFFFU);
+    CHECK(out[1].seq == 0x00020000U);
+    CHECK(out[2].seq == 0x00020001U);
+}
+
+static void test_latest_and_power(void)
+{
+    lower_sample_t sample = {.seq = 0x12345678U, .ch = {-5, 6, -7, 8}};
+    lower_sample_t decoded;
+    lower_power_t power = {.vbat_mv = 3912, .soc_percent = 77, .charge_state = LOWER_CHG_CHARGING,
+                           .temperature_c = -3, .flags = 0x5A};
+    lower_power_t power_out;
+    uint8_t buffer[32];
+
+    CHECK(lower_encode_latest(&sample, buffer, sizeof(buffer)) == LOWER_LATEST_LEN);
+    CHECK(lower_parse_latest(buffer, LOWER_LATEST_LEN, &decoded) == LOWER_PARSE_OK);
+    CHECK(decoded.seq == sample.seq);
+    CHECK(memcmp(decoded.ch, sample.ch, sizeof(sample.ch)) == 0);
+
+    CHECK(lower_encode_power(&power, buffer, sizeof(buffer)) == LOWER_POWER_LEN);
+    CHECK(lower_parse_power(buffer, LOWER_POWER_LEN, &power_out) == LOWER_PARSE_OK);
+    CHECK(power_out.vbat_mv == 3912 && power_out.soc_percent == 77 &&
+          power_out.charge_state == LOWER_CHG_CHARGING && power_out.temperature_c == -3 &&
+          power_out.flags == 0x5A);
+    buffer[0] ^= 0xFF;
+    CHECK(lower_parse_power(buffer, LOWER_POWER_LEN, &power_out) == LOWER_PARSE_BAD_CRC);
+}
+
+static void test_code_to_uv(void)
+{
+    /* 2 mV LSB, AFE gain 3: 1500 codes = 3.000 V at ADC = 1.000 V at input. */
+    CHECK(lower_code_to_uv(1500, 2000000U, 3000U) == 1000000);
+    CHECK(lower_code_to_uv(-1500, 2000000U, 3000U) == -1000000);
+    CHECK(lower_code_to_uv(2047, 2000000U, 1000U) == 4094000);
+    CHECK(lower_code_to_uv(1, 2000000U, 0U) == 0);
+}
+
+int main(void)
+{
+    test_crc();
+    test_sign_extend();
+    test_fifo_roundtrip();
+    test_fifo_empty();
+    test_bad_count();
+    test_seq_wrap();
+    test_latest_and_power();
+    test_code_to_uv();
+    if (s_failures != 0) {
+        fprintf(stderr, "%d check(s) failed\n", s_failures);
+        return EXIT_FAILURE;
+    }
+    printf("lower_link_protocol: all tests passed\n");
+    return EXIT_SUCCESS;
+}

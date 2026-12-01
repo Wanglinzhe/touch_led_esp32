@@ -2,6 +2,34 @@
 
 This is an ESP-IDF host application for the Waveshare ESP32-S3-Touch-LCD-7. It sends an encrypted `GET_ADC_ONCE` request to the STC32 board every 40 ms and displays the ordered raw ADC11, ADC10, ADC9, and ADC8 values returned by the STC firmware. The LCD draws a live Lissajous trace from those four grating 1 Vpp channels.
 
+## ADC link selection (I2C lower board)
+
+`idf.py menuconfig` → **ADC link** selects the data source:
+
+| Choice | Description |
+| --- | --- |
+| `ADC_LINK_LOWER_I2C` (default) | LTC2324-12 + H7P20 lower board as I2C slave `0x42`, FIFO burst reads triggered by DRDY |
+| `ADC_LINK_LOWER_I2C_TUNNEL` | Same slave, original STC-style frames carried through tunnel registers `0x70/0x71` |
+| `ADC_LINK_STC_UART` | Original STC32 UART protocol described below |
+
+Lower board wiring (3.3 V logic, shares the touch/IO-expander bus at 400 kHz):
+
+| ESP32-S3-Touch-LCD-7 | Lower board |
+| --- | --- |
+| GPIO8 SDA (I2C header) | SDA |
+| GPIO9 SCL (I2C header) | SCL |
+| GPIO44 (UART2 header RX, freed in I2C mode) | DRDY (open-drain, active low) |
+| GND | GND |
+
+Key options: `LOWER_RATE_DIV` / `LOWER_AVG_LOG2` (output rate ≈ 1.6 kS/s by default), `LOWER_FIFO_BURST`, `LOWER_ADC_LSB_NV` (2 mV at 4.096 V reference) and `LOWER_AFE_GAIN_MILLI` (front-end gain, used to show input-referred values). The register map and wire format are in [`main/lower_link_protocol.h`](main/lower_link_protocol.h); the FPGA side is in [`lower_board/`](lower_board/README.md).
+
+Host-side protocol unit test:
+
+```text
+cd tests/host
+gcc -std=c11 -Wall -Wextra -Werror -I../../main test_lower_link_protocol.c ../../main/lower_link_protocol.c -o t && ./t
+```
+
 ## Board and UART assumptions
 
 The project targets `esp32s3` and uses UART0 on GPIO43/GPIO44 at 460800 8N1. On the Waveshare board these signals are available on the UART2 header when the UART selection switch is set to UART2. The official board documentation describes UART2 as the direct UART0 header and UART1 as the CH343 USB-UART path.

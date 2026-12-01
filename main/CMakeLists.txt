@@ -3,6 +3,8 @@ idf_component_register(
         "main.c"
         "adc_debug_protocol.c"
         "lissajous_ui.c"
+        "lower_link_protocol.c"
+        "lower_i2c_link.c"
         "../components/waveshare_rgb_lcd_port.c"
     INCLUDE_DIRS
         "."

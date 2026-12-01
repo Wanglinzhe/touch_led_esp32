@@ -72,4 +72,7 @@ esp_err_t waveshare_esp32_s3_rgb_lcd_init(esp_lv_adapter_tear_avoid_mode_t tear_
 
 esp_err_t waveshare_rgb_lcd_backlight_on(void);
 
+/* Installs I2C0 (GPIO8/9, shared by GT911, CH422G and external devices) once. */
+esp_err_t waveshare_i2c_bus_init(void);
+
 #endif

@@ -24,32 +24,39 @@
 #define PLOT_CENTER_X               (PLOT_WIDTH / 2)
 #define PLOT_CENTER_Y               (PLOT_HEIGHT / 2)
 /*
- * STC ADC reference is 3300 mV over 4095 counts. A grating 1 Vpp sin/cos pair
- * has about a 1000 mV Lissajous radius. The plot edge is 1500 mV on both axes
- * so that circle stays round, large, and unclipped.
+ * Samples arrive as input-referred differential microvolts. A grating 1 Vpp
+ * sin/cos pair measured differentially has about a 1000 mV Lissajous radius.
+ * The plot edge is 1500 mV on both axes so that circle stays round, large,
+ * and unclipped.
  */
-#define ADC_FULL_SCALE_COUNTS       4095
-#define ADC_REF_MV                  3300
-#define LISSAJOUS_EDGE_RADIUS_MV    1500
-#define ADC_DIFFERENCE_FULL_SCALE   (((ADC_FULL_SCALE_COUNTS * LISSAJOUS_EDGE_RADIUS_MV) + \
-                                      (ADC_REF_MV / 2)) / ADC_REF_MV)
+#define LISSAJOUS_EDGE_RADIUS_UV    1500000
 #define UI_REFRESH_PERIOD_MS        20U
-#define UI_EVENT_QUEUE_LENGTH       48U
+#define UI_EVENT_QUEUE_LENGTH       128U
 #define UI_COUNTER_QUEUE_RESERVE    8U
 
 static const char *TAG = "lissajous_ui";
 
+typedef enum
+{
+    UI_EVENT_COUNTERS = 0,
+    UI_EVENT_SAMPLE,
+    UI_EVENT_POWER,
+} ui_event_kind_t;
+
 typedef struct
 {
-    bool has_response;
+    ui_event_kind_t kind;
     bool break_trace;
-    adc_debug_response_t response;
+    bool power_valid;
+    lissajous_sample_t sample;
+    lower_power_t power;
     lissajous_ui_counters_t counters;
 } ui_event_t;
 
 static QueueHandle_t s_event_queue;
 static volatile bool s_paused = false;
 static bool s_trace_gap_pending = false;
+static lissajous_ui_config_t s_config;
 
 static lv_obj_t *s_canvas;
 static lv_obj_t *s_raw_label;
@@ -57,6 +64,7 @@ static lv_obj_t *s_sample_label;
 static lv_obj_t *s_status_label;
 static lv_obj_t *s_counter_label;
 static lv_obj_t *s_metrics_label;
+static lv_obj_t *s_power_label;
 static lv_obj_t *s_pause_button_label;
 static lv_display_t *s_display;
 static uint8_t *s_canvas_buffer;
@@ -83,12 +91,10 @@ static void reset_shape_metrics(void)
     s_shape_metrics.max_y = 0;
 }
 
-static void update_shape_metrics(const adc_debug_response_t *response)
+static void update_shape_metrics(const lissajous_sample_t *sample)
 {
-    const int32_t x_difference =
-        (int32_t)response->adc11 - (int32_t)response->adc10;
-    const int32_t y_difference =
-        (int32_t)response->adc9 - (int32_t)response->adc8;
+    const int32_t x_difference = sample->x_uv;
+    const int32_t y_difference = sample->y_uv;
 
     if (!s_shape_metrics.valid) {
         s_shape_metrics.min_x = x_difference;
@@ -158,18 +164,22 @@ static void update_metrics_label(void)
     y_peak_to_peak = (uint32_t)(s_shape_metrics.max_y - s_shape_metrics.min_y);
     if ((x_peak_to_peak == 0U) || (y_peak_to_peak == 0U)) {
         lv_label_set_text_fmt(s_metrics_label,
-                              "Xpp %6" PRIu32 "\nYpp %6" PRIu32
+                              "Xpp %5" PRIu32 " mV\nYpp %5" PRIu32 " mV"
                               "\nX/Y      --\necc      --",
-                              x_peak_to_peak, y_peak_to_peak);
+                              x_peak_to_peak / 1000U, y_peak_to_peak / 1000U);
         return;
     }
 
     ratio_scaled = (uint32_t)(((uint64_t)x_peak_to_peak * 1000U +
                                (y_peak_to_peak / 2U)) / y_peak_to_peak);
-    major_axis = (x_peak_to_peak > y_peak_to_peak) ?
-                 x_peak_to_peak : y_peak_to_peak;
-    minor_axis = (x_peak_to_peak > y_peak_to_peak) ?
-                 y_peak_to_peak : x_peak_to_peak;
+    /* 0.1 mV units keep (major^2 * 1e6) inside 64 bits for any ADC range. */
+    major_axis = ((x_peak_to_peak > y_peak_to_peak) ?
+                  x_peak_to_peak : y_peak_to_peak) / 100U;
+    minor_axis = ((x_peak_to_peak > y_peak_to_peak) ?
+                  y_peak_to_peak : x_peak_to_peak) / 100U;
+    if (major_axis == 0U) {
+        major_axis = 1U;
+    }
     major_squared = (uint64_t)major_axis * major_axis;
     minor_squared = (uint64_t)minor_axis * minor_axis;
     eccentricity_numerator = (major_squared - minor_squared) * 1000000U;
@@ -177,10 +187,10 @@ static void update_metrics_label(void)
                                            major_squared);
 
     lv_label_set_text_fmt(s_metrics_label,
-                          "Xpp %6" PRIu32 "\nYpp %6" PRIu32
+                          "Xpp %5" PRIu32 " mV\nYpp %5" PRIu32 " mV"
                           "\nX/Y %3" PRIu32 ".%03" PRIu32
                           "\necc %3" PRIu32 ".%03" PRIu32,
-                          x_peak_to_peak, y_peak_to_peak,
+                          x_peak_to_peak / 1000U, y_peak_to_peak / 1000U,
                           ratio_scaled / 1000U, ratio_scaled % 1000U,
                           eccentricity_scaled / 1000U,
                           eccentricity_scaled % 1000U);
@@ -225,35 +235,35 @@ static void clear_plot(void)
     update_metrics_label();
 }
 
-static lv_point_t map_sample(const adc_debug_response_t *response)
+static lv_point_t map_sample(const lissajous_sample_t *sample)
 {
-    const int32_t x_difference = (int32_t)response->adc11 - (int32_t)response->adc10;
-    const int32_t y_difference = (int32_t)response->adc9 - (int32_t)response->adc8;
-    const int32_t radius =
+    const int64_t radius =
         ((PLOT_WIDTH < PLOT_HEIGHT ? PLOT_WIDTH : PLOT_HEIGHT) / 2) - 12;
+    int64_t x;
+    int64_t y;
     lv_point_t point;
 
-    point.x = (lv_coord_t)(PLOT_CENTER_X +
-        (x_difference * radius) / ADC_DIFFERENCE_FULL_SCALE);
-    point.y = (lv_coord_t)(PLOT_CENTER_Y -
-        (y_difference * radius) / ADC_DIFFERENCE_FULL_SCALE);
+    x = PLOT_CENTER_X + ((int64_t)sample->x_uv * radius) / LISSAJOUS_EDGE_RADIUS_UV;
+    y = PLOT_CENTER_Y - ((int64_t)sample->y_uv * radius) / LISSAJOUS_EDGE_RADIUS_UV;
 
-    if (point.x < 1) {
-        point.x = 1;
-    } else if (point.x >= PLOT_WIDTH - 1) {
-        point.x = PLOT_WIDTH - 2;
+    if (x < 1) {
+        x = 1;
+    } else if (x >= PLOT_WIDTH - 1) {
+        x = PLOT_WIDTH - 2;
     }
-    if (point.y < 1) {
-        point.y = 1;
-    } else if (point.y >= PLOT_HEIGHT - 1) {
-        point.y = PLOT_HEIGHT - 2;
+    if (y < 1) {
+        y = 1;
+    } else if (y >= PLOT_HEIGHT - 1) {
+        y = PLOT_HEIGHT - 2;
     }
+    point.x = (lv_coord_t)x;
+    point.y = (lv_coord_t)y;
     return point;
 }
 
-static void draw_sample(const adc_debug_response_t *response)
+static void draw_sample(const lissajous_sample_t *sample)
 {
-    const lv_point_t point = map_sample(response);
+    const lv_point_t point = map_sample(sample);
     if (s_has_previous_point) {
         lv_point_t segment[] = {s_previous_point, point};
         draw_line(lv_color_hex(0x28D7FE), 2, segment, 2);
@@ -264,18 +274,20 @@ static void draw_sample(const adc_debug_response_t *response)
 
 static void update_labels(const ui_event_t *event)
 {
-    const adc_debug_response_t *response = &event->response;
+    const lissajous_sample_t *sample = &event->sample;
     const lissajous_ui_counters_t *counters = &event->counters;
     const char *state = counters->request_pending ? "REQUESTING" : "ONLINE";
 
     lv_label_set_text_fmt(s_raw_label,
-                          "ADC11  %4" PRIu16 "\nADC10  %4" PRIu16
-                          "\nADC9   %4" PRIu16 "\nADC8   %4" PRIu16,
-                          response->adc11, response->adc10,
-                          response->adc9, response->adc8);
-    lv_label_set_text_fmt(s_sample_label, "sample_id  %5" PRIu16, response->sample_id);
+                          "%-6s %6" PRId32 "\n%-6s %6" PRId32
+                          "\n%-6s %6" PRId32 "\n%-6s %6" PRId32,
+                          s_config.raw_names[0], sample->raw[0],
+                          s_config.raw_names[1], sample->raw[1],
+                          s_config.raw_names[2], sample->raw[2],
+                          s_config.raw_names[3], sample->raw[3]);
+    lv_label_set_text_fmt(s_sample_label, "sample_id  %8" PRIu32, sample->sample_id);
     lv_label_set_text_fmt(s_status_label, "%s   status=%u",
-                          state, (unsigned)response->status);
+                          state, (unsigned)sample->status);
     lv_label_set_text_fmt(s_counter_label,
                           "responses %" PRIu32 "\ntimeouts  %" PRIu32
                           "\nCRC       %" PRIu32 "\nformat    %" PRIu32,
@@ -283,6 +295,37 @@ static void update_labels(const ui_event_t *event)
                           counters->timeout_count,
                           counters->crc_error_count,
                           counters->format_error_count);
+}
+
+static const char *charge_state_name(uint8_t state)
+{
+    switch (state) {
+    case LOWER_CHG_CHARGING:
+        return "CHG";
+    case LOWER_CHG_FULL:
+        return "FULL";
+    case LOWER_CHG_FAULT:
+        return "FAULT";
+    default:
+        return "BAT";
+    }
+}
+
+static void update_power_label(const ui_event_t *event)
+{
+    if (s_power_label == NULL) {
+        return;
+    }
+    if (!event->power_valid) {
+        lv_label_set_text(s_power_label, "BAT  ----");
+        return;
+    }
+    lv_label_set_text_fmt(s_power_label, "%s %u.%02uV %u%% %dC",
+                          charge_state_name(event->power.charge_state),
+                          (unsigned)(event->power.vbat_mv / 1000U),
+                          (unsigned)((event->power.vbat_mv % 1000U) / 10U),
+                          (unsigned)event->power.soc_percent,
+                          (int)event->power.temperature_c);
 }
 
 static void update_counter_labels(const lissajous_ui_counters_t *counters)
@@ -339,10 +382,17 @@ static void create_ui(void)
     lv_obj_set_style_bg_color(screen, lv_color_hex(0x02060C), LV_PART_MAIN);
 
     lv_obj_t *title = lv_label_create(screen);
-    lv_label_set_text(title, "STC ADC  Lissajous 1:1");
+    lv_label_set_text(title, s_config.title);
     lv_obj_set_style_text_color(title, lv_color_hex(0xE9F5FF), LV_PART_MAIN);
     lv_obj_set_style_text_font(title, &lv_font_montserrat_20, LV_PART_MAIN);
     lv_obj_set_pos(title, 16, 10);
+
+    if (s_config.show_power) {
+        s_power_label = lv_label_create(screen);
+        lv_label_set_text(s_power_label, "BAT  ----");
+        lv_obj_set_style_text_color(s_power_label, lv_color_hex(0x9BE59B), LV_PART_MAIN);
+        lv_obj_set_pos(s_power_label, 560, 14);
+    }
 
     s_canvas = lv_canvas_create(screen);
     s_canvas_buffer = heap_caps_calloc(1,
@@ -365,7 +415,9 @@ static void create_ui(void)
     lv_obj_set_pos(raw_title, 450, 58);
 
     s_raw_label = lv_label_create(screen);
-    lv_label_set_text(s_raw_label, "ADC11  ----\nADC10  ----\nADC9   ----\nADC8   ----");
+    lv_label_set_text_fmt(s_raw_label, "%-6s   ----\n%-6s   ----\n%-6s   ----\n%-6s   ----",
+                          s_config.raw_names[0], s_config.raw_names[1],
+                          s_config.raw_names[2], s_config.raw_names[3]);
     lv_obj_set_style_text_color(s_raw_label, lv_color_hex(0xE9F5FF), LV_PART_MAIN);
     lv_obj_set_pos(s_raw_label, 450, 84);
 
@@ -394,43 +446,64 @@ static void create_ui(void)
     create_button(screen, "Pause", 550, 2U);
 }
 
-static void apply_ui_event(const ui_event_t *event)
-{
-    if (event->break_trace) {
-        s_has_previous_point = false;
-    }
-
-    if (event->has_response) {
-        if (event->response.status == ADC_DEBUG_STATUS_OK) {
-            draw_sample(&event->response);
-            update_shape_metrics(&event->response);
-            update_metrics_label();
-        } else {
-            s_has_previous_point = false;
-        }
-        update_labels(event);
-        return;
-    }
-
-    update_counter_labels(&event->counters);
-}
-
 static void ui_timer_cb(lv_timer_t *timer)
 {
     ui_event_t event;
+    ui_event_t last_sample_event;
+    bool have_sample = false;
+    bool metrics_dirty = false;
 
     (void)timer;
+    /*
+     * Draw every queued sample, but refresh text labels once per tick. At
+     * FIFO rates of a few kS/s per-sample label updates would starve LVGL.
+     */
     while (xQueueReceive(s_event_queue, &event, 0) == pdTRUE) {
-        apply_ui_event(&event);
+        if (event.break_trace) {
+            s_has_previous_point = false;
+        }
+        switch (event.kind) {
+        case UI_EVENT_SAMPLE:
+            if (event.sample.status == 0U) {
+                draw_sample(&event.sample);
+                update_shape_metrics(&event.sample);
+                metrics_dirty = true;
+            } else {
+                s_has_previous_point = false;
+            }
+            last_sample_event = event;
+            have_sample = true;
+            break;
+        case UI_EVENT_POWER:
+            update_power_label(&event);
+            break;
+        default:
+            update_counter_labels(&event.counters);
+            break;
+        }
+    }
+    if (metrics_dirty) {
+        update_metrics_label();
+    }
+    if (have_sample) {
+        update_labels(&last_sample_event);
     }
 }
 
 esp_err_t lissajous_ui_init(esp_lcd_panel_handle_t panel_handle,
-                            esp_lcd_touch_handle_t touch_handle)
+                            esp_lcd_touch_handle_t touch_handle,
+                            const lissajous_ui_config_t *config)
 {
+    static const lissajous_ui_config_t default_config = {
+        .title = "ADC  Lissajous 1:1",
+        .raw_names = {"CH1", "CH2", "CH3", "CH4"},
+        .show_power = false,
+    };
+
     if (panel_handle == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
+    s_config = (config != NULL) ? *config : default_config;
 
     s_event_queue = xQueueCreate(UI_EVENT_QUEUE_LENGTH, sizeof(ui_event_t));
     if (s_event_queue == NULL) {
@@ -495,9 +568,9 @@ static void enqueue_event(ui_event_t event)
     }
 }
 
-static void submit_event(bool has_response,
+static void submit_event(ui_event_kind_t kind,
                          bool break_trace,
-                         const adc_debug_response_t *response,
+                         const lissajous_sample_t *sample,
                          const lissajous_ui_counters_t *counters)
 {
     if (s_event_queue == NULL || counters == NULL) {
@@ -505,12 +578,12 @@ static void submit_event(bool has_response,
     }
 
     ui_event_t event = {
-        .has_response = has_response,
+        .kind = kind,
         .break_trace = break_trace,
         .counters = *counters,
     };
-    if (response != NULL) {
-        event.response = *response;
+    if (sample != NULL) {
+        event.sample = *sample;
     }
     enqueue_event(event);
 }
@@ -528,14 +601,14 @@ static bool counters_equal(const lissajous_ui_counters_t *left,
 static lissajous_ui_counters_t s_last_counters;
 static bool s_have_counters;
 
-void lissajous_ui_submit_response(const adc_debug_response_t *response,
-                                  const lissajous_ui_counters_t *counters)
+void lissajous_ui_submit_sample(const lissajous_sample_t *sample,
+                                const lissajous_ui_counters_t *counters)
 {
     if (counters != NULL) {
         s_last_counters = *counters;
         s_have_counters = true;
     }
-    submit_event(true, false, response, counters);
+    submit_event(UI_EVENT_SAMPLE, false, sample, counters);
 }
 
 void lissajous_ui_submit_counters(const lissajous_ui_counters_t *counters)
@@ -549,7 +622,7 @@ void lissajous_ui_submit_counters(const lissajous_ui_counters_t *counters)
     }
     s_last_counters = *counters;
     s_have_counters = true;
-    submit_event(false, false, NULL, counters);
+    submit_event(UI_EVENT_COUNTERS, false, NULL, counters);
 }
 
 void lissajous_ui_submit_gap(const lissajous_ui_counters_t *counters)
@@ -559,7 +632,25 @@ void lissajous_ui_submit_gap(const lissajous_ui_counters_t *counters)
     }
     s_last_counters = *counters;
     s_have_counters = true;
-    submit_event(false, true, NULL, counters);
+    submit_event(UI_EVENT_COUNTERS, true, NULL, counters);
+}
+
+void lissajous_ui_submit_power(const lower_power_t *power, bool valid)
+{
+    if (s_event_queue == NULL) {
+        return;
+    }
+    if (uxQueueSpacesAvailable(s_event_queue) < UI_COUNTER_QUEUE_RESERVE) {
+        return;
+    }
+    ui_event_t event = {
+        .kind = UI_EVENT_POWER,
+        .power_valid = valid && (power != NULL),
+    };
+    if (power != NULL) {
+        event.power = *power;
+    }
+    (void)xQueueSend(s_event_queue, &event, 0);
 }
 
 bool lissajous_ui_is_paused(void)
