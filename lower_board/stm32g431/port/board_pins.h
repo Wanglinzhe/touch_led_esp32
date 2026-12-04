@@ -56,7 +56,7 @@
 #define PIN_PWR_J2_PORT         GPIOB
 #define PIN_PWR_J2_EN           GPIO_PIN_5
 #define PIN_PWR_J3_PORT         GPIOA
-#define PIN_PWR_J3_EN           GPIO_PIN_11
+#define PIN_PWR_J3_EN           GPIO_PIN_2
 #define PIN_PWR_FLT_PORT        GPIOB
 #define PIN_PWR_FLT             GPIO_PIN_12
 
@@ -76,7 +76,9 @@
 #define PIN_J3_Q_PORT           GPIOC
 #define PIN_J3_Q                GPIO_PIN_15
 #define PIN_J3_Z_PORT           GPIOA
-#define PIN_J3_Z                GPIO_PIN_12
+#define PIN_J3_Z                GPIO_PIN_3
+
+/* USB 2.0 FS (DFU / CDC debug, top edge USB-C): PA11=USB_DM, PA12=USB_DP */
 
 /* Misc */
 #define PIN_J2_MODE_PORT        GPIOF
