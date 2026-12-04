@@ -281,16 +281,16 @@ def build_design() -> Tuple[List[Part], Dict[str, Tuple[str, Dict[str, Tuple[flo
         "Connector_PinHeader_2.54mm", "PinHeader_1x02_P2.54mm_Vertical",
         "C2883692", "2P DRDY Header to ESP32 GPIO44 (1:DRDY, 2:GND)",
         {"1": "HOST_DRDY", "2": "GND"},
-        94.0, 64.0, 0.0, 340.0, 235.0)
+        94.0, 59.0, 0.0, 340.0, 235.0)
 
     add("J_SWD", "HDR_4P_SWD", "CONN_4P",
         "Connector_PinHeader_2.54mm", "PinHeader_1x04_P2.54mm_Vertical",
         "C2883695", "4P SWD Programming Header (1:3V3, 2:SWDIO, 3:SWCLK, 4:GND)",
         {"1": "V3V3_D", "2": "SWDIO", "3": "SWCLK", "4": "GND"},
-        94.0, 80.0, 0.0, 370.0, 235.0)
+        94.0, 69.0, 0.0, 370.0, 235.0)
 
-    # 4x M3 mounting holes (clear of all connectors)
-    for idx, (mx, my) in enumerate([(22.5, 5.5), (94.0, 6.0), (8.0, 92.0), (88.0, 92.0)], 1):
+    # 4x M3 mounting holes (rectangular grid clear of all connectors on 100x90 mm)
+    for idx, (mx, my) in enumerate([(22.5, 5.5), (94.0, 5.5), (22.5, 84.5), (94.0, 84.5)], 1):
         add(f"H{idx}", "M3", "MH_1P", "MountingHole", "MountingHole_3.2mm_M3_Pad_Via",
             "", "M3 Mounting Hole", {"1": "GND"}, mx, my, 0.0, 395.0, 20.0 + idx * 10.0)
 
@@ -508,8 +508,8 @@ def build_design() -> Tuple[List[Part], Dict[str, Tuple[str, Dict[str, Tuple[flo
         26.0, 74.0, 0.0, 72.0, 272.0)
     add_r("R44", "120R", "J2_A_T", "J2_A_N", 26.0, 64.0, 0.0, 96.0, 262.0, "C22787")
     add_r("R45", "120R", "J2_B_T", "J2_B_N", 26.0, 67.0, 0.0, 96.0, 270.0, "C22787")
-    add_r("R46", "120R", "J2_Z_T", "J2_Z_N", 26.0, 84.0, 0.0, 96.0, 278.0, "C22787")
-    add_r("R47", "10k", "J2_MODE", "V3V3_D", 26.0, 87.0, 0.0, 96.0, 286.0)
+    add_r("R46", "120R", "J2_Z_T", "J2_Z_N", 31.0, 82.0, 0.0, 96.0, 278.0, "C22787")
+    add_r("R47", "10k", "J2_MODE", "V3V3_D", 31.0, 85.0, 0.0, 96.0, 286.0)
 
     # J2 UART3 (3.3V STC32), P/Q limits, ESD
     add("U17", "USBLC6-2SC6", "USBLC6_2", "Package_TO_SOT_SMD", "SOT-23-6", "C7519",
@@ -760,7 +760,7 @@ def write_kicad_pcb(path: str, parts: List[Part]):
     all_nets = sorted({n for p in parts for n in p.pins.values() if n})
     net_ids = {n: idx + 1 for idx, n in enumerate(all_nets)}
 
-    W, H = 100.0, 98.0  # <= 100x100 mm JLCPCB 4-layer free prototype
+    W, H = 100.0, 90.0  # 100x90 mm (<= 100x100 mm JLCPCB 4-layer free prototype)
 
     out = [
         '(kicad_pcb (version 20221018) (generator "gen_kicad_project")',
@@ -820,16 +820,16 @@ def write_kicad_pcb(path: str, parts: List[Part]):
 
     # Clear functional silkscreen labels
     silk_texts = [
-        ("GRATING LOWER v6  STM32G431  4L 100x98", 52, 93, 0, 1.4),
+        ("GRATING LOWER v6  STM32G431  4L 100x90", 58, 86.5, 0, 1.3),
         ("J1 1Vpp IN", 21, 14, 0, 1.1),
         ("J2 TTL/422 IN", 21, 56, 0, 1.1),
         ("J3 1Vpp CAL OUT", 47, 2.2, 0, 1.1),
         ("USB 2.0", 82, 10.5, 0, 1.0),
         ("5V BAT IN", 87, 20, 0, 1.0),
         ("I2C ESP32", 86, 42, 0, 1.0),
-        ("1:VCC 2:GND 3:SDA 4:SCL", 82, 56.5, 0, 0.75),
-        ("DRDY", 87, 64, 0, 0.9),
-        ("SWD", 87, 80, 0, 0.9),
+        ("1:VCC 2:GND 3:SDA 4:SCL", 82, 55.0, 0, 0.75),
+        ("DRDY", 87, 59.5, 0, 0.9),
+        ("SWD", 87, 72, 0, 0.9),
         ("ANALOG ZONE", 44, 33, 0, 0.9),
         ("DIGITAL ZONE", 56, 67, 0, 0.9),
     ]
