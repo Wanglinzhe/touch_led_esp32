@@ -12,7 +12,7 @@ menu "Example Configuration"
             prompt "ADC source link"
             default ADC_LINK_LOWER_I2C
             config ADC_LINK_LOWER_I2C
-                bool "Lower board (LTC2324 + H7P20), I2C register/FIFO mode"
+                bool "Lower board (STM32G431 / FPGA), I2C register/FIFO mode"
             config ADC_LINK_LOWER_I2C_TUNNEL
                 bool "Lower board, legacy STC frames tunneled over I2C"
             config ADC_LINK_STC_UART
@@ -28,20 +28,30 @@ menu "Example Configuration"
                 GPIO44 is the UART2 header RX pin, free once the STC UART link is
                 no longer used. DRDY is active low, open drain on the lower board.
 
-        config LOWER_RATE_DIV
-            int "Lower board RATE_DIV (conversion rate = 2 Msps / (RATE_DIV + 1))"
+        config LOWER_SRC_SEL
+            int "Lower board FIFO source (0=J1 1Vpp raw, 1=J2 STC32, 2=J1 STC32, 3=J1 1Vpp cal)"
             depends on ADC_LINK_LOWER_I2C
-            default 155
+            default 0
+            range 0 3
+            help
+                Selects which data source the STM32G431 lower board pushes into
+                the I2C FIFO. Ignored on the legacy FPGA board (FW_VER < 0x20).
+
+        config LOWER_RATE_DIV
+            int "Lower board RATE_DIV (STM32: period (N+1) us; FPGA: 2 Msps/(N+1))"
+            depends on ADC_LINK_LOWER_I2C
+            default 19
             range 0 65535
 
         config LOWER_AVG_LOG2
             int "Lower board averaging, 2^n conversions per output sample"
             depends on ADC_LINK_LOWER_I2C
-            default 3
+            default 5
             range 0 8
             help
-                Default 155 / 3 gives 2 Msps / 156 / 8 = about 1.6 kS/s, which
-                uses about 30% of the 400 kHz bus shared with GT911 touch.
+                STM32G431 default 19 / 5 gives 50 kHz trigger (for smooth J3 DAC)
+                averaged 32x = 1562.5 S/s over the 400 kHz I2C bus. For the FPGA
+                board use 155 / 3.
 
         config LOWER_FIFO_BURST
             int "FIFO records per I2C burst read (also DRDY threshold)"
@@ -52,10 +62,10 @@ menu "Example Configuration"
         config LOWER_ADC_LSB_NV
             int "ADC LSB in nanovolts"
             depends on ADC_LINK_LOWER_I2C
-            default 2000000
+            default 305176
             help
-                LTC2324-12 with the 4.096 V reference: 8.192 V differential span
-                over 4096 codes = 2 mV per LSB. Adjust if REF or resolution changes.
+                STM32G431 14-bit oversampled differential with 2.5 V VREFBUF:
+                5.0 V span / 16384 = 305.176 uV per LSB. For LTC2324-12 set 2000000.
 
         config LOWER_AFE_GAIN_MILLI
             int "AFE differential gain x1000"

@@ -15,6 +15,7 @@ typedef struct
     uint16_t rate_div;
     uint8_t avg_log2;
     uint8_t drdy_threshold;
+    uint8_t src_sel;        /* lower_src_t (STM32G431 fw_version >= 0x20) */
 } lower_i2c_link_config_t;
 
 /* Shares the touch I2C bus (I2C0, GPIO8/9) that the LCD port already owns. */
@@ -36,6 +37,9 @@ esp_err_t lower_i2c_link_read_fifo(unsigned requested,
                                    unsigned *sample_count);
 
 esp_err_t lower_i2c_link_read_power(lower_power_t *power);
+esp_err_t lower_i2c_link_read_encoder(lower_encoder_t *encoder);
+esp_err_t lower_i2c_link_read_io_status(uint8_t *io_status);
+esp_err_t lower_i2c_link_write_cal(const lower_cal_params_t *params);
 
 /* Legacy STC frame tunnel: send one request frame, read one response frame. */
 esp_err_t lower_i2c_link_tunnel_send(const uint8_t *frame, size_t length);

@@ -108,10 +108,11 @@ esp_err_t lower_i2c_link_start(bool run)
 esp_err_t lower_i2c_link_init(const lower_i2c_link_config_t *config)
 {
     uint8_t settings[4];
+    uint8_t fw_version = 0;
 
     ESP_RETURN_ON_FALSE(config != NULL, ESP_ERR_INVALID_ARG, TAG, "config");
     ESP_RETURN_ON_ERROR(waveshare_i2c_bus_init(), TAG, "I2C bus init");
-    ESP_RETURN_ON_ERROR(lower_i2c_link_probe(NULL), TAG, "probe");
+    ESP_RETURN_ON_ERROR(lower_i2c_link_probe(&fw_version), TAG, "probe");
 
     /* RATE_DIV (u16), AVG_LOG2, DRDY_TH are consecutive registers 0x04..0x07. */
     settings[0] = (uint8_t)config->rate_div;
@@ -120,6 +121,12 @@ esp_err_t lower_i2c_link_init(const lower_i2c_link_config_t *config)
     settings[3] = config->drdy_threshold;
     ESP_RETURN_ON_ERROR(lower_i2c_link_write_reg(LOWER_REG_RATE_DIV, settings, sizeof(settings)),
                         TAG, "write settings");
+
+    if (fw_version >= 0x20U)
+    {
+        ESP_RETURN_ON_ERROR(lower_i2c_link_write_reg(LOWER_REG_SRC_SEL, &config->src_sel, 1),
+                            TAG, "write src_sel");
+    }
 
     if (config->drdy_gpio >= 0)
     {
@@ -192,6 +199,38 @@ esp_err_t lower_i2c_link_read_power(lower_power_t *power)
         return ESP_ERR_INVALID_CRC;
     }
     return (result == LOWER_PARSE_OK) ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
+}
+
+esp_err_t lower_i2c_link_read_encoder(lower_encoder_t *encoder)
+{
+    uint8_t buffer[LOWER_ENCODER_LEN];
+    lower_parse_result_t result;
+
+    ESP_RETURN_ON_ERROR(lower_i2c_link_read_reg(LOWER_REG_ENCODER, buffer, sizeof(buffer)),
+                        TAG, "encoder");
+    result = lower_parse_encoder(buffer, sizeof(buffer), encoder);
+    if (result == LOWER_PARSE_BAD_CRC)
+    {
+        return ESP_ERR_INVALID_CRC;
+    }
+    return (result == LOWER_PARSE_OK) ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
+}
+
+esp_err_t lower_i2c_link_read_io_status(uint8_t *io_status)
+{
+    ESP_RETURN_ON_FALSE(io_status != NULL, ESP_ERR_INVALID_ARG, TAG, "io_status");
+    return lower_i2c_link_read_reg(LOWER_REG_IO_STATUS, io_status, 1);
+}
+
+esp_err_t lower_i2c_link_write_cal(const lower_cal_params_t *params)
+{
+    uint8_t buffer[LOWER_CAL_PARAMS_LEN];
+
+    if (lower_encode_cal_params(params, buffer, sizeof(buffer)) != sizeof(buffer))
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return lower_i2c_link_write_reg(LOWER_REG_CAL_PARAMS, buffer, sizeof(buffer));
 }
 
 esp_err_t lower_i2c_link_tunnel_send(const uint8_t *frame, size_t length)

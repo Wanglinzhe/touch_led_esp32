@@ -13,6 +13,17 @@ static void store_le16(uint8_t *data, uint16_t value)
     data[1] = (uint8_t)(value >> 8);
 }
 
+static uint32_t load_le32(const uint8_t *data)
+{
+    return (uint32_t)load_le16(data) | ((uint32_t)load_le16(data + 2) << 16);
+}
+
+static void store_le32(uint8_t *data, uint32_t value)
+{
+    store_le16(data, (uint16_t)value);
+    store_le16(data + 2, (uint16_t)(value >> 16));
+}
+
 static bool crc_matches(const uint8_t *buffer, size_t body_length)
 {
     const uint16_t expected = lower_crc16(buffer, body_length);
@@ -217,6 +228,105 @@ size_t lower_encode_power(const lower_power_t *power, uint8_t *buffer, size_t ca
     buffer[5] = power->flags;
     append_crc(buffer, LOWER_POWER_LEN - 2U);
     return LOWER_POWER_LEN;
+}
+
+lower_parse_result_t lower_parse_encoder(const uint8_t *buffer, size_t length,
+                                         lower_encoder_t *encoder)
+{
+    if ((buffer == NULL) || (encoder == NULL) || (length != LOWER_ENCODER_LEN))
+    {
+        return LOWER_PARSE_BAD_LENGTH;
+    }
+    if (!crc_matches(buffer, LOWER_ENCODER_LEN - 2U))
+    {
+        return LOWER_PARSE_BAD_CRC;
+    }
+    encoder->j2_count = (int32_t)load_le32(buffer);
+    encoder->j2_index_pos = (int32_t)load_le32(buffer + 4);
+    encoder->j2_index_count = load_le16(buffer + 8);
+    encoder->j1_z_seq = load_le32(buffer + 10);
+    encoder->j1_z_count = buffer[14];
+    encoder->flags = buffer[15];
+    return LOWER_PARSE_OK;
+}
+
+size_t lower_encode_encoder(const lower_encoder_t *encoder, uint8_t *buffer, size_t capacity)
+{
+    if ((encoder == NULL) || (buffer == NULL) || (capacity < LOWER_ENCODER_LEN))
+    {
+        return 0;
+    }
+    store_le32(buffer, (uint32_t)encoder->j2_count);
+    store_le32(buffer + 4, (uint32_t)encoder->j2_index_pos);
+    store_le16(buffer + 8, encoder->j2_index_count);
+    store_le32(buffer + 10, encoder->j1_z_seq);
+    buffer[14] = encoder->j1_z_count;
+    buffer[15] = encoder->flags;
+    append_crc(buffer, LOWER_ENCODER_LEN - 2U);
+    return LOWER_ENCODER_LEN;
+}
+
+lower_parse_result_t lower_parse_ser_stats(const uint8_t *buffer, size_t length,
+                                           lower_ser_stats_t *stats)
+{
+    if ((buffer == NULL) || (stats == NULL) || (length != LOWER_SER_STATS_LEN))
+    {
+        return LOWER_PARSE_BAD_LENGTH;
+    }
+    if (!crc_matches(buffer, LOWER_SER_STATS_LEN - 2U))
+    {
+        return LOWER_PARSE_BAD_CRC;
+    }
+    stats->ok_count = load_le32(buffer);
+    stats->timeout_count = load_le32(buffer + 4);
+    stats->crc_error_count = load_le32(buffer + 8);
+    stats->format_error_count = load_le32(buffer + 12);
+    return LOWER_PARSE_OK;
+}
+
+size_t lower_encode_ser_stats(const lower_ser_stats_t *stats, uint8_t *buffer, size_t capacity)
+{
+    if ((stats == NULL) || (buffer == NULL) || (capacity < LOWER_SER_STATS_LEN))
+    {
+        return 0;
+    }
+    store_le32(buffer, stats->ok_count);
+    store_le32(buffer + 4, stats->timeout_count);
+    store_le32(buffer + 8, stats->crc_error_count);
+    store_le32(buffer + 12, stats->format_error_count);
+    append_crc(buffer, LOWER_SER_STATS_LEN - 2U);
+    return LOWER_SER_STATS_LEN;
+}
+
+lower_parse_result_t lower_parse_cal_params(const uint8_t *buffer, size_t length,
+                                            lower_cal_params_t *params)
+{
+    if ((buffer == NULL) || (params == NULL) || (length != LOWER_CAL_PARAMS_LEN))
+    {
+        return LOWER_PARSE_BAD_LENGTH;
+    }
+    params->offset_sin = (int16_t)load_le16(buffer);
+    params->offset_cos = (int16_t)load_le16(buffer + 2);
+    params->gain_sin_q14 = (int16_t)load_le16(buffer + 4);
+    params->gain_cos_q14 = (int16_t)load_le16(buffer + 6);
+    params->phase_k_q14 = (int16_t)load_le16(buffer + 8);
+    params->dac_scale_q14 = load_le16(buffer + 10);
+    return LOWER_PARSE_OK;
+}
+
+size_t lower_encode_cal_params(const lower_cal_params_t *params, uint8_t *buffer, size_t capacity)
+{
+    if ((params == NULL) || (buffer == NULL) || (capacity < LOWER_CAL_PARAMS_LEN))
+    {
+        return 0;
+    }
+    store_le16(buffer, (uint16_t)params->offset_sin);
+    store_le16(buffer + 2, (uint16_t)params->offset_cos);
+    store_le16(buffer + 4, (uint16_t)params->gain_sin_q14);
+    store_le16(buffer + 6, (uint16_t)params->gain_cos_q14);
+    store_le16(buffer + 8, (uint16_t)params->phase_k_q14);
+    store_le16(buffer + 10, params->dac_scale_q14);
+    return LOWER_CAL_PARAMS_LEN;
 }
 
 int32_t lower_code_to_uv(int32_t code, uint32_t lsb_nv, uint32_t afe_gain_milli)

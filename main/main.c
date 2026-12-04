@@ -282,7 +282,20 @@ static void stc_frame_task(void *arg)
 
 static lissajous_sample_t lower_to_ui_sample(const lower_sample_t *sample)
 {
-    /* CH1 = sin+/sin- differential, CH2 = cos+/cos- differential. */
+#if (CONFIG_LOWER_SRC_SEL == 1) || (CONFIG_LOWER_SRC_SEL == 2)
+    /* STC32 serial source: ch0..3 = unsigned 12-bit A+, A-, B+, B- (3.3 V ref). */
+    const int32_t x_counts = (int32_t)(uint16_t)sample->ch[0] - (int32_t)(uint16_t)sample->ch[1];
+    const int32_t y_counts = (int32_t)(uint16_t)sample->ch[2] - (int32_t)(uint16_t)sample->ch[3];
+    lissajous_sample_t ui_sample = {
+        .sample_id = sample->seq,
+        .status = 0,
+        .x_uv = (int32_t)(((int64_t)x_counts * STC_ADC_REF_UV) / STC_ADC_FULL_SCALE_COUNTS),
+        .y_uv = (int32_t)(((int64_t)y_counts * STC_ADC_REF_UV) / STC_ADC_FULL_SCALE_COUNTS),
+        .raw = {(uint16_t)sample->ch[0], (uint16_t)sample->ch[1],
+                (uint16_t)sample->ch[2], (uint16_t)sample->ch[3]},
+    };
+#else
+    /* J1 differential ADC: ch0 = SIN, ch1 = COS, ch2/ch3 = J2 count lo/hi. */
     lissajous_sample_t ui_sample = {
         .sample_id = sample->seq,
         .status = 0,
@@ -292,6 +305,7 @@ static lissajous_sample_t lower_to_ui_sample(const lower_sample_t *sample)
                                  CONFIG_LOWER_AFE_GAIN_MILLI),
         .raw = {sample->ch[0], sample->ch[1], sample->ch[2], sample->ch[3]},
     };
+#endif
     return ui_sample;
 }
 
@@ -302,6 +316,7 @@ static bool lower_link_connect(void)
         .rate_div = CONFIG_LOWER_RATE_DIV,
         .avg_log2 = CONFIG_LOWER_AVG_LOG2,
         .drdy_threshold = CONFIG_LOWER_FIFO_BURST,
+        .src_sel = CONFIG_LOWER_SRC_SEL,
     };
     static bool drdy_installed = false;
     lower_i2c_link_config_t effective = config;
@@ -325,8 +340,9 @@ static bool lower_link_connect(void)
         ESP_LOGW(TAG, "lower board start failed: %s", esp_err_to_name(ret));
         return false;
     }
-    ESP_LOGI(TAG, "lower board online, rate_div=%d avg=2^%d burst=%d",
-             CONFIG_LOWER_RATE_DIV, CONFIG_LOWER_AVG_LOG2, CONFIG_LOWER_FIFO_BURST);
+    ESP_LOGI(TAG, "lower board online, src=%d rate_div=%d avg=2^%d burst=%d",
+             CONFIG_LOWER_SRC_SEL, CONFIG_LOWER_RATE_DIV, CONFIG_LOWER_AVG_LOG2,
+             CONFIG_LOWER_FIFO_BURST);
     return true;
 }
 
@@ -480,10 +496,16 @@ void app_main(void)
         .raw_names = {"ADC11", "ADC10", "ADC9", "ADC8"},
         .show_power = false,
     };
+#elif CONFIG_ADC_LINK_LOWER_I2C && ((CONFIG_LOWER_SRC_SEL == 1) || (CONFIG_LOWER_SRC_SEL == 2))
+    static const lissajous_ui_config_t ui_config = {
+        .title = "G431 STC  Lissajous 1:1",
+        .raw_names = {"A+", "A-", "B+", "B-"},
+        .show_power = true,
+    };
 #else
     static const lissajous_ui_config_t ui_config = {
-        .title = "LTC2324  Lissajous 1:1",
-        .raw_names = {"SIN", "COS", "CH3", "CH4"},
+        .title = "G431 ADC  Lissajous 1:1",
+        .raw_names = {"SIN", "COS", "ENCL", "ENCH"},
         .show_power = true,
     };
 #endif

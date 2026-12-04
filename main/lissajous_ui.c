@@ -320,6 +320,14 @@ static void update_power_label(const ui_event_t *event)
         lv_label_set_text(s_power_label, "BAT  ----");
         return;
     }
+    if (event->power.soc_percent == LOWER_SOC_UNKNOWN) {
+        /* Sealed 5 V battery pack: only the supply rail is measurable. */
+        lv_label_set_text_fmt(s_power_label, "5V %u.%02uV %s",
+                              (unsigned)(event->power.vbat_mv / 1000U),
+                              (unsigned)((event->power.vbat_mv % 1000U) / 10U),
+                              (event->power.flags & LOWER_POWER_FLAG_LOW_BATT) ? "LOW" : "OK");
+        return;
+    }
     lv_label_set_text_fmt(s_power_label, "%s %u.%02uV %u%% %dC",
                           charge_state_name(event->power.charge_state),
                           (unsigned)(event->power.vbat_mv / 1000U),
