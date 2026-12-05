@@ -16,10 +16,9 @@
 #define PIN_J3_DAC_SIN          GPIO_PIN_4
 #define PIN_J3_DAC_COS          GPIO_PIN_5
 
-/* J1 Z+- comparator input (COMP4 INP/INM) */
+/* J1 Z+- (5V differential) via AM26LV32E Ch4 -> PB0 digital EXTI0 */
 #define PIN_J1_Z_PORT           GPIOB
-#define PIN_J1_Z_P              GPIO_PIN_0
-#define PIN_J1_Z_N              GPIO_PIN_2
+#define PIN_J1_Z                GPIO_PIN_0
 
 /* 5V battery pack rail monitor (ADC1_IN12, 100k/47k divider) */
 #define PIN_RAIL_5V_PORT        GPIOB

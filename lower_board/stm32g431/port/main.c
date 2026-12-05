@@ -160,18 +160,14 @@ void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc)
     }
 }
 
-void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef *htim)
-{
-    if (htim == &htim3)
-    {
-        const bool level = HAL_COMP_GetOutputLevel(&hcomp4) == COMP_OUTPUT_LEVEL_HIGH;
-        lower_fw_on_j1_zero(&s_fw, level);
-    }
-}
-
 void HAL_GPIO_EXTI_Callback(uint16_t pin)
 {
-    if (pin == PIN_J2_Z)
+    if (pin == PIN_J1_Z)
+    {
+        const bool level = HAL_GPIO_ReadPin(PIN_J1_Z_PORT, PIN_J1_Z) == GPIO_PIN_SET;
+        lower_fw_on_j1_zero(&s_fw, level);
+    }
+    else if (pin == PIN_J2_Z)
     {
         const bool level = HAL_GPIO_ReadPin(PIN_J2_Z_PORT, PIN_J2_Z) == GPIO_PIN_SET;
         const int32_t cnt = (int32_t)__HAL_TIM_GET_COUNTER(&htim2);
@@ -298,7 +294,7 @@ static void gpio_init(void)
     g.Pin = PIN_J1_SIN_P | PIN_J1_SIN_N | PIN_J1_COS_P | PIN_J1_COS_N |
             PIN_J3_DAC_SIN | PIN_J3_DAC_COS;
     HAL_GPIO_Init(GPIOA, &g);
-    g.Pin = PIN_J1_Z_P | PIN_J1_Z_N | PIN_RAIL_5V;
+    g.Pin = PIN_RAIL_5V;
     HAL_GPIO_Init(GPIOB, &g);
 
     /* DRDY open-drain, released high */
@@ -333,11 +329,13 @@ static void gpio_init(void)
     g.Pin = PIN_J2_MODE;
     HAL_GPIO_Init(PIN_J2_MODE_PORT, &g);
 
-    /* J2 Z EXTI on both edges */
+    /* J1 Z (PB0 EXTI0) & J2 Z (PB9 EXTI9_5) from AM26LV32E on both edges */
     g.Mode = GPIO_MODE_IT_RISING_FALLING;
     g.Pull = GPIO_NOPULL;
-    g.Pin = PIN_J2_Z;
-    HAL_GPIO_Init(PIN_J2_Z_PORT, &g);
+    g.Pin = PIN_J1_Z | PIN_J2_Z;
+    HAL_GPIO_Init(GPIOB, &g);
+    HAL_NVIC_SetPriority(EXTI0_IRQn, 2, 0);
+    HAL_NVIC_EnableIRQ(EXTI0_IRQn);
     HAL_NVIC_SetPriority(EXTI9_5_IRQn, 2, 0);
     HAL_NVIC_EnableIRQ(EXTI9_5_IRQn);
 

@@ -127,8 +127,8 @@ def build_design() -> Tuple[List[Part], Dict[str, Tuple[str, Dict[str, Tuple[flo
             ("1", "VBAT"), ("2", "PC13/J2_Q"), ("3", "PC14/J3_P"), ("4", "PC15/J3_Q"),
             ("5", "PF0/J2_MODE"), ("6", "PF1/LED"), ("7", "NRST"), ("8", "PA0/SIN+"),
             ("9", "PA1/SIN-"), ("10", "PA2/EN_J3"), ("11", "PA3/J3_Z"), ("12", "PA4/DAC_SIN"),
-            ("13", "PA5/DAC_COS"), ("14", "PA6/COS+"), ("15", "PA7/COS-"), ("16", "PB0/J1_Z+"),
-            ("17", "PB1/5V_MON"), ("18", "PB2/J1_Z-"), ("19", "VSSA"), ("20", "VREF+"),
+            ("13", "PA5/DAC_COS"), ("14", "PA6/COS+"), ("15", "PA7/COS-"), ("16", "PB0/J1_Z"),
+            ("17", "PB1/5V_MON"), ("18", "PB2/NC"), ("19", "VSSA"), ("20", "VREF+"),
             ("21", "VDDA"), ("22", "PB10/U3_TX"), ("23", "VSS_1"), ("24", "VDD_1"),
         ],
         [
@@ -426,8 +426,8 @@ def build_design() -> Tuple[List[Part], Dict[str, Tuple[str, Dict[str, Tuple[flo
             "1": "V3V3_D", "2": "J2_Q_MCU", "3": "J3_P_GATE", "4": "J3_Q_GATE",
             "5": "J2_MODE", "6": "LED_DRV", "7": "NRST", "8": "ADC_SIN_P",
             "9": "ADC_SIN_N", "10": "EN_J3_5V", "11": "J3_Z_CTRL", "12": "DAC_SIN",
-            "13": "DAC_COS", "14": "ADC_COS_P", "15": "ADC_COS_N", "16": "COMP_Z_P",
-            "17": "V5_MON", "18": "COMP_Z_N", "19": "GND", "20": "VREF_2V5",
+            "13": "DAC_COS", "14": "ADC_COS_P", "15": "ADC_COS_N", "16": "J1_Z_MCU",
+            "17": "V5_MON", "18": "", "19": "GND", "20": "VREF_2V5",
             "21": "V3V3_A", "22": "J2_U3_TX", "23": "GND", "24": "V3V3_D",
             "25": "J2_U3_RX", "26": "PWR_FLT", "27": "J1_P_MCU", "28": "J1_Q_MCU",
             "29": "J2_P_MCU", "30": "I2C2_SDA", "31": "I2C2_SCL", "32": "HOST_DRDY",
@@ -521,13 +521,8 @@ def build_design() -> Tuple[List[Part], Dict[str, Tuple[str, Dict[str, Tuple[flo
     add_c("C26", "1nF", "ADC_COS_P", "ADC_COS_N", 41.0, 38.0, 90.0, 136.0, 175.0, "C1588")
     add_c("C27", "100nF", "V3V3_A", "GND", 36.0, 43.0, 0.0, 110.0, 192.0)
 
-    # J1 Z+- divider (120R + 10k/20k + 100pF -> COMP4 PB0/PB2)
+    # J1 Z+- (5V differential) 120R termination -> U7 (AM26LV32E) Ch4 -> PB0
     add_r("R32", "120R", "J1_Z_P", "J1_Z_N", 24.0, 48.0, 90.0, 65.0, 208.0, "C22787")
-    add_r("R33", "10k", "J1_Z_P", "COMP_Z_P", 29.0, 48.0, 0.0, 82.0, 205.0)
-    add_r("R34", "20k", "COMP_Z_P", "GND", 33.0, 48.0, 0.0, 98.0, 205.0, "C4184")
-    add_r("R35", "10k", "J1_Z_N", "COMP_Z_N", 29.0, 51.0, 0.0, 82.0, 215.0)
-    add_r("R36", "20k", "COMP_Z_N", "GND", 33.0, 51.0, 0.0, 98.0, 215.0, "C4184")
-    add_c("C28", "100pF", "COMP_Z_P", "COMP_Z_N", 37.0, 49.5, 90.0, 115.0, 210.0, "C14858")
 
     # J1 ESD, UART1 (3.3V STC32), P/Q limits
     add("U16", "USBLC6-2SC6", "USBLC6_2", "Package_TO_SOT_SMD", "SOT-23-6", "C7519",
@@ -536,10 +531,13 @@ def build_design() -> Tuple[List[Part], Dict[str, Tuple[str, Dict[str, Tuple[flo
     add_r("R37", "100R", "J1_U1_TX", "J1_RXD_PIN", 44.0, 48.0, 0.0, 130.0, 200.0, "C22775")
     add_r("R38", "100R", "J1_U1_RX", "J1_TXD_PIN", 44.0, 51.0, 0.0, 130.0, 210.0, "C22775")
     add_r("R39", "10k", "J1_U1_RX", "V3V3_D", 44.0, 54.0, 0.0, 130.0, 220.0)
-    add_r("R40", "4.7k", "J1_P_PIN", "V3V3_D", 48.0, 70.0, 0.0, 65.0, 240.0, "C23162")
-    add_r("R41", "1k", "J1_P_PIN", "J1_P_MCU", 52.0, 70.0, 0.0, 82.0, 240.0, "C21190")
-    add_r("R42", "4.7k", "J1_Q_PIN", "V3V3_D", 48.0, 73.0, 0.0, 65.0, 250.0, "C23162")
-    add_r("R43", "1k", "J1_Q_PIN", "J1_Q_MCU", 52.0, 73.0, 0.0, 82.0, 250.0, "C21190")
+    # J1 5V P/Q limits: 4.7k pull-up to V5_SYS + 10k/15k divider -> 3.0V max at MCU
+    add_r("R40", "4.7k", "J1_P_PIN", "V5_SYS", 48.0, 70.0, 0.0, 65.0, 240.0, "C23162")
+    add_r("R41", "10k", "J1_P_PIN", "J1_P_MCU", 52.0, 70.0, 0.0, 82.0, 240.0, "C25804")
+    add_r("R33", "15k", "J1_P_MCU", "GND", 54.0, 73.0, 0.0, 98.0, 240.0, "C22809")
+    add_r("R42", "4.7k", "J1_Q_PIN", "V5_SYS", 48.0, 73.0, 0.0, 65.0, 250.0, "C23162")
+    add_r("R43", "10k", "J1_Q_PIN", "J1_Q_MCU", 52.0, 73.0, 0.0, 82.0, 250.0, "C25804")
+    add_r("R34", "15k", "J1_Q_MCU", "GND", 58.5, 73.0, 0.0, 98.0, 250.0, "C22809")
 
     # =========================================================================
     # 6. J2 TTL/RS422 DIGITAL INPUT (AM26LV32E U7, DIP4 SW1, UART3, P/Q)
@@ -549,7 +547,7 @@ def build_design() -> Tuple[List[Part], Dict[str, Tuple[str, Dict[str, Tuple[flo
         {"2": "J2_A_P", "1": "J2_A_N", "3": "J2_ENC_A",
          "7": "J2_B_P", "6": "J2_B_N", "5": "J2_ENC_B",
          "9": "J2_Z_P", "10": "J2_Z_N", "11": "J2_ENC_Z",
-         "14": "GND", "15": "GND", "13": "",
+         "14": "J1_Z_P", "15": "J1_Z_N", "13": "J1_Z_MCU",
          "4": "V3V3_D", "12": "GND", "16": "V3V3_D", "8": "GND"},
         36.0, 72.0, 0.0, 120.0, 265.0)
     add_c("C29", "100nF", "V3V3_D", "GND", 36.0, 80.0, 0.0, 120.0, 285.0)
@@ -573,10 +571,13 @@ def build_design() -> Tuple[List[Part], Dict[str, Tuple[str, Dict[str, Tuple[flo
     add_r("R48", "100R", "J2_U3_TX", "J2_RXD_PIN", 44.0, 76.0, 0.0, 165.0, 255.0, "C22775")
     add_r("R49", "100R", "J2_U3_RX", "J2_TXD_PIN", 44.0, 79.0, 0.0, 165.0, 265.0, "C22775")
     add_r("R50", "10k", "J2_U3_RX", "V3V3_D", 44.0, 82.0, 0.0, 165.0, 275.0)
-    add_r("R51", "4.7k", "J2_P_PIN", "V3V3_D", 58.0, 76.0, 0.0, 195.0, 255.0, "C23162")
-    add_r("R52", "1k", "J2_P_PIN", "J2_P_MCU", 62.0, 76.0, 0.0, 215.0, 255.0, "C21190")
-    add_r("R53", "4.7k", "J2_Q_PIN", "V3V3_D", 58.0, 79.0, 0.0, 195.0, 265.0, "C23162")
-    add_r("R54", "1k", "J2_Q_PIN", "J2_Q_MCU", 62.0, 79.0, 0.0, 215.0, 265.0, "C21190")
+    # J2 5V P/Q limits: 4.7k pull-up to V5_SYS + 10k/15k divider -> 3.0V max at MCU
+    add_r("R51", "4.7k", "J2_P_PIN", "V5_SYS", 58.0, 76.0, 0.0, 195.0, 255.0, "C23162")
+    add_r("R52", "10k", "J2_P_PIN", "J2_P_MCU", 62.0, 76.0, 0.0, 215.0, 255.0, "C25804")
+    add_r("R35", "15k", "J2_P_MCU", "GND", 66.0, 73.0, 0.0, 235.0, 255.0, "C22809")
+    add_r("R53", "4.7k", "J2_Q_PIN", "V5_SYS", 58.0, 79.0, 0.0, 195.0, 265.0, "C23162")
+    add_r("R54", "10k", "J2_Q_PIN", "J2_Q_MCU", 62.0, 79.0, 0.0, 215.0, 265.0, "C25804")
+    add_r("R36", "15k", "J2_Q_MCU", "GND", 70.5, 73.0, 0.0, 235.0, 265.0, "C22809")
 
     # =========================================================================
     # 7. J3 CALIBRATED 1Vpp OUTPUT (THS4521 U4 SIN, U5 COS on 5V_A, Z±, P/Q 2N7002DW)
@@ -624,6 +625,8 @@ def build_design() -> Tuple[List[Part], Dict[str, Tuple[str, Dict[str, Tuple[flo
         {"2": "J3_P_GATE", "1": "GND", "6": "J3_P_OUT",
          "5": "J3_Q_GATE", "4": "GND", "3": "J3_Q_OUT"},
         68.0, 30.0, 0.0, 365.0, 195.0)
+    add_r("R76", "4.7k", "J3_P_OUT", "V5_J3", 73.5, 49.0, 0.0, 560.0, 276.0, "C23162")
+    add_r("R77", "4.7k", "J3_Q_OUT", "V5_J3", 73.5, 52.0, 0.0, 560.0, 290.0, "C23162")
     add("U18", "USBLC6-2SC6", "USBLC6_2", "Package_TO_SOT_SMD", "SOT-23-6", "C7519",
         "J3 SIN/COS ESD", {"1": "J3_SIN_P", "6": "J3_SIN_N", "3": "J3_COS_P", "4": "J3_COS_N", "2": "GND", "5": "V5_A"},
         32.0, 18.0, 0.0, 332.0, 152.0)
@@ -712,7 +715,7 @@ def write_kicad_sch(path: str, parts: List[Part],
     # 6 clean modular block frames on A2 (594 x 420 mm)
     blocks = [
         ("1. POWER & 5V RAIL (XH2.54 5V Li-Po -> Q1/F1/D1/L1 -> 3V3_D, 3V3_A, 5V_A, 5V_J1..J3)", 16, 14, 578, 114),
-        ("2. J1 1Vpp ANALOG INPUT (THS4521 x3 AFE + COMP4 ZERO + UART1 + P/Q)", 16, 120, 212, 300),
+        ("2. J1 1Vpp ANALOG INPUT (THS4521 x3 AFE + 5V DIFF Z -> U7 Ch4 + UART1 + P/Q)", 16, 120, 212, 300),
         ("3. STM32G431CBT6 CORE (LQFP48)", 218, 120, 362, 300),
         ("4. J3 CALIBRATED 1Vpp OUTPUT (VOCM + DAC1 LPF + THS4521 + Z + 2N7002DW P/Q)", 368, 120, 578, 300),
         ("5. J2 TTL/RS422 DIGITAL INPUT (DIP4 + AM26LV32E + UART3 + P/Q)", 16, 306, 336, 406),
@@ -767,10 +770,10 @@ def write_kicad_sch(path: str, parts: List[Part],
         "U3": (130, 218), "R28": (130, 196), "R29": (130, 240),
         "R30": (164, 212), "R31": (164, 224), "C26": (182, 218), "C27": (150, 240),
         # Z divider & UART1 & P/Q (y = 260..292)
-        "R32": (76, 272), "R33": (94, 264), "R34": (110, 274),
-        "R35": (94, 284), "R36": (118, 290), "C28": (130, 274),
+        "R32": (76, 272), "R33": (140, 270), "R34": (140, 290),
+        "R35": (324, 336), "R36": (324, 366),
         "R37": (160, 260), "R38": (160, 274), "R39": (160, 288),
-        "R40": (190, 260), "R41": (190, 272), "R42": (190, 284), "R43": (190, 294),
+        "R40": (106, 264), "R41": (124, 264), "R42": (106, 284), "R43": (124, 284),
 
         # Block 3: STM32G431 Core
         "U1": (296, 206),
@@ -794,14 +797,14 @@ def write_kicad_sch(path: str, parts: List[Part],
         "U5":  (452, 272), "R65": (452, 250), "R66": (452, 292),
         "R67": (488, 266), "R68": (488, 278),
         # J3 Connector + ESD + Q2 P/Q
-        "U18": (514, 240), "J3": (552, 236), "Q2": (546, 282),
+        "U18": (514, 240), "J3": (552, 236), "Q2": (536, 282), "R76": (564, 276), "R77": (564, 290),
 
         # Block 5: J2 TTL/RS422 Input
         "J2":  (42, 356), "U17": (86, 336), "SW1": (132, 344),
         "R44": (166, 332), "R45": (166, 346), "R46": (166, 360), "R47": (132, 376),
         "U7":  (214, 352), "C29": (214, 388),
         "R48": (266, 328), "R49": (266, 342), "R50": (266, 356),
-        "R51": (306, 326), "R52": (306, 340), "R53": (306, 354), "R54": (306, 368),
+        "R51": (292, 326), "R52": (308, 326), "R53": (292, 356), "R54": (308, 356),
 
         # Block 6: USB-C + SY6280 2A Charge + Waveshare I2C + DRDY + SWD
         "J_USB": (368, 338), "U15": (410, 332), "R9": (440, 326), "R10": (440, 338),
@@ -1040,15 +1043,12 @@ def write_kicad_sch(path: str, parts: List[Part],
     for ra, rb, cf in [("R23", "R24", "C24"), ("R30", "R31", "C26")]:
         wire_ortho(pin_xy(ra, "2"), pin_xy(cf, "1"))
         wire_ortho(pin_xy(rb, "2"), pin_xy(cf, "2"))
-    # Z divider: R32 -> R33/R35, R33.2 -> R34.1 -> C28.1, R35.2 -> R36.1 -> C28.2
-    wire_ortho(pin_xy("R32", "1"), pin_xy("R33", "1"))
-    wire_ortho(pin_xy("R32", "2"), pin_xy("R35", "1"))
-    wire_ortho(pin_xy("R33", "2"), pin_xy("C28", "1"), mid_y=pin_xy("R33", "2")[1])
-    wire(pin_xy("R34", "1")[0], pin_xy("R34", "1")[1], pin_xy("R34", "1")[0], pin_xy("R33", "2")[1])
-    junc(pin_xy("R34", "1")[0], pin_xy("R33", "2")[1])
-    wire_ortho(pin_xy("R35", "2"), pin_xy("C28", "2"), mid_y=pin_xy("R35", "2")[1])
-    wire(pin_xy("R36", "1")[0], pin_xy("R36", "1")[1], pin_xy("R36", "1")[0], pin_xy("R35", "2")[1])
-    junc(pin_xy("R36", "1")[0], pin_xy("R35", "2")[1])
+    # J1 Z+- 5V differential goes directly via R32 (120R) to U7 (AM26LV32E) Ch4
+    for r_pu, r_ser, r_pd in [("R40", "R41", "R33"), ("R42", "R43", "R34"),
+                              ("R51", "R52", "R35"), ("R53", "R54", "R36")]:
+        wire_ortho(pin_xy(r_pu, "1"), pin_xy(r_ser, "1"))
+        p_s2 = pin_xy(r_ser, "2"); p_pd1 = pin_xy(r_pd, "1")
+        wire(p_s2[0], p_s2[1], p_pd1[0], p_s2[1]); wire(p_pd1[0], p_s2[1], p_pd1[0], p_pd1[1]); junc(p_pd1[0], p_s2[1])
 
     out.append(')')
     with open(path, "w") as f:
@@ -1379,7 +1379,9 @@ SCH_LAYOUT_A2 = {
     "R68": (494.0, 278.0),
     "J3": (544.0, 240.0),
     "U18": (500.0, 242.0),
-    "Q2": (544.0, 284.0),
+    "Q2": (536.0, 282.0),
+    "R76": (564.0, 276.0),
+    "R77": (564.0, 290.0),
     "J2": (46.0, 354.0),
     "U17": (96.0, 336.0),
     "SW1": (140.0, 344.0),
@@ -1519,6 +1521,8 @@ PCB_LAYOUT_100x90 = {
     "R70": (60.5, 47.5, 0.0),
     "R71": (54.0, 49.0, 0.0),
     "Q2": (70.5, 49.0, 0.0),
+    "R76": (75.5, 48.0, 0.0),
+    "R77": (75.5, 51.0, 0.0),
     "U1": (65.0, 62.0, 0.0),
     "C13": (57.0, 54.0, 0.0),
     "C14": (73.0, 54.0, 0.0),
