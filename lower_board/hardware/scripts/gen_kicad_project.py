@@ -507,11 +507,11 @@ def build_design() -> Tuple[List[Part], Dict[str, Tuple[str, Dict[str, Tuple[flo
     # =========================================================================
     # 5. J1 ANALOG 1Vpp INPUT FRONT-END (THS4521 U2 SIN, U3 COS, COMP4 Z, UART1, P/Q)
     # =========================================================================
-    # SIN channel (U2)
+    # SIN channel (U2 — powered from V5_A so 2.5V encoder CM sits well inside V_ICR <= 3.8V)
     add("U2", "THS4521", "THS4521", "Package_SO", "MSOP-8_3x3mm_P0.65mm", "C133018",
         "Fully Differential Amplifier x3 (J1 SIN)",
-        {"8": "J1_SIN_IP", "1": "J1_SIN_IN", "2": "VOCM_1V25", "3": "V3V3_A",
-         "6": "GND", "7": "V3V3_A", "4": "AFE_SIN_P", "5": "AFE_SIN_N"},
+        {"8": "J1_SIN_IP", "1": "J1_SIN_IN", "2": "VOCM_1V25", "3": "V5_A",
+         "6": "GND", "7": "V5_A", "4": "AFE_SIN_P", "5": "AFE_SIN_N"},
         32.0, 26.0, 0.0, 95.0, 125.0)
     add_r("R18", "120R", "J1_SIN_P", "J1_SIN_N", 24.0, 18.0, 90.0, 65.0, 115.0, "C22787")
     add_r("R19", "1k", "J1_SIN_P", "J1_SIN_IP", 27.0, 22.0, 0.0, 75.0, 120.0, "C21190")
@@ -521,13 +521,13 @@ def build_design() -> Tuple[List[Part], Dict[str, Tuple[str, Dict[str, Tuple[flo
     add_r("R23", "33R", "AFE_SIN_P", "ADC_SIN_P", 38.0, 24.0, 0.0, 122.0, 120.0, "C23140")
     add_r("R24", "33R", "AFE_SIN_N", "ADC_SIN_N", 38.0, 28.0, 0.0, 122.0, 130.0, "C23140")
     add_c("C24", "1nF", "ADC_SIN_P", "ADC_SIN_N", 41.0, 26.0, 90.0, 136.0, 125.0, "C1588")
-    add_c("C25", "100nF", "V3V3_A", "GND", 36.0, 31.0, 0.0, 110.0, 142.0)
+    add_c("C25", "100nF", "V5_A", "GND", 36.0, 31.0, 0.0, 110.0, 142.0)
 
-    # COS channel (U3)
+    # COS channel (U3 — powered from V5_A)
     add("U3", "THS4521", "THS4521", "Package_SO", "MSOP-8_3x3mm_P0.65mm", "C133018",
         "Fully Differential Amplifier x3 (J1 COS)",
-        {"8": "J1_COS_IP", "1": "J1_COS_IN", "2": "VOCM_1V25", "3": "V3V3_A",
-         "6": "GND", "7": "V3V3_A", "4": "AFE_COS_P", "5": "AFE_COS_N"},
+        {"8": "J1_COS_IP", "1": "J1_COS_IN", "2": "VOCM_1V25", "3": "V5_A",
+         "6": "GND", "7": "V5_A", "4": "AFE_COS_P", "5": "AFE_COS_N"},
         32.0, 38.0, 0.0, 95.0, 175.0)
     add_r("R25", "120R", "J1_COS_P", "J1_COS_N", 24.0, 34.0, 90.0, 65.0, 165.0, "C22787")
     add_r("R26", "1k", "J1_COS_P", "J1_COS_IP", 27.0, 35.0, 0.0, 75.0, 170.0, "C21190")
@@ -537,14 +537,14 @@ def build_design() -> Tuple[List[Part], Dict[str, Tuple[str, Dict[str, Tuple[flo
     add_r("R30", "33R", "AFE_COS_P", "ADC_COS_P", 38.0, 36.0, 0.0, 122.0, 170.0, "C23140")
     add_r("R31", "33R", "AFE_COS_N", "ADC_COS_N", 38.0, 40.0, 0.0, 122.0, 180.0, "C23140")
     add_c("C26", "1nF", "ADC_COS_P", "ADC_COS_N", 41.0, 38.0, 90.0, 136.0, 175.0, "C1588")
-    add_c("C27", "100nF", "V3V3_A", "GND", 36.0, 43.0, 0.0, 110.0, 192.0)
+    add_c("C27", "100nF", "V5_A", "GND", 36.0, 43.0, 0.0, 110.0, 192.0)
 
     # J1 Z+- (5V differential) 120R termination -> U7 (AM26LV32E) Ch4 -> PB0
     add_r("R32", "120R", "J1_Z_P", "J1_Z_N", 24.0, 48.0, 90.0, 65.0, 208.0, "C22787")
 
-    # J1 ESD, UART1 (3.3V STC32), P/Q limits
-    add("U16", "USBLC6-2SC6", "USBLC6_2", "Package_TO_SOT_SMD", "SOT-23-6", "C7519",
-        "J1 SIN/COS ESD", {"1": "J1_SIN_P", "6": "J1_SIN_N", "3": "J1_COS_P", "4": "J1_COS_N", "2": "GND", "5": "V3V3_A"},
+    # J1 ESD (4-channel independent SRV05-4), UART1 (3.3V STC32), P/Q limits
+    add("U16", "SRV05-4", "USBLC6_2", "Package_TO_SOT_SMD", "SOT-23-6", "C85364",
+        "J1 SIN/COS 4-Ch Low-Cap ESD Array", {"1": "J1_SIN_P", "6": "J1_SIN_N", "3": "J1_COS_P", "4": "J1_COS_N", "2": "GND", "5": "V5_A"},
         21.0, 31.0, 0.0, 65.0, 145.0)
     add_r("R37", "100R", "J1_U1_TX", "J1_RXD_PIN", 44.0, 48.0, 0.0, 130.0, 200.0, "C22775")
     add_r("R38", "100R", "J1_U1_RX", "J1_TXD_PIN", 44.0, 51.0, 0.0, 130.0, 210.0, "C22775")
@@ -582,9 +582,9 @@ def build_design() -> Tuple[List[Part], Dict[str, Tuple[str, Dict[str, Tuple[flo
     add_r("R46", "120R", "J2_Z_T", "J2_Z_N", 31.0, 82.0, 0.0, 96.0, 278.0, "C22787")
     add_r("R47", "10k", "J2_MODE", "V3V3_D", 31.0, 85.0, 0.0, 96.0, 286.0)
 
-    # J2 UART3 (3.3V STC32), P/Q limits, ESD
-    add("U17", "USBLC6-2SC6", "USBLC6_2", "Package_TO_SOT_SMD", "SOT-23-6", "C7519",
-        "J2 A/B ESD", {"1": "J2_A_P", "6": "J2_A_N", "3": "J2_B_P", "4": "J2_B_N", "2": "GND", "5": "V3V3_D"},
+    # J2 UART3 (3.3V STC32), P/Q limits, ESD (4-channel independent SRV05-4)
+    add("U17", "SRV05-4", "USBLC6_2", "Package_TO_SOT_SMD", "SOT-23-6", "C85364",
+        "J2 A/B 4-Ch Low-Cap ESD Array", {"1": "J2_A_P", "6": "J2_A_N", "3": "J2_B_P", "4": "J2_B_N", "2": "GND", "5": "V5_SYS"},
         21.0, 68.0, 0.0, 50.0, 272.0)
     add_r("R48", "100R", "J2_U3_TX", "J2_RXD_PIN", 44.0, 76.0, 0.0, 165.0, 255.0, "C22775")
     add_r("R49", "100R", "J2_U3_RX", "J2_TXD_PIN", 44.0, 79.0, 0.0, 165.0, 265.0, "C22775")
@@ -633,7 +633,7 @@ def build_design() -> Tuple[List[Part], Dict[str, Tuple[str, Dict[str, Tuple[flo
     # J3 Z+- 5V RS422 differential driver (MAX485ESA on V5_SYS, DI <- PA3 3.3V)
     add("U20", "MAX485ESA", "MAX485", "Package_SO", "SOIC-8_3.9x4.9mm_P1.27mm", "C19738",
         "5V RS422 Differential Line Driver (J3 5V Z+- Output)",
-        {"1": "", "2": "GND", "3": "V5_SYS", "4": "J3_Z_CTRL",
+        {"1": "", "2": "V5_SYS", "3": "V5_SYS", "4": "J3_Z_CTRL",
          "5": "GND", "6": "J3_Z_P", "7": "J3_Z_N", "8": "V5_SYS"},
         62.0, 46.5, 0.0, 540.0, 150.0)
     add_c("C34", "100nF", "V5_SYS", "GND", 65.5, 49.0, 0.0, 540.0, 174.0)
@@ -646,8 +646,8 @@ def build_design() -> Tuple[List[Part], Dict[str, Tuple[str, Dict[str, Tuple[flo
         68.0, 30.0, 0.0, 365.0, 195.0)
     add_r("R76", "4.7k", "J3_P_OUT", "V5_J3", 73.5, 49.0, 0.0, 560.0, 276.0, "C23162")
     add_r("R77", "4.7k", "J3_Q_OUT", "V5_J3", 73.5, 52.0, 0.0, 560.0, 290.0, "C23162")
-    add("U18", "USBLC6-2SC6", "USBLC6_2", "Package_TO_SOT_SMD", "SOT-23-6", "C7519",
-        "J3 SIN/COS ESD", {"1": "J3_SIN_P", "6": "J3_SIN_N", "3": "J3_COS_P", "4": "J3_COS_N", "2": "GND", "5": "V5_A"},
+    add("U18", "SRV05-4", "USBLC6_2", "Package_TO_SOT_SMD", "SOT-23-6", "C85364",
+        "J3 SIN/COS 4-Ch Low-Cap ESD Array", {"1": "J3_SIN_P", "6": "J3_SIN_N", "3": "J3_COS_P", "4": "J3_COS_N", "2": "GND", "5": "V5_A"},
         32.0, 18.0, 0.0, 332.0, 152.0)
 
     return parts, symbols
