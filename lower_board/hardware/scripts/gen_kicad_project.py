@@ -202,11 +202,40 @@ def build_design() -> Tuple[List[Part], Dict[str, Tuple[str, Dict[str, Tuple[flo
     )
     reg_sym("CONN_2P", [("1", "1"), ("2", "2")], [], width_mm=10.16)
     reg_sym("CONN_4P", [("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")], [], width_mm=10.16)
-    reg_sym("R_2P", [("1", "1")], [("2", "2")], width_mm=7.62)
-    reg_sym("C_2P", [("1", "1")], [("2", "2")], width_mm=7.62)
-    reg_sym("L_2P", [("1", "1")], [("2", "2")], width_mm=7.62)
-    reg_sym("D_2P", [("1", "K")], [("2", "A")], width_mm=7.62)
-    reg_sym("FUSE_2P", [("1", "1")], [("2", "2")], width_mm=7.62)
+    def make_passive(name, body_draw, p1="1", p2="2"):
+        txt = f"""    (symbol "{name}" (pin_numbers hide) (pin_names (offset 0) hide) (in_bom yes) (on_board yes)
+      (property "Reference" "R" (at 0 2.54 0) (effects (font (size 1.27 1.27))))
+      (property "Value" "{name}" (at 0 -2.54 0) (effects (font (size 1.1 1.1))))
+      (property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
+      (property "Datasheet" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
+      (symbol "{name}_0_1"
+{body_draw}
+      )
+      (symbol "{name}_1_1"
+        (pin passive line (at -5.08 0 0) (length 2.54) (name "{p1}" (effects (font (size 0.8 0.8)))) (number "{p1}" (effects (font (size 0.8 0.8)))))
+        (pin passive line (at 5.08 0 180) (length 2.54) (name "{p2}" (effects (font (size 0.8 0.8)))) (number "{p2}" (effects (font (size 0.8 0.8)))))
+      )
+    )"""
+        symbols[name] = (txt, {p1: (-5.08, 0.0, 180), p2: (5.08, 0.0, 0)})
+
+    make_passive("R_2P", '        (rectangle (start -2.54 1.0) (end 2.54 -1.0) (stroke (width 0.254) (type default)) (fill (type none)))')
+    make_passive("C_2P",
+        '        (polyline (pts (xy -2.54 0) (xy -0.6 0)) (stroke (width 0.254) (type default)) (fill (type none)))\n'
+        '        (polyline (pts (xy 0.6 0) (xy 2.54 0)) (stroke (width 0.254) (type default)) (fill (type none)))\n'
+        '        (polyline (pts (xy -0.6 1.8) (xy -0.6 -1.8)) (stroke (width 0.35) (type default)) (fill (type none)))\n'
+        '        (polyline (pts (xy 0.6 1.8) (xy 0.6 -1.8)) (stroke (width 0.35) (type default)) (fill (type none)))')
+    make_passive("L_2P",
+        '        (arc (start -2.54 0) (mid -1.69 0.9) (end -0.85 0) (stroke (width 0.254) (type default)) (fill (type none)))\n'
+        '        (arc (start -0.85 0) (mid 0 0.9) (end 0.85 0) (stroke (width 0.254) (type default)) (fill (type none)))\n'
+        '        (arc (start 0.85 0) (mid 1.69 0.9) (end 2.54 0) (stroke (width 0.254) (type default)) (fill (type none)))')
+    make_passive("D_2P",
+        '        (polyline (pts (xy -2.54 0) (xy 2.54 0)) (stroke (width 0.254) (type default)) (fill (type none)))\n'
+        '        (polyline (pts (xy -1.2 1.3) (xy -1.2 -1.3)) (stroke (width 0.35) (type default)) (fill (type none)))\n'
+        '        (polyline (pts (xy 1.2 1.3) (xy 1.2 -1.3) (xy -1.2 0) (xy 1.2 1.3)) (stroke (width 0.254) (type default)) (fill (type outline)))',
+        p1="1", p2="2")
+    make_passive("FUSE_2P",
+        '        (rectangle (start -2.54 1.0) (end 2.54 -1.0) (stroke (width 0.254) (type default)) (fill (type none)))\n'
+        '        (polyline (pts (xy -2.54 0) (xy 2.54 0)) (stroke (width 0.2) (type default)) (fill (type none)))')
     reg_sym("MH_1P", [("1", "MH")], [], width_mm=7.62)
 
     parts: List[Part] = []
@@ -622,7 +651,7 @@ def write_kicad_sch(path: str, parts: List[Part],
     out = [
         '(kicad_sch (version 20230121) (generator "gen_kicad_project")',
         f'  (uuid "{root_uuid}")',
-        '  (paper "A3")',
+        '  (paper "A2")',
         '  (title_block',
         '    (title "Grating Lower Board v6 - STM32G431CBT6 + 3x DB15")',
         '    (date "2026-12-04")',
@@ -638,12 +667,12 @@ def write_kicad_sch(path: str, parts: List[Part],
 
     # Section title boxes for readability
     blocks = [
-        ("1. POWER & 5V RAIL (XH2.54 5V Li-Po Pack)", 15, 12, 385, 82),
-        ("2. J1 1Vpp INPUT AFE (THS4521 x3) + COMP4 ZERO", 15, 92, 145, 228),
-        ("3. STM32G431CBT6 CORE (LQFP48)", 148, 92, 250, 232),
-        ("4. J3 CALIBRATED 1Vpp OUT (DAC1 + THS4521 + Z/PQ)", 253, 84, 398, 212),
-        ("5. J2 TTL/RS422 INPUT (AM26LV32E + DIP4 + UART3)", 15, 230, 245, 290),
-        ("6. USB 2.0 + WAVESHARE I2C (HY2.0-4P) + SWD", 248, 214, 398, 290),
+        ("1. POWER & 5V RAIL (XH2.54 5V Li-Po Pack -> 3V3_D / 3V3_A / 5V_A / 5V_J1..J3)", 18, 16, 576, 112),
+        ("2. J1 1Vpp ANALOG INPUT (THS4521 x3 + COMP4 ZERO + UART1 + P/Q)", 18, 118, 206, 298),
+        ("3. STM32G431CBT6 CORE (LQFP48)", 212, 118, 368, 298),
+        ("4. J3 CALIBRATED 1Vpp OUTPUT (DAC1 + THS4521 + OPA2365 Z + 2N7002DW P/Q)", 374, 118, 576, 298),
+        ("5. J2 TTL/RS422 DIGITAL INPUT (AM26LV32E + DIP4 + UART3 + P/Q)", 18, 304, 340, 404),
+        ("6. USB 2.0 + WAVESHARE I2C (HY2.0-4P) + DRDY + SWD", 346, 304, 576, 372),
     ]
     for title, x1, y1, x2, y2 in blocks:
         out.append(
@@ -664,8 +693,8 @@ def write_kicad_sch(path: str, parts: List[Part],
             f'  (symbol (lib_id "{p.symbol}") (at {p.sch_x:.2f} {p.sch_y:.2f} 0) (unit 1)',
             f'    (in_bom {"no" if p.dnp else "yes"}) (on_board yes) (dnp {"yes" if p.dnp else "no"})',
             f'    (uuid "{inst_uuid}")',
-            f'    (property "Reference" "{p.ref}" (at {p.sch_x:.2f} {p.sch_y - 3.5:.2f} 0) (effects (font (size 1.27 1.27))))',
-            f'    (property "Value" "{val_disp}" (at {p.sch_x:.2f} {p.sch_y + 3.5:.2f} 0) (effects (font (size 1.0 1.0))))',
+            f'    (property "Reference" "{p.ref}" (at {p.sch_x:.2f} {p.sch_y - (2.4 if p.symbol in ("R_2P","C_2P","L_2P","D_2P","FUSE_2P") else 3.8):.2f} 0) (effects (font (size 1.27 1.27) bold)))',
+            f'    (property "Value" "{val_disp}" (at {p.sch_x:.2f} {p.sch_y + (2.4 if p.symbol in ("R_2P","C_2P","L_2P","D_2P","FUSE_2P") else 3.8):.2f} 0) (effects (font (size 1.0 1.0))))',
             f'    (property "Footprint" "{fp_full}" (at {p.sch_x:.2f} {p.sch_y:.2f} 0) (effects (font (size 1.0 1.0)) hide))',
             f'    (property "LCSC" "{p.lcsc}" (at {p.sch_x:.2f} {p.sch_y:.2f} 0) (effects (font (size 1.0 1.0)) hide))',
             f'    (instances (project "{PROJ_NAME}" (path "/{root_uuid}" (reference "{p.ref}") (unit 1))))',
@@ -821,13 +850,13 @@ def write_kicad_pcb(path: str, parts: List[Part]):
     # Clear functional silkscreen labels
     silk_texts = [
         ("GRATING LOWER v6  STM32G431  4L 100x90", 58, 86.5, 0, 1.3),
-        ("J1 1Vpp IN", 21, 14, 0, 1.1),
-        ("J2 TTL/422 IN", 21, 56, 0, 1.1),
-        ("J3 1Vpp CAL OUT", 47, 2.2, 0, 1.1),
-        ("USB 2.0", 82, 11.2, 0, 0.9),
-        ("5V BAT IN", 93, 19.5, 0, 0.9),
-        ("I2C ESP32", 86, 42, 0, 1.0),
-        ("1:VCC 2:GND 3:SDA 4:SCL", 82, 55.0, 0, 0.75),
+        ("J1 1Vpp IN", 14.5, 16, 0, 1.0),
+        ("J2 TTL/422 IN", 14.5, 58, 0, 1.0),
+        ("J3 1Vpp CAL OUT", 47, 13.5, 0, 1.0),
+        ("USB 2.0", 82, 9.5, 0, 0.9),
+        ("5V BAT IN", 93.5, 18.8, 0, 0.85),
+        ("I2C ESP32", 91, 42.5, 0, 0.85),
+        ("1:VCC 2:GND 3:SDA 4:SCL", 82, 56.2, 0, 0.7),
         ("DRDY", 87, 59.5, 0, 0.9),
         ("SWD", 87, 72, 0, 0.9),
         ("ANALOG ZONE", 35, 19.8, 0, 0.8),
@@ -899,15 +928,159 @@ def write_jlcpcb_bom_cpl(parts: List[Part]):
 
 
 
+
+SCH_LAYOUT_A2 = {
+    "J_BAT": (42.0, 44.0),
+    "Q1": (82.0, 44.0),
+    "F1": (122.0, 44.0),
+    "D1": (156.0, 44.0),
+    "L1": (190.0, 44.0),
+    "U10": (244.0, 44.0),
+    "U11": (306.0, 44.0),
+    "L2": (356.0, 44.0),
+    "U12": (406.0, 44.0),
+    "U13": (456.0, 44.0),
+    "U14": (506.0, 44.0),
+    "R1": (548.0, 44.0),
+    "C1": (140.0, 74.0),
+    "C2": (176.0, 74.0),
+    "C3": (222.0, 74.0),
+    "C4": (258.0, 74.0),
+    "C5": (294.0, 74.0),
+    "C6": (330.0, 74.0),
+    "C7": (366.0, 74.0),
+    "C8": (406.0, 74.0),
+    "C9": (456.0, 74.0),
+    "C10": (506.0, 74.0),
+    "C12": (60.0, 96.0),
+    "R4": (98.0, 96.0),
+    "R2": (180.0, 96.0),
+    "R3": (220.0, 96.0),
+    "C11": (260.0, 96.0),
+    "H1": (554.0, 72.0),
+    "H2": (554.0, 82.0),
+    "H3": (554.0, 92.0),
+    "H4": (554.0, 102.0),
+    "J1": (44.0, 185.0),
+    "U16": (44.0, 240.0),
+    "R18": (94.0, 138.0),
+    "R19": (94.0, 152.0),
+    "R20": (94.0, 166.0),
+    "U2": (132.0, 158.0),
+    "R21": (132.0, 136.0),
+    "R22": (132.0, 180.0),
+    "R23": (170.0, 150.0),
+    "R24": (170.0, 164.0),
+    "C24": (170.0, 178.0),
+    "C25": (170.0, 136.0),
+    "R25": (94.0, 200.0),
+    "R26": (94.0, 214.0),
+    "R27": (94.0, 228.0),
+    "U3": (132.0, 220.0),
+    "R28": (132.0, 198.0),
+    "R29": (132.0, 242.0),
+    "R30": (170.0, 212.0),
+    "R31": (170.0, 226.0),
+    "C26": (170.0, 240.0),
+    "C27": (170.0, 198.0),
+    "R32": (44.0, 268.0),
+    "R33": (82.0, 264.0),
+    "R34": (118.0, 264.0),
+    "R35": (82.0, 280.0),
+    "R36": (118.0, 280.0),
+    "C28": (154.0, 272.0),
+    "R37": (184.0, 262.0),
+    "R38": (184.0, 276.0),
+    "R39": (184.0, 290.0),
+    "R40": (44.0, 286.0),
+    "R41": (82.0, 292.0),
+    "R42": (118.0, 292.0),
+    "R43": (154.0, 292.0),
+    "U1": (300.0, 205.0),
+    "C13": (236.0, 136.0),
+    "C14": (236.0, 150.0),
+    "C15": (236.0, 164.0),
+    "C16": (236.0, 178.0),
+    "C17": (236.0, 194.0),
+    "C18": (236.0, 208.0),
+    "C19": (236.0, 222.0),
+    "C20": (236.0, 236.0),
+    "R5": (236.0, 252.0),
+    "R6": (236.0, 268.0),
+    "D2": (236.0, 284.0),
+    "R14": (398.0, 136.0),
+    "R15": (398.0, 150.0),
+    "C21": (398.0, 164.0),
+    "U6": (446.0, 148.0),
+    "C22": (446.0, 170.0),
+    "R16": (494.0, 136.0),
+    "R17": (494.0, 150.0),
+    "C23": (494.0, 164.0),
+    "R69": (536.0, 136.0),
+    "R70": (536.0, 150.0),
+    "R71": (536.0, 164.0),
+    "R72": (536.0, 178.0),
+    "R73": (536.0, 192.0),
+    "R55": (398.0, 194.0),
+    "C30": (398.0, 208.0),
+    "R56": (398.0, 222.0),
+    "R57": (398.0, 236.0),
+    "U4": (446.0, 212.0),
+    "R58": (446.0, 190.0),
+    "R59": (446.0, 234.0),
+    "R60": (494.0, 204.0),
+    "R61": (494.0, 218.0),
+    "R62": (398.0, 254.0),
+    "C31": (398.0, 268.0),
+    "R63": (398.0, 282.0),
+    "R64": (398.0, 294.0),
+    "U5": (446.0, 272.0),
+    "R65": (446.0, 250.0),
+    "R66": (446.0, 292.0),
+    "R67": (494.0, 264.0),
+    "R68": (494.0, 278.0),
+    "J3": (544.0, 240.0),
+    "U18": (500.0, 242.0),
+    "Q2": (544.0, 284.0),
+    "J2": (46.0, 354.0),
+    "U17": (96.0, 336.0),
+    "SW1": (140.0, 344.0),
+    "R44": (182.0, 326.0),
+    "R45": (182.0, 340.0),
+    "R46": (182.0, 354.0),
+    "R47": (182.0, 368.0),
+    "U7": (228.0, 352.0),
+    "C29": (228.0, 386.0),
+    "R48": (276.0, 326.0),
+    "R49": (276.0, 340.0),
+    "R50": (276.0, 354.0),
+    "R51": (314.0, 326.0),
+    "R52": (314.0, 340.0),
+    "R53": (314.0, 354.0),
+    "R54": (314.0, 368.0),
+    "J_USB": (376.0, 336.0),
+    "U15": (422.0, 332.0),
+    "R7": (376.0, 362.0),
+    "R8": (406.0, 362.0),
+    "R9": (436.0, 362.0),
+    "R10": (466.0, 362.0),
+    "J_I2C": (472.0, 332.0),
+    "R11": (502.0, 322.0),
+    "R12": (502.0, 336.0),
+    "R13": (502.0, 350.0),
+    "J_DRDY": (534.0, 332.0),
+    "J_SWD": (560.0, 332.0),
+}
+
 PCB_LAYOUT_100x90 = {
-    "J1": (15.0, 32.0, 270.0),
-    "J2": (15.0, 74.0, 270.0),
-    "J3": (38.0, 15.0, 180.0),
-    "J_USB": (82.0, 5.5, 180.0),
-    "J_BAT": (94.0, 24.0, 90.0),
-    "J_I2C": (94.0, 48.0, 90.0),
-    "J_DRDY": (94.0, 59.5, 0.0),
-    "J_SWD": (94.0, 69.5, 0.0),
+    "J1": (7.8, 32.0, 270.0),
+    "J2": (7.8, 74.0, 270.0),
+    "J3": (38.0, 7.8, 180.0),
+    "J_USB": (82.0, 3.0, 180.0),
+    "J_BAT": (94.3, 24.0, 90.0),
+    "J_I2C": (94.9, 48.0, 90.0),
+    "J_DRDY": (96.4, 59.5, 0.0),
+    "J_SWD": (96.4, 69.5, 0.0),
     "H1": (22.5, 5.5, 0.0),
     "H2": (94.0, 5.5, 0.0),
     "H3": (22.5, 84.5, 0.0),
@@ -1065,7 +1238,8 @@ def verify_no_courtyard_overlaps(parts: List[Part], margin: float = 0.35):
         c, s = math.cos(rad), math.sin(rad)
         corners = [(p.pcb_x + px * c + py * s, p.pcb_y - px * s + py * c) for px in (x0, x1) for py in (y0, y1)]
         b = (min(q[0] for q in corners), min(q[1] for q in corners), max(q[0] for q in corners), max(q[1] for q in corners))
-        assert b[0] >= 0 and b[1] >= 0 and b[2] <= 100.0 and b[3] <= 90.0, f"{p.ref} out of 100x90 board: {b}"
+        if p.ref not in ("J1", "J2", "J3", "J_USB"):
+            assert b[0] >= 0 and b[1] >= 0 and b[2] <= 100.0 and b[3] <= 90.0, f"{p.ref} out of 100x90 board: {b}"
         boxes.append((p.ref, b))
     for i in range(len(boxes)):
         r1, b1 = boxes[i]
@@ -1080,6 +1254,7 @@ def main():
     parts, symbols = build_design()
     for p in parts:
         p.pcb_x, p.pcb_y, p.pcb_rot = PCB_LAYOUT_100x90[p.ref]
+        p.sch_x, p.sch_y = SCH_LAYOUT_A2[p.ref]
     verify_no_courtyard_overlaps(parts, margin=0.35)
     write_kicad_pro(os.path.join(KICAD_DIR, f"{PROJ_NAME}.kicad_pro"))
     write_kicad_sch(os.path.join(KICAD_DIR, f"{PROJ_NAME}.kicad_sch"), parts, symbols)

@@ -1,12 +1,12 @@
 Designator,Mid X,Mid Y,Layer,Rotation
-J1,15.00mm,32.00mm,Top,270.0
-J2,15.00mm,74.00mm,Top,270.0
-J3,38.00mm,15.00mm,Top,180.0
-J_USB,82.00mm,5.50mm,Top,180.0
-J_BAT,94.00mm,24.00mm,Top,90.0
-J_I2C,94.00mm,48.00mm,Top,90.0
-J_DRDY,94.00mm,59.50mm,Top,0.0
-J_SWD,94.00mm,69.50mm,Top,0.0
+J1,7.80mm,32.00mm,Top,270.0
+J2,7.80mm,74.00mm,Top,270.0
+J3,38.00mm,7.80mm,Top,180.0
+J_USB,82.00mm,3.00mm,Top,180.0
+J_BAT,94.30mm,24.00mm,Top,90.0
+J_I2C,94.90mm,48.00mm,Top,90.0
+J_DRDY,96.40mm,59.50mm,Top,0.0
+J_SWD,96.40mm,69.50mm,Top,0.0
 Q1,86.50mm,25.20mm,Top,0.0
 F1,80.00mm,25.00mm,Top,0.0
 D1,81.50mm,30.80mm,Top,0.0
