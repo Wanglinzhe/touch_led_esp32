@@ -330,25 +330,30 @@ def build_design() -> Tuple[List[Part], Dict[str, Tuple[str, Dict[str, Tuple[flo
         {"1": "V3V3_D", "2": "SWDIO", "3": "SWCLK", "4": "GND"},
         94.0, 69.0, 0.0, 370.0, 235.0)
 
-    add("J_CHG", "XH2.54_5V_CHG", "CONN_2P",
-        "Connector_JST", "JST_XH_B2B-XH-A_1x02_P2.50mm_Vertical",
-        "C157999", "XH2.54 2P 5V/2A Battery Charge Output to Pack Type-C (1:+5V_CHG, 2:GND)",
-        {"1": "VBUS_CHG", "2": "GND"},
-        94.3, 30.5, 90.0, 480.0, 362.0)
+    add("J_CHG", "USB_C_5V_CHG_2A", "USBC_16P",
+        "Connector_USB", "USB_C_Receptacle_HRO_TYPE-C-31-M-12",
+        "C165948", "USB Type-C 16P 5V/2A Battery Charge Output (DFP 10k Rp + BC1.2 DCP)",
+        {"A4": "VBUS_CHG", "B4": "VBUS_CHG", "A9": "VBUS_CHG", "B9": "VBUS_CHG",
+         "A5": "CHG_CC1", "B5": "CHG_CC2", "A6": "CHG_DCP", "B6": "CHG_DCP",
+         "A7": "CHG_DCP", "B7": "CHG_DCP", "A1": "GND", "B1": "GND",
+         "A12": "GND", "B12": "GND", "S1": "GND"},
+        97.0, 31.5, 90.0, 552.0, 364.0)
 
-    # USB-C 5V/2A battery charging circuit (SY6280AAC current-limit switch + SS34 power-OR)
+    # USB-C 5V/2A battery charging circuit (SY6280AAC current-limit switch + SS34 power-OR + DFP CC Rp)
     add("U19", "SY6280AAC", "SY6280", "Package_TO_SOT_SMD", "SOT-23-5", "C78572",
         "2A Programmable Current-Limit Load Switch (USB-C -> Battery Charge)",
         {"5": "VBUS_USB", "4": "CHG_EN", "2": "GND", "1": "VBUS_CHG", "3": "CHG_ISET"},
-        86.5, 19.0, 0.0, 422.0, 358.0)
-    add_r("R74", "3.3k", "CHG_ISET", "GND", 86.5, 14.8, 0.0, 456.0, 352.0, "C22978")
-    add_r("R75", "10k", "VBUS_USB", "CHG_EN", 82.0, 23.0, 0.0, 392.0, 358.0, "C25804")
-    add_c("C32", "10uF", "VBUS_USB", "GND", 89.5, 19.0, 90.0, 392.0, 344.0, "C19702")
-    add_c("C33", "10uF", "VBUS_CHG", "GND", 89.5, 29.0, 90.0, 456.0, 366.0, "C19702")
+        86.2, 31.5, 0.0, 478.0, 354.0)
+    add_r("R74", "3.3k", "CHG_ISET", "GND", 85.5, 39.2, 0.0, 502.0, 366.0, "C22978")
+    add_r("R75", "10k", "VBUS_USB", "CHG_EN", 81.0, 39.2, 0.0, 456.0, 346.0, "C25804")
+    add_r("R78", "10k", "VBUS_CHG", "CHG_CC1", 85.5, 26.8, 0.0, 518.0, 376.0, "C25804")
+    add_r("R79", "10k", "VBUS_CHG", "CHG_CC2", 89.5, 26.8, 0.0, 518.0, 386.0, "C25804")
+    add_c("C32", "10uF", "VBUS_USB", "GND", 85.5, 36.4, 0.0, 456.0, 364.0, "C19702")
+    add_c("C33", "10uF", "VBUS_CHG", "GND", 81.0, 36.4, 0.0, 518.0, 364.0, "C19702")
     add("D3", "SS34", "D_2P", "Diode_SMD", "D_SMA", "C8678",
         "3A 40V Schottky Power-OR (USB-C -> V5_RAW when battery absent)",
         {"1": "V5_RAW", "2": "VBUS_USB"},
-        75.5, 19.5, 0.0, 122.0, 74.0)
+        72.5, 17.8, 0.0, 102.0, 74.0)
 
     # 4x M3 mounting holes (rectangular grid clear of all connectors on 100x90 mm)
     for idx, (mx, my) in enumerate([(22.5, 5.5), (94.0, 5.5), (22.5, 84.5), (94.0, 84.5)], 1):
@@ -813,10 +818,11 @@ def write_kicad_sch(path: str, parts: List[Part],
         "R51": (292, 326), "R52": (308, 326), "R53": (292, 356), "R54": (308, 356),
 
         # Block 6: USB-C + SY6280 2A Charge + Waveshare I2C + DRDY + SWD
-        "J_USB": (368, 338), "U15": (410, 332), "R9": (440, 326), "R10": (440, 338),
-        "R7": (368, 366), "R8": (384, 366),
-        "U19": (478, 354), "C32": (456, 364), "R75": (456, 346),
-        "R74": (502, 366), "C33": (518, 364), "J_CHG": (548, 354),
+        "J_USB": (364, 338), "U15": (404, 332), "R9": (434, 326), "R10": (434, 338),
+        "R7": (360, 366), "R8": (374, 366),
+        "U19": (412, 364), "C32": (392, 374), "R75": (392, 356),
+        "R74": (430, 376), "C33": (440, 372), "R78": (452, 376), "R79": (452, 388),
+        "J_CHG": (486, 356),
         "J_I2C": (476, 324), "R11": (502, 316), "R12": (502, 326), "R13": (502, 336),
         "J_DRDY": (536, 324), "J_SWD": (560, 324),
     }
@@ -1014,9 +1020,11 @@ def write_kicad_sch(path: str, parts: List[Part],
     wire_ortho(pin_xy("J_USB", "B5"), pin_xy("R8", "1"), mid_x=354.0)
     wire_ortho(pin_xy("R75", "2"), pin_xy("U19", "4"))
     wire_ortho(pin_xy("U19", "3"), pin_xy("R74", "1"))
-    p_u19_1 = pin_xy("U19", "1"); p_jchg_1 = pin_xy("J_CHG", "1"); p_c33_1 = pin_xy("C33", "1")
-    wire_ortho(p_u19_1, p_jchg_1, mid_y=p_u19_1[1])
+    p_u19_1 = pin_xy("U19", "1"); p_jchg_vbus = pin_xy("J_CHG", "A4"); p_c33_1 = pin_xy("C33", "1")
+    wire_ortho(p_u19_1, p_jchg_vbus, mid_y=p_u19_1[1])
     wire(p_c33_1[0], p_c33_1[1], p_c33_1[0], p_u19_1[1]); junc(p_c33_1[0], p_u19_1[1])
+    wire_ortho(pin_xy("R78", "2"), pin_xy("J_CHG", "A5"), mid_x=468.0)
+    wire_ortho(pin_xy("R79", "2"), pin_xy("J_CHG", "B5"), mid_x=470.0)
 
     # 9. Connect V5_SYS horizontal bus across Block 1 (L1 -> U10, U11, L2, U12, U13, U14 + C3, C5)
     y_bus = pin_xy("L1", "2")[1]
@@ -1190,8 +1198,8 @@ def write_kicad_pcb(path: str, parts: List[Part]):
         ("J2 TTL/422 IN", 14.5, 58, 0, 1.0),
         ("J3 1Vpp CAL OUT", 47, 13.5, 0, 1.0),
         ("USB 2.0", 82, 9.5, 0, 0.9),
-        ("5V BAT IN", 94.0, 13.5, 0, 0.8),
-        ("5V CHG 2A", 94.0, 26.0, 0, 0.8),
+        ("5V BAT IN", 94.0, 13.0, 0, 0.8),
+        ("TYPE-C CHG 2A", 91.5, 25.2, 0, 0.75),
         ("I2C ESP32", 91, 41.5, 0, 0.8),
         ("1:VCC 2:GND 3:SDA 4:SCL", 81, 59.5, 0, 0.65),
         ("DRDY", 87, 59.5, 0, 0.9),
@@ -1267,12 +1275,14 @@ def write_jlcpcb_bom_cpl(parts: List[Part]):
 
 
 SCH_LAYOUT_A2 = {
-    "J_CHG": (556.0, 358.0),
-    "U19": (498.0, 358.0),
-    "R74": (526.0, 350.0),
-    "R75": (468.0, 358.0),
-    "C32": (468.0, 344.0),
-    "C33": (526.0, 364.0),
+    "J_CHG": (556.0, 368.0),
+    "U19": (478.0, 356.0),
+    "R74": (502.0, 368.0),
+    "R75": (456.0, 348.0),
+    "R78": (518.0, 378.0),
+    "R79": (518.0, 390.0),
+    "C32": (456.0, 366.0),
+    "C33": (518.0, 364.0),
     "D3": (102.0, 74.0),
     "J_BAT": (42.0, 44.0),
     "Q1": (82.0, 44.0),
@@ -1425,7 +1435,7 @@ PCB_LAYOUT_100x90 = {
     "J3": (38.0, 7.8, 180.0),
     "J_USB": (82.0, 3.0, 180.0),
     "J_BAT": (94.3, 18.0, 90.0),
-    "J_CHG": (94.3, 30.5, 90.0),
+    "J_CHG": (97.0, 31.5, 90.0),
     "J_I2C": (94.9, 46.5, 90.0),
     "J_DRDY": (96.4, 58.5, 0.0),
     "J_SWD": (96.4, 68.0, 0.0),
@@ -1503,6 +1513,8 @@ PCB_LAYOUT_100x90 = {
     "C1": (76.0, 32.0, 0.0),
     "C2": (76.0, 34.8, 0.0),
     "U19": (86.2, 31.5, 0.0),
+    "R78": (89.5, 36.4, 0.0),
+    "R79": (89.5, 39.2, 0.0),
     "C32": (85.5, 36.4, 0.0),
     "C33": (81.0, 36.4, 0.0),
     "R74": (85.5, 39.2, 0.0),
@@ -1590,7 +1602,7 @@ def verify_no_courtyard_overlaps(parts: List[Part], margin: float = 0.35):
         c, s = math.cos(rad), math.sin(rad)
         corners = [(p.pcb_x + px * c + py * s, p.pcb_y - px * s + py * c) for px in (x0, x1) for py in (y0, y1)]
         b = (min(q[0] for q in corners), min(q[1] for q in corners), max(q[0] for q in corners), max(q[1] for q in corners))
-        if p.ref not in ("J1", "J2", "J3", "J_USB"):
+        if p.ref not in ("J1", "J2", "J3", "J_USB", "J_CHG"):
             assert b[0] >= 0 and b[1] >= 0 and b[2] <= 100.0 and b[3] <= 90.0, f"{p.ref} out of 100x90 board: {b}"
         boxes.append((p.ref, b))
     for i in range(len(boxes)):

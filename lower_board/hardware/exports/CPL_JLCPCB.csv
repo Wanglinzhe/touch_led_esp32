@@ -7,10 +7,12 @@ J_BAT,94.30mm,18.00mm,Top,90.0
 J_I2C,94.90mm,46.50mm,Top,90.0
 J_DRDY,96.40mm,58.50mm,Top,0.0
 J_SWD,96.40mm,68.00mm,Top,0.0
-J_CHG,94.30mm,30.50mm,Top,90.0
+J_CHG,97.00mm,31.50mm,Top,90.0
 U19,86.20mm,31.50mm,Top,0.0
 R74,85.50mm,39.20mm,Top,0.0
 R75,81.00mm,39.20mm,Top,0.0
+R78,89.50mm,36.40mm,Top,0.0
+R79,89.50mm,39.20mm,Top,0.0
 C32,85.50mm,36.40mm,Top,0.0
 C33,81.00mm,36.40mm,Top,0.0
 D3,72.50mm,17.80mm,Top,0.0
