@@ -663,11 +663,11 @@ def write_kicad_pro(path: str):
             "design_settings": {
                 "defaults": {"board_outline_line_width": 0.1, "copper_line_width": 0.2},
                 "rules": {
-                    "min_clearance": 0.127,
+                    "min_clearance": 0.15,
                     "min_copper_edge_clearance": 0.3,
-                    "min_track_width": 0.127,
-                    "min_via_annular_width": 0.1,
-                    "min_via_diameter": 0.45,
+                    "min_track_width": 0.15,
+                    "min_via_annular_width": 0.125,
+                    "min_via_diameter": 0.5,
                     "min_hole_clearance": 0.25,
                 },
             },
@@ -675,13 +675,39 @@ def write_kicad_pro(path: str):
         },
         "meta": {"filename": f"{PROJ_NAME}.kicad_pro", "version": 1},
         "net_settings": {
-            "classes": [{
-                "bus_width": 12, "clearance": 0.15, "diff_pair_gap": 0.2,
-                "diff_pair_via_gap": 0.25, "diff_pair_width": 0.2, "line_style": 0,
-                "microvia_diameter": 0.3, "microvia_drill": 0.1, "name": "Default",
-                "pcb_color": "rgba(0, 0, 0, 0.000)", "schematic_color": "rgba(0, 0, 0, 0.000)",
-                "track_width": 0.2, "via_diameter": 0.5, "via_drill": 0.25,
-            }],
+            "classes": [
+                {
+                    "bus_width": 12, "clearance": 0.13, "diff_pair_gap": 0.15,
+                    "diff_pair_via_gap": 0.25, "diff_pair_width": 0.18, "line_style": 0,
+                    "microvia_diameter": 0.3, "microvia_drill": 0.1, "name": "Default",
+                    "pcb_color": "rgba(0, 0, 0, 0.000)", "schematic_color": "rgba(0, 0, 0, 0.000)",
+                    "track_width": 0.18, "via_diameter": 0.55, "via_drill": 0.3,
+                },
+                {
+                    "bus_width": 12, "clearance": 0.13, "diff_pair_gap": 0.15,
+                    "diff_pair_via_gap": 0.25, "diff_pair_width": 0.25, "line_style": 0,
+                    "microvia_diameter": 0.3, "microvia_drill": 0.1, "name": "Power",
+                    "pcb_color": "rgba(0, 0, 0, 0.000)", "schematic_color": "rgba(0, 0, 0, 0.000)",
+                    "track_width": 0.25, "via_diameter": 0.6, "via_drill": 0.3,
+                },
+                {
+                    "bus_width": 12, "clearance": 0.15, "diff_pair_gap": 0.15,
+                    "diff_pair_via_gap": 0.25, "diff_pair_width": 0.18, "line_style": 0,
+                    "microvia_diameter": 0.3, "microvia_drill": 0.1, "name": "DiffPair",
+                    "pcb_color": "rgba(0, 0, 0, 0.000)", "schematic_color": "rgba(0, 0, 0, 0.000)",
+                    "track_width": 0.18, "via_diameter": 0.55, "via_drill": 0.3,
+                },
+            ],
+            "netclass_assignments": {
+                "GND": "Power", "VBAT_IN": "Power", "VBAT_PROT": "Power", "V5_RAW": "Power",
+                "V5_SYS": "Power", "VBUS_USB": "Power", "VBUS_CHG": "Power",
+                "V5_J1": "Power", "V5_J2": "Power", "V5_J3": "Power", "V5_A": "Power",
+                "V3V3_D": "Power", "V3V3_A": "Power",
+                "USB_DP": "DiffPair", "USB_DM": "DiffPair", "USB_DP_C": "DiffPair", "USB_DM_C": "DiffPair",
+                "J1_SIN_P": "DiffPair", "J1_SIN_N": "DiffPair", "J1_COS_P": "DiffPair", "J1_COS_N": "DiffPair",
+                "ADC_SIN_P": "DiffPair", "ADC_SIN_N": "DiffPair", "ADC_COS_P": "DiffPair", "ADC_COS_N": "DiffPair",
+                "J3_SIN_P": "DiffPair", "J3_SIN_N": "DiffPair", "J3_COS_P": "DiffPair", "J3_COS_N": "DiffPair",
+            },
         },
         "schematic": {"drawing": {"default_line_thickness": 6.0}, "meta": {"version": 1}},
     }
@@ -1227,25 +1253,27 @@ def write_kicad_pcb(path: str, parts: List[Part]):
     for p in parts:
         out.append(load_footprint_block(p, net_ids))
 
-    # Inner layer 1: full GND plane
+    # 4-layer copper pours (F.Cu GND, In1.Cu solid GND, In2.Cu split PWR, B.Cu GND)
     gnd_id = net_ids["GND"]
     v3d_id = net_ids["V3V3_D"]
-    v3a_id = net_ids["V3V3_A"]
+    v5a_id = net_ids["V5_A"]
     v5_id = net_ids["V5_SYS"]
 
-    def add_zone(net_id, net_name, layer, x1, y1, x2, y2):
+    def add_zone(net_id, net_name, layer, x1, y1, x2, y2, clearance=0.25):
         out.append(
             f'  (zone (net {net_id}) (net_name "{net_name}") (layer "{layer}") (tstamp "{uid()}")'
-            f' (hatch edge 0.5) (connect_pads (clearance 0.2)) (min_thickness 0.2)'
-            f' (fill (thermal_gap 0.3) (thermal_bridge_width 0.3))'
+            f' (hatch edge 0.5) (connect_pads (clearance {clearance})) (min_thickness 0.2)'
+            f' (fill (thermal_gap 0.3) (thermal_bridge_width 0.3) (island_removal_mode 1))'
             f' (polygon (pts (xy {x1} {y1}) (xy {x2} {y1}) (xy {x2} {y2}) (xy {x1} {y2}))))'
         )
 
-    add_zone(gnd_id, "GND", "In1.Cu", 0.5, 0.5, W - 0.5, H - 0.5)
-    # Inner layer 2: split power planes (Analog 3V3_A top-left, 5V top-right, 3V3_D bottom)
-    add_zone(v3a_id, "V3V3_A", "In2.Cu", 1.0, 1.0, 56.0, 46.0)
-    add_zone(v5_id, "V5_SYS", "In2.Cu", 57.0, 1.0, W - 1.0, 38.0)
-    add_zone(v3d_id, "V3V3_D", "In2.Cu", 1.0, 47.0, W - 1.0, H - 1.0)
+    add_zone(gnd_id, "GND", "F.Cu", 0.5, 0.5, W - 0.5, H - 0.5, clearance=0.25)
+    add_zone(gnd_id, "GND", "In1.Cu", 0.5, 0.5, W - 0.5, H - 0.5, clearance=0.25)
+    # Inner layer 2: split power planes (Analog 5V_A top-left, 5V_SYS top-right, 3V3_D bottom)
+    add_zone(v5a_id, "V5_A", "In2.Cu", 0.8, 0.8, 66.2, 50.5, clearance=0.25)
+    add_zone(v5_id, "V5_SYS", "In2.Cu", 67.0, 0.8, W - 0.8, 41.5, clearance=0.25)
+    add_zone(v3d_id, "V3V3_D", "In2.Cu", 0.8, 51.5, W - 0.8, H - 0.8, clearance=0.25)
+    add_zone(gnd_id, "GND", "B.Cu", 0.5, 0.5, W - 0.5, H - 0.5, clearance=0.25)
 
     out.append(')')
     with open(path, "w") as f:
