@@ -166,6 +166,12 @@ def build_design() -> Tuple[List[Part], Dict[str, Tuple[str, Dict[str, Tuple[flo
         width_mm=17.78,
     )
     reg_sym(
+        "MAX485",
+        [("4", "DI"), ("3", "DE"), ("2", "/RE"), ("1", "RO")],
+        [("6", "A/Z+"), ("7", "B/Z-"), ("8", "VCC"), ("5", "GND")],
+        width_mm=15.24,
+    )
+    reg_sym(
         "SY6280",
         [("5", "IN"), ("4", "EN"), ("2", "GND")],
         [("1", "OUT"), ("3", "ISET")],
@@ -471,9 +477,9 @@ def build_design() -> Tuple[List[Part], Dict[str, Tuple[str, Dict[str, Tuple[flo
     # 4. VOCM REFERENCE BUFFER (OPA2365 U6: Half A = 1.25V for J1, Half B = J3 Z±)
     # =========================================================================
     add("U6", "OPA2365", "OPA2365", "Package_SO", "SOIC-8_3.9x4.9mm_P1.27mm", "C143537",
-        "Dual Low-Noise Rail-to-Rail Op-Amp (VOCM 1.25V + J3 Z Driver)",
+        "Dual Low-Noise Rail-to-Rail Op-Amp (VOCM 1.25V + VOCM 2.5V Buffers)",
         {"3": "VOCM_1V25_DIV", "2": "VOCM_1V25", "1": "VOCM_1V25",
-         "5": "J3_Z_IN", "6": "J3_Z_FB", "7": "J3_Z_DRV",
+         "5": "VOCM_2V5_DIV", "6": "VOCM_2V5", "7": "VOCM_2V5",
          "8": "V5_A", "4": "GND"},
         48.0, 38.0, 0.0, 290.0, 95.0)
     add_r("R14", "10k", "VREF_2V5", "VOCM_1V25_DIV", 42.0, 38.0, 0.0, 260.0, 90.0)
@@ -482,9 +488,9 @@ def build_design() -> Tuple[List[Part], Dict[str, Tuple[str, Dict[str, Tuple[flo
     add_c("C22", "100nF", "V5_A", "GND", 52.0, 38.0, 0.0, 290.0, 115.0)
 
     # 2.5V VOCM divider from 5V_A for J3 output drivers
-    add_r("R16", "10k", "V5_A", "VOCM_2V5", 52.0, 24.0, 0.0, 325.0, 90.0)
-    add_r("R17", "10k", "VOCM_2V5", "GND", 52.0, 27.0, 0.0, 325.0, 100.0)
-    add_c("C23", "1uF", "VOCM_2V5", "GND", 52.0, 30.0, 0.0, 325.0, 110.0, "C15849")
+    add_r("R16", "10k", "V5_A", "VOCM_2V5_DIV", 52.0, 24.0, 0.0, 325.0, 90.0)
+    add_r("R17", "10k", "VOCM_2V5_DIV", "GND", 52.0, 27.0, 0.0, 325.0, 100.0)
+    add_c("C23", "1uF", "VOCM_2V5_DIV", "GND", 52.0, 30.0, 0.0, 325.0, 110.0, "C15849")
 
     # =========================================================================
     # 5. J1 ANALOG 1Vpp INPUT FRONT-END (THS4521 U2 SIN, U3 COS, COMP4 Z, UART1, P/Q)
@@ -612,12 +618,13 @@ def build_design() -> Tuple[List[Part], Dict[str, Tuple[str, Dict[str, Tuple[flo
     add_r("R67", "60R", "J3_COS_OP", "J3_COS_P", 48.0, 19.0, 90.0, 332.0, 170.0, "C23210")
     add_r("R68", "60R", "J3_COS_ON", "J3_COS_N", 51.0, 19.0, 90.0, 332.0, 180.0, "C23210")
 
-    # J3 Z+- 0.6Vpp differential around 2.5V (via U6 half B + divider)
-    add_r("R69", "10k", "J3_Z_CTRL", "J3_Z_IN", 54.0, 38.0, 0.0, 365.0, 90.0)
-    add_r("R70", "10k", "VOCM_2V5", "J3_Z_IN", 54.0, 41.0, 0.0, 365.0, 98.0)
-    add_r("R71", "10k", "J3_Z_DRV", "J3_Z_FB", 58.0, 38.0, 0.0, 385.0, 90.0)
-    add_r("R72", "60R", "J3_Z_DRV", "J3_Z_P", 60.0, 20.0, 90.0, 385.0, 98.0, "C23210")
-    add_r("R73", "60R", "VOCM_2V5", "J3_Z_N", 62.0, 20.0, 90.0, 385.0, 106.0, "C23210")
+    # J3 Z+- 5V RS422 differential driver (MAX485ESA on V5_SYS, DI <- PA3 3.3V)
+    add("U20", "MAX485ESA", "MAX485", "Package_SO", "SOIC-8_3.9x4.9mm_P1.27mm", "C19738",
+        "5V RS422 Differential Line Driver (J3 5V Z+- Output)",
+        {"1": "", "2": "GND", "3": "V5_SYS", "4": "J3_Z_CTRL",
+         "5": "GND", "6": "J3_Z_P", "7": "J3_Z_N", "8": "V5_SYS"},
+        62.0, 46.5, 0.0, 540.0, 150.0)
+    add_c("C34", "100nF", "V5_SYS", "GND", 65.5, 49.0, 0.0, 540.0, 174.0)
 
     # J3 P/Q open-drain forwarding (dual N-MOS 2N7002DW)
     add("Q2", "2N7002DW", "MOS2N7002DW", "Package_TO_SOT_SMD", "SOT-363_SC-70-6", "C8545",
@@ -717,7 +724,7 @@ def write_kicad_sch(path: str, parts: List[Part],
         ("1. POWER & 5V RAIL (XH2.54 5V Li-Po -> Q1/F1/D1/L1 -> 3V3_D, 3V3_A, 5V_A, 5V_J1..J3)", 16, 14, 578, 114),
         ("2. J1 1Vpp ANALOG INPUT (THS4521 x3 AFE + 5V DIFF Z -> U7 Ch4 + UART1 + P/Q)", 16, 120, 212, 300),
         ("3. STM32G431CBT6 CORE (LQFP48)", 218, 120, 362, 300),
-        ("4. J3 CALIBRATED 1Vpp OUTPUT (VOCM + DAC1 LPF + THS4521 + Z + 2N7002DW P/Q)", 368, 120, 578, 300),
+        ("4. J3 CALIBRATED 1Vpp OUTPUT (VOCM + DAC1 LPF + THS4521 + MAX485 5V Z + 2N7002DW P/Q)", 368, 120, 578, 300),
         ("5. J2 TTL/RS422 DIGITAL INPUT (DIP4 + AM26LV32E + UART3 + P/Q)", 16, 306, 336, 406),
         ("6. USB 2.0 + SY6280 2A BATTERY CHARGE + WAVESHARE I2C (HY2.0-4P) + SWD", 342, 306, 578, 374),
     ]
@@ -740,7 +747,7 @@ def write_kicad_sch(path: str, parts: List[Part],
         "C13", "C14", "C15", "C16", "C17", "C18", "C19", "C20", "R5",
         "R14", "R15", "C21", "C22", "R16", "R17", "C23", "C30", "C31",
         "C29", "R47",
-        "R7", "R8", "C32", "C33", "R74",
+        "R7", "R8", "C32", "C33", "R74", "C34",
     }
 
     # Explicit clean grid coordinates tuned for direct orthogonal wiring
@@ -786,8 +793,7 @@ def write_kicad_sch(path: str, parts: List[Part],
         "R14": (386, 140), "R15": (386, 158), "C21": (400, 158),
         "U6":  (442, 148), "C22": (442, 172),
         "R16": (482, 140), "R17": (482, 158), "C23": (496, 158),
-        "R69": (522, 138), "R70": (522, 152), "R71": (522, 166),
-        "R72": (552, 144), "R73": (552, 158),
+        "U20": (542, 150), "C34": (542, 176),
         # J3 SIN driver (y = 196..234)
         "R55": (388, 204), "C30": (402, 218), "R56": (416, 204), "R57": (416, 218),
         "U4":  (452, 212), "R58": (452, 190), "R59": (452, 234),
@@ -867,7 +873,7 @@ def write_kicad_sch(path: str, parts: List[Part],
         "VOCM_1V25_DIV", "DAC_SIN_F", "DAC_COS_F",
         "J3_SIN_IP", "J3_SIN_IN", "J3_SIN_OP", "J3_SIN_ON",
         "J3_COS_IP", "J3_COS_IN", "J3_COS_OP", "J3_COS_ON",
-        "J3_Z_IN", "J3_Z_FB", "J3_Z_DRV",
+        "VOCM_2V5_DIV",
         "LED_A", "CHG_EN", "CHG_ISET", "VBUS_CHG", "USB_CC1", "USB_CC2",
         "J2_A_T", "J2_B_T", "J2_Z_T",
     }
@@ -976,11 +982,11 @@ def write_kicad_sch(path: str, parts: List[Part],
     p_c21_1 = pin_xy("C21", "1"); p_u6_3 = pin_xy("U6", "3")
     wire_ortho((p_r14_2[0], p_r14_2[1] + 2.0), p_u6_3); junc(p_r14_2[0], p_r14_2[1] + 2.0)
     wire(p_c21_1[0], p_c21_1[1], p_c21_1[0], p_r14_2[1] + 2.0); junc(p_c21_1[0], p_r14_2[1] + 2.0)
-    wire_ortho(pin_xy("R69", "2"), pin_xy("R70", "2"), mid_x=532.0)
-    wire_ortho((532.0, pin_xy("R69", "2")[1]), pin_xy("U6", "5"), mid_y=128.0); junc(532.0, pin_xy("R69", "2")[1])
-    wire_ortho(pin_xy("R71", "1"), pin_xy("U6", "7"), mid_y=160.0)
-    wire_ortho(pin_xy("R71", "2"), pin_xy("U6", "6"), mid_y=164.0)
-    wire_ortho(pin_xy("R71", "1"), pin_xy("R72", "1"), mid_x=540.0)
+    p_r16_2 = pin_xy("R16", "2"); p_r17_1 = pin_xy("R17", "1"); p_c23_1 = pin_xy("C23", "1")
+    wire(p_r16_2[0], p_r16_2[1], p_r17_1[0], p_r17_1[1])
+    wire(p_c23_1[0], p_c23_1[1], p_c23_1[0], p_r16_2[1] + 2.0); wire(p_r16_2[0], p_r16_2[1] + 2.0, p_c23_1[0], p_r16_2[1] + 2.0)
+    junc(p_r16_2[0], p_r16_2[1] + 2.0)
+    wire_ortho((p_r16_2[0], p_r16_2[1] + 2.0), pin_xy("U6", "5"), mid_y=128.0)
 
     # 6. Block 4 J3 SIN (U4) & COS (U5) drivers
     for r_lpf, c_lpf, r_ip, r_in, u_ref, r_fb1, r_fb2, r_op, r_on in [
@@ -1354,7 +1360,8 @@ SCH_LAYOUT_A2 = {
     "R16": (494.0, 136.0),
     "R17": (494.0, 150.0),
     "C23": (494.0, 164.0),
-    "R69": (536.0, 136.0),
+    "U20": (542.0, 150.0),
+    "C34": (542.0, 176.0),
     "R70": (536.0, 150.0),
     "R71": (536.0, 164.0),
     "R72": (536.0, 178.0),
@@ -1517,9 +1524,8 @@ PCB_LAYOUT_100x90 = {
     "R16": (65.0, 41.5, 0.0),
     "R17": (65.0, 44.5, 0.0),
     "C23": (65.0, 47.5, 0.0),
-    "R69": (60.5, 44.5, 0.0),
-    "R70": (60.5, 47.5, 0.0),
-    "R71": (54.0, 49.0, 0.0),
+    "U20": (62.5, 48.0, 0.0),
+    "C34": (62.5, 53.5, 0.0),
     "Q2": (70.5, 49.0, 0.0),
     "R76": (79.5, 69.0, 0.0),
     "R77": (79.5, 72.0, 0.0),
