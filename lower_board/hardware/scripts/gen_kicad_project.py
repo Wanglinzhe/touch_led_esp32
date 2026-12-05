@@ -125,10 +125,10 @@ def build_design() -> Tuple[List[Part], Dict[str, Tuple[str, Dict[str, Tuple[flo
         "STM32G431CBT6",
         [
             ("1", "VBAT"), ("2", "PC13/J2_Q"), ("3", "PC14/J3_P"), ("4", "PC15/J3_Q"),
-            ("5", "PF0/J2_MODE"), ("6", "PF1/LED"), ("7", "NRST"), ("8", "PA0/SIN+"),
+            ("5", "PF0/OSC_IN"), ("6", "PF1/OSC_OUT"), ("7", "NRST"), ("8", "PA0/SIN+"),
             ("9", "PA1/SIN-"), ("10", "PA2/EN_J3"), ("11", "PA3/J3_Z"), ("12", "PA4/DAC_SIN"),
             ("13", "PA5/DAC_COS"), ("14", "PA6/COS+"), ("15", "PA7/COS-"), ("16", "PB0/J1_Z"),
-            ("17", "PB1/5V_MON"), ("18", "PB2/NC"), ("19", "VSSA"), ("20", "VREF+"),
+            ("17", "PB1/5V_MON"), ("18", "PB2/J2_MODE"), ("19", "VSSA"), ("20", "VREF+"),
             ("21", "VDDA"), ("22", "PB10/U3_TX"), ("23", "VSS_1"), ("24", "VDD_1"),
         ],
         [
@@ -249,6 +249,7 @@ def build_design() -> Tuple[List[Part], Dict[str, Tuple[str, Dict[str, Tuple[flo
         '        (rectangle (start -2.54 1.0) (end 2.54 -1.0) (stroke (width 0.254) (type default)) (fill (type none)))\n'
         '        (polyline (pts (xy -2.54 0) (xy 2.54 0)) (stroke (width 0.2) (type default)) (fill (type none)))')
     reg_sym("MH_1P", [("1", "MH")], [], width_mm=7.62)
+    reg_sym("XTAL_4P", [("1", "XIN"), ("2", "GND1")], [("3", "XOUT"), ("4", "GND2")], width_mm=12.7)
 
     parts: List[Part] = []
 
@@ -435,10 +436,10 @@ def build_design() -> Tuple[List[Part], Dict[str, Tuple[str, Dict[str, Tuple[flo
         "C529327", "STM32G431CBT6 ARM Cortex-M4 170MHz LQFP-48",
         {
             "1": "V3V3_D", "2": "J2_Q_MCU", "3": "J3_P_GATE", "4": "J3_Q_GATE",
-            "5": "J2_MODE", "6": "LED_DRV", "7": "NRST", "8": "ADC_SIN_P",
+            "5": "OSC_IN", "6": "OSC_OUT", "7": "NRST", "8": "ADC_SIN_P",
             "9": "ADC_SIN_N", "10": "EN_J3_5V", "11": "J3_Z_CTRL", "12": "DAC_SIN",
             "13": "DAC_COS", "14": "ADC_COS_P", "15": "ADC_COS_N", "16": "J1_Z_MCU",
-            "17": "V5_MON", "18": "", "19": "GND", "20": "VREF_2V5",
+            "17": "V5_MON", "18": "J2_MODE", "19": "GND", "20": "VREF_2V5",
             "21": "V3V3_A", "22": "J2_U3_TX", "23": "GND", "24": "V3V3_D",
             "25": "J2_U3_RX", "26": "PWR_FLT", "27": "J1_P_MCU", "28": "J1_Q_MCU",
             "29": "J2_P_MCU", "30": "I2C2_SDA", "31": "I2C2_SCL", "32": "HOST_DRDY",
@@ -449,7 +450,7 @@ def build_design() -> Tuple[List[Part], Dict[str, Tuple[str, Dict[str, Tuple[flo
         },
         56.0, 56.0, 0.0, 210.0, 165.0)
 
-    # MCU decoupling, VREFBUF caps, NRST, BOOT0, LED
+    # MCU decoupling, VREFBUF caps, NRST, BOOT0, 24MHz HSE crystal, 3V3 Power LED
     add_c("C13", "100nF", "V3V3_D", "GND", 50.0, 48.0, 0.0, 155.0, 115.0)
     add_c("C14", "100nF", "V3V3_D", "GND", 62.0, 48.0, 0.0, 155.0, 125.0)
     add_c("C15", "100nF", "V3V3_D", "GND", 62.0, 64.0, 0.0, 155.0, 135.0)
@@ -458,10 +459,16 @@ def build_design() -> Tuple[List[Part], Dict[str, Tuple[str, Dict[str, Tuple[flo
     add_c("C18", "1uF", "VREF_2V5", "GND", 48.0, 57.0, 0.0, 155.0, 165.0, "C15849")
     add_c("C19", "100nF", "VREF_2V5", "GND", 48.0, 60.0, 0.0, 155.0, 175.0)
     add_c("C20", "100nF", "NRST", "GND", 48.0, 51.0, 0.0, 155.0, 185.0)
+    add("Y1", "24MHz_12pF", "XTAL_4P", "Crystal", "Crystal_SMD_3225-4Pin_3.2x2.5mm", "C9002",
+        "24MHz 10ppm 12pF 3225 SMD Crystal (HSE for 168MHz PLL + 56MHz 2MSPS ADC + 48MHz USB)",
+        {"1": "OSC_IN", "2": "GND", "3": "OSC_OUT", "4": "GND"},
+        54.5, 53.6, 0.0, 246.0, 250.0)
+    add_c("C35", "18pF", "OSC_IN", "GND", 59.5, 53.6, 0.0, 232.0, 266.0, "C1647")
+    add_c("C36", "18pF", "OSC_OUT", "GND", 64.0, 53.6, 0.0, 260.0, 266.0, "C1647")
     add_r("R5", "10k", "BOOT0", "GND", 64.0, 52.0, 0.0, 155.0, 195.0)
-    add_r("R6", "1k", "LED_DRV", "LED_A", 74.0, 60.0, 0.0, 155.0, 205.0, "C21190")
+    add_r("R6", "1k", "V3V3_D", "LED_A", 74.0, 60.0, 0.0, 155.0, 205.0, "C21190")
     add("D2", "LED_GREEN", "D_2P", "LED_SMD", "LED_0603_1608Metric", "C72043",
-        "Status Green LED", {"1": "GND", "2": "LED_A"}, 78.0, 60.0, 0.0, 155.0, 215.0)
+        "3.3V Power Green LED", {"1": "GND", "2": "LED_A"}, 78.0, 60.0, 0.0, 155.0, 215.0)
 
     # USB-C 2.0 support: 5.1k CC1/CC2, 22R series, USBLC6 ESD
     add_r("R7", "5.1k", "USB_CC1", "GND", 78.0, 13.0, 0.0, 260.0, 255.0, "C23186")
@@ -749,7 +756,7 @@ def write_kicad_sch(path: str, parts: List[Part],
         "D1", "C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9", "C10", "C11", "C12", "R4",
         "R3", "R1",
         "R18", "C24", "C25", "R25", "C26", "C27", "R32", "R34", "R36", "C28",
-        "C13", "C14", "C15", "C16", "C17", "C18", "C19", "C20", "R5",
+        "C13", "C14", "C15", "C16", "C17", "C18", "C19", "C20", "C35", "C36", "R5",
         "R14", "R15", "C21", "C22", "R16", "R17", "C23", "C30", "C31",
         "C29", "R47",
         "R7", "R8", "C32", "C33", "R74", "C34",
@@ -787,11 +794,13 @@ def write_kicad_sch(path: str, parts: List[Part],
         "R37": (160, 260), "R38": (160, 274), "R39": (160, 288),
         "R40": (106, 264), "R41": (124, 264), "R42": (106, 284), "R43": (124, 284),
 
-        # Block 3: STM32G431 Core
+        # Block 3: STM32G431 Core + 24MHz HSE Crystal
         "U1": (296, 206),
         "C13": (232, 144), "C14": (244, 144), "C15": (256, 144), "C16": (268, 144),
         "C17": (232, 174), "C18": (248, 174), "C19": (260, 174), "C20": (232, 204),
-        "R5":  (232, 234), "R6":  (236, 268), "D2":  (256, 268),
+        "R5":  (232, 232),
+        "Y1":  (248, 250), "C35": (232, 266), "C36": (264, 266),
+        "R6":  (236, 288), "D2":  (256, 288),
 
         # Block 4: J3 Calibrated 1Vpp Output
         # VOCM + Z op-amp row (y = 138..172)
@@ -979,8 +988,10 @@ def write_kicad_sch(path: str, parts: List[Part],
     wire_ortho(pin_xy("U3", "4"), pin_xy("R30", "1"), mid_x=146.0); junc(146.0, pin_xy("U3", "4")[1])
     wire_ortho(pin_xy("U3", "5"), pin_xy("R31", "1"), mid_x=148.0); junc(148.0, pin_xy("U3", "5")[1])
 
-    # 4. LED: R6 -> D2
+    # 4. LED & 24MHz HSE Crystal: R6 -> D2, Y1 -> C35/C36
     wire_ortho(pin_xy("R6", "2"), pin_xy("D2", "2"))
+    wire_ortho(pin_xy("Y1", "1"), pin_xy("C35", "1"))
+    wire_ortho(pin_xy("Y1", "3"), pin_xy("C36", "1"))
 
     # 5. Block 4 VOCM & J3 Z (U6)
     p_r14_2 = pin_xy("R14", "2"); p_r15_1 = pin_xy("R15", "1")
@@ -1359,6 +1370,9 @@ SCH_LAYOUT_A2 = {
     "C18": (236.0, 208.0),
     "C19": (236.0, 222.0),
     "C20": (236.0, 236.0),
+    "Y1": (248.0, 250.0),
+    "C35": (232.0, 266.0),
+    "C36": (264.0, 266.0),
     "R5": (236.0, 252.0),
     "R6": (236.0, 268.0),
     "D2": (236.0, 284.0),
@@ -1534,6 +1548,9 @@ PCB_LAYOUT_100x90 = {
     "R12": (89.5, 47.8, 0.0),
     "R13": (89.5, 50.6, 0.0),
     "U1": (64.5, 64.0, 0.0),
+    "Y1": (53.5, 53.5, 0.0),
+    "C35": (53.5, 57.0, 0.0),
+    "C36": (58.0, 54.2, 0.0),
     "C13": (58.0, 57.0, 0.0),
     "C14": (71.0, 57.0, 0.0),
     "C17": (55.0, 59.8, 0.0),

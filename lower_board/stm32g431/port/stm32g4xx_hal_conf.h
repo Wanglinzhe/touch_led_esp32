@@ -17,7 +17,7 @@
 #define HAL_UART_MODULE_ENABLED
 
 #if !defined(HSE_VALUE)
-#define HSE_VALUE               8000000U
+#define HSE_VALUE               24000000U
 #endif
 #if !defined(HSE_STARTUP_TIMEOUT)
 #define HSE_STARTUP_TIMEOUT     100U

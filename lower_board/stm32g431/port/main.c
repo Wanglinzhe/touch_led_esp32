@@ -252,16 +252,15 @@ static void system_clock_config(void)
 
     HAL_PWREx_ControlVoltageScaling(PWR_REGULATOR_VOLTAGE_SCALE1_BOOST);
 
-    osc.OscillatorType = RCC_OSCILLATORTYPE_HSI;
-    osc.HSIState = RCC_HSI_ON;
-    osc.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+    osc.OscillatorType = RCC_OSCILLATORTYPE_HSE;
+    osc.HSEState = RCC_HSE_ON;
     osc.PLL.PLLState = RCC_PLL_ON;
-    osc.PLL.PLLSource = RCC_PLLSOURCE_HSI;
-    osc.PLL.PLLM = RCC_PLLM_DIV4;   /* 4 MHz */
-    osc.PLL.PLLN = 85U;             /* 340 MHz VCO */
-    osc.PLL.PLLP = RCC_PLLP_DIV2;
-    osc.PLL.PLLQ = RCC_PLLQ_DIV2;
-    osc.PLL.PLLR = RCC_PLLR_DIV2;   /* 170 MHz SYSCLK */
+    osc.PLL.PLLSource = RCC_PLLSOURCE_HSE;
+    osc.PLL.PLLM = RCC_PLLM_DIV6;   /* 24 MHz / 6 = 4 MHz PFD */
+    osc.PLL.PLLN = 85U;             /* 4 MHz x 85 = 340 MHz VCO */
+    osc.PLL.PLLP = RCC_PLLP_DIV6;   /* 56.67 MHz ADC12 (>2.26 MSPS @ 12.5 cyc) */
+    osc.PLL.PLLQ = RCC_PLLQ_DIV2;   /* USB uses HSI48 + CRS */
+    osc.PLL.PLLR = RCC_PLLR_DIV2;   /* 170 MHz full-speed SYSCLK */
     (void)HAL_RCC_OscConfig(&osc);
 
     clk.ClockType = RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK |
@@ -305,7 +304,7 @@ static void gpio_init(void)
     g.Pin = PIN_HOST_DRDY;
     HAL_GPIO_Init(PIN_HOST_DRDY_PORT, &g);
 
-    /* Push-pull outputs: 3x 5V power switches, J3 Z, J3 P/Q MOSFET gates, LED */
+    /* Push-pull outputs: 3x 5V power switches, J3 Z, J3 P/Q MOSFET gates */
     g.Mode = GPIO_MODE_OUTPUT_PP;
     g.Pin = PIN_PWR_J3_EN | PIN_J3_Z;
     HAL_GPIO_Init(GPIOA, &g);
@@ -313,8 +312,6 @@ static void gpio_init(void)
     HAL_GPIO_Init(GPIOB, &g);
     g.Pin = PIN_J3_P | PIN_J3_Q;
     HAL_GPIO_Init(GPIOC, &g);
-    g.Pin = PIN_LED;
-    HAL_GPIO_Init(PIN_LED_PORT, &g);
 
     /* Inputs: P/Q limits (external 4.7k pull-up), FLT (open-drain), J2 mode DIP */
     g.Mode = GPIO_MODE_INPUT;
@@ -641,7 +638,6 @@ int main(void)
                 lower_fw_set_power(&s_fw, &pwr);
                 __enable_irq();
             }
-            HAL_GPIO_TogglePin(PIN_LED_PORT, PIN_LED);
         }
     }
 }

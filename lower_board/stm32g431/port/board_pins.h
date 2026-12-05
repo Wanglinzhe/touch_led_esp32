@@ -79,10 +79,8 @@
 
 /* USB 2.0 FS (DFU / CDC debug, top edge USB-C): PA11=USB_DM, PA12=USB_DP */
 
-/* Misc */
-#define PIN_J2_MODE_PORT        GPIOF
-#define PIN_J2_MODE             GPIO_PIN_0  /* DIP4: high = TTL single-ended */
-#define PIN_LED_PORT            GPIOF
-#define PIN_LED                 GPIO_PIN_1
+/* Misc (PF0/PF1 = 24 MHz HSE crystal; D2 = hardware 3.3V power indicator LED) */
+#define PIN_J2_MODE_PORT        GPIOB
+#define PIN_J2_MODE             GPIO_PIN_2  /* DIP4: high = TTL single-ended */
 
 #endif
