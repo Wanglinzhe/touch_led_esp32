@@ -674,31 +674,49 @@ def write_kicad_pro(path: str):
 def write_kicad_sch(path: str, parts: List[Part],
                     symbols: Dict[str, Tuple[str, Dict[str, Tuple[float, float, int]]]]):
     root_uuid = uid()
+    part_by_ref = {p.ref: p for p in parts}
+
+    # Embed a clean standard GND power symbol (downward triangle)
+    gnd_sym = """    (symbol "power:GND" (power) (pin_numbers hide) (pin_names (offset 0) hide) (in_bom yes) (on_board yes)
+      (property "Reference" "#PWR" (at 0 -5.08 0) (effects (font (size 1.0 1.0)) hide))
+      (property "Value" "GND" (at 0 -3.5 0) (effects (font (size 0.9 0.9)) hide))
+      (property "Footprint" "" (at 0 0 0) (effects (font (size 1.0 1.0)) hide))
+      (property "Datasheet" "" (at 0 0 0) (effects (font (size 1.0 1.0)) hide))
+      (symbol "GND_0_1"
+        (polyline (pts (xy 0 0) (xy 0 -1.27) (xy 1.27 -1.27) (xy 0 -2.54) (xy -1.27 -1.27) (xy 0 -1.27))
+          (stroke (width 0.2) (type default)) (fill (type none)))
+      )
+      (symbol "GND_1_1"
+        (pin power_in line (at 0 0 270) (length 0) (name "GND" (effects (font (size 0.8 0.8)))) (number "1" (effects (font (size 0.8 0.8)))))
+      )
+    )"""
+
     out = [
         '(kicad_sch (version 20230121) (generator "gen_kicad_project")',
         f'  (uuid "{root_uuid}")',
         '  (paper "A2")',
         '  (title_block',
-        '    (title "Grating Lower Board v6 - STM32G431CBT6 + 3x DB15")',
+        '    (title "Grating Lower Board v6 - STM32G431CBT6 + 3x DB15 + SY6280 2A Charge")',
         '    (date "2026-12-04")',
-        '    (rev "v6.0")',
-        '    (comment 1 "J1: 1Vpp IN | J2: TTL/RS422 IN | J3: Calibrated 1Vpp OUT")',
+        '    (rev "v6.2")',
+        '    (comment 1 "J1: 1Vpp IN | J2: TTL/RS422 IN | J3: Calibrated 1Vpp OUT | USB-C 2A SY6280")',
         '    (comment 2 "Host: Waveshare ESP32-S3-Touch-LCD-7 (I2C2 0x42 HY2.0-4P)")',
         '  )',
         '  (lib_symbols',
+        gnd_sym,
     ]
     for s_txt, _ in symbols.values():
         out.append(s_txt)
     out.append('  )')
 
-    # Section title boxes for readability
+    # 6 clean modular block frames on A2 (594 x 420 mm)
     blocks = [
-        ("1. POWER & 5V RAIL (XH2.54 5V Li-Po Pack -> 3V3_D / 3V3_A / 5V_A / 5V_J1..J3)", 18, 16, 576, 112),
-        ("2. J1 1Vpp ANALOG INPUT (THS4521 x3 + COMP4 ZERO + UART1 + P/Q)", 18, 118, 206, 298),
-        ("3. STM32G431CBT6 CORE (LQFP48)", 212, 118, 368, 298),
-        ("4. J3 CALIBRATED 1Vpp OUTPUT (DAC1 + THS4521 + OPA2365 Z + 2N7002DW P/Q)", 374, 118, 576, 298),
-        ("5. J2 TTL/RS422 DIGITAL INPUT (AM26LV32E + DIP4 + UART3 + P/Q)", 18, 304, 340, 404),
-        ("6. USB 2.0 + WAVESHARE I2C (HY2.0-4P) + DRDY + SWD", 346, 304, 576, 372),
+        ("1. POWER & 5V RAIL (XH2.54 5V Li-Po -> Q1/F1/D1/L1 -> 3V3_D, 3V3_A, 5V_A, 5V_J1..J3)", 16, 14, 578, 114),
+        ("2. J1 1Vpp ANALOG INPUT (THS4521 x3 AFE + COMP4 ZERO + UART1 + P/Q)", 16, 120, 212, 300),
+        ("3. STM32G431CBT6 CORE (LQFP48)", 218, 120, 362, 300),
+        ("4. J3 CALIBRATED 1Vpp OUTPUT (VOCM + DAC1 LPF + THS4521 + Z + 2N7002DW P/Q)", 368, 120, 578, 300),
+        ("5. J2 TTL/RS422 DIGITAL INPUT (DIP4 + AM26LV32E + UART3 + P/Q)", 16, 306, 336, 406),
+        ("6. USB 2.0 + SY6280 2A BATTERY CHARGE + WAVESHARE I2C (HY2.0-4P) + SWD", 342, 306, 578, 374),
     ]
     for title, x1, y1, x2, y2 in blocks:
         out.append(
@@ -706,45 +724,331 @@ def write_kicad_sch(path: str, parts: List[Part],
             f' (stroke (width 0.25) (type dash) (color 80 110 150 1)) (fill (type none)) (uuid "{uid()}"))'
         )
         out.append(
-            f'  (text "{title}" (at {x1 + 3} {y1 + 4} 0)'
+            f'  (text "{title}" (at {x1 + 3} {y1 + 4.5} 0)'
             f' (effects (font (size 2.0 2.0) bold) (justify left)) (uuid "{uid()}"))'
         )
 
+    # Components oriented vertically (rot=90: pin 1 at top y-5.08, pin 2 at bottom y+5.08)
+    # Note: in KiCad sch, angle=270 puts pin 1 (-5.08, 0) at (0, -5.08) [TOP] and pin 2 at (0, +5.08) [BOTTOM].
+    VERT_REFS = {
+        "D1", "C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9", "C10", "C11", "C12", "R4",
+        "R3", "R1",
+        "R18", "C24", "C25", "R25", "C26", "C27", "R32", "R34", "R36", "C28",
+        "C13", "C14", "C15", "C16", "C17", "C18", "C19", "C20", "R5",
+        "R14", "R15", "C21", "C22", "R16", "R17", "C23", "C30", "C31",
+        "C29", "R47",
+        "R7", "R8", "C32", "C33", "R74",
+    }
+
+    # Explicit clean grid coordinates tuned for direct orthogonal wiring
+    POS: Dict[str, Tuple[float, float]] = {
+        # Block 1: Power chain left-to-right (y=46 main rail, y=68 shunt caps to GND)
+        "J_BAT": (36, 48), "Q1": (68, 46), "F1": (96, 46), "D1": (116, 62), "D3": (116, 32),
+        "L1": (136, 46), "C1": (124, 62), "C2": (152, 62),
+        "U10": (196, 46), "C3": (176, 62), "C4": (218, 62),
+        "U11": (262, 46), "C5": (242, 62), "C6": (284, 62),
+        "L2": (316, 46), "C7": (334, 62),
+        "U12": (378, 46), "C8": (402, 62),
+        "U13": (438, 46), "C9": (462, 62),
+        "U14": (498, 46), "C10": (522, 62), "R1": (542, 62),
+        # Lower row of Block 1: shield RC, 5V divider, mounting holes
+        "C12": (52, 92), "R4": (68, 92),
+        "R2": (132, 92), "R3": (150, 100), "C11": (166, 100),
+        "H1": (558, 36), "H2": (558, 52), "H3": (558, 68), "H4": (558, 84),
+
+        # Block 2: J1 1Vpp AFE (clean left->right flow)
+        "J1": (40, 188), "U16": (40, 240),
+        # SIN channel (y = 148..176)
+        "R18": (82, 160), "R19": (98, 152), "R20": (98, 168),
+        "U2": (130, 160), "R21": (130, 138), "R22": (130, 182),
+        "R23": (164, 154), "R24": (164, 166), "C24": (182, 160), "C25": (150, 182),
+        # COS channel (y = 204..234)
+        "R25": (82, 218), "R26": (98, 210), "R27": (98, 226),
+        "U3": (130, 218), "R28": (130, 196), "R29": (130, 240),
+        "R30": (164, 212), "R31": (164, 224), "C26": (182, 218), "C27": (150, 240),
+        # Z divider & UART1 & P/Q (y = 260..292)
+        "R32": (76, 272), "R33": (94, 264), "R34": (110, 274),
+        "R35": (94, 284), "R36": (118, 290), "C28": (130, 274),
+        "R37": (160, 260), "R38": (160, 274), "R39": (160, 288),
+        "R40": (190, 260), "R41": (190, 272), "R42": (190, 284), "R43": (190, 294),
+
+        # Block 3: STM32G431 Core
+        "U1": (296, 206),
+        "C13": (232, 144), "C14": (244, 144), "C15": (256, 144), "C16": (268, 144),
+        "C17": (232, 174), "C18": (248, 174), "C19": (260, 174), "C20": (232, 204),
+        "R5":  (232, 234), "R6":  (236, 268), "D2":  (256, 268),
+
+        # Block 4: J3 Calibrated 1Vpp Output
+        # VOCM + Z op-amp row (y = 138..172)
+        "R14": (386, 140), "R15": (386, 158), "C21": (400, 158),
+        "U6":  (442, 148), "C22": (442, 172),
+        "R16": (482, 140), "R17": (482, 158), "C23": (496, 158),
+        "R69": (522, 138), "R70": (522, 152), "R71": (522, 166),
+        "R72": (552, 144), "R73": (552, 158),
+        # J3 SIN driver (y = 196..234)
+        "R55": (388, 204), "C30": (402, 218), "R56": (416, 204), "R57": (416, 218),
+        "U4":  (452, 212), "R58": (452, 190), "R59": (452, 234),
+        "R60": (488, 206), "R61": (488, 218),
+        # J3 COS driver (y = 250..292)
+        "R62": (388, 264), "C31": (402, 278), "R63": (416, 264), "R64": (416, 278),
+        "U5":  (452, 272), "R65": (452, 250), "R66": (452, 292),
+        "R67": (488, 266), "R68": (488, 278),
+        # J3 Connector + ESD + Q2 P/Q
+        "U18": (514, 240), "J3": (552, 236), "Q2": (546, 282),
+
+        # Block 5: J2 TTL/RS422 Input
+        "J2":  (42, 356), "U17": (86, 336), "SW1": (132, 344),
+        "R44": (166, 332), "R45": (166, 346), "R46": (166, 360), "R47": (132, 376),
+        "U7":  (214, 352), "C29": (214, 388),
+        "R48": (266, 328), "R49": (266, 342), "R50": (266, 356),
+        "R51": (306, 326), "R52": (306, 340), "R53": (306, 354), "R54": (306, 368),
+
+        # Block 6: USB-C + SY6280 2A Charge + Waveshare I2C + DRDY + SWD
+        "J_USB": (368, 338), "U15": (410, 332), "R9": (440, 326), "R10": (440, 338),
+        "R7": (368, 366), "R8": (384, 366),
+        "U19": (478, 354), "C32": (456, 364), "R75": (456, 346),
+        "R74": (502, 366), "C33": (518, 364), "J_CHG": (548, 354),
+        "J_I2C": (476, 324), "R11": (502, 316), "R12": (502, 326), "R13": (502, 336),
+        "J_DRDY": (536, 324), "J_SWD": (560, 324),
+    }
+
+    # Helper to compute exact schematic pin position for a part
+    def pin_xy(ref: str, pnum: str) -> Tuple[float, float]:
+        p = part_by_ref[ref]
+        _, pmap = symbols[p.symbol]
+        dx, dy, _ = pmap[pnum]
+        sx, sy = POS[ref]
+        if ref in VERT_REFS:
+            # angle 270: (-5.08, 0) -> (0, -5.08) top; (+5.08, 0) -> (0, +5.08) bottom
+            return (sx + dy, sy + dx)
+        return (sx + dx, sy + dy)
+
+    gnd_idx = 0
+    def add_gnd(x: float, y: float, drop: float = 2.54):
+        nonlocal gnd_idx
+        gnd_idx += 1
+        gy = y + drop
+        out.append(f'  (wire (pts (xy {x:.2f} {y:.2f}) (xy {x:.2f} {gy:.2f})) (stroke (width 0) (type default)) (uuid "{uid()}"))')
+        out.append(
+            f'  (symbol (lib_id "power:GND") (at {x:.2f} {gy:.2f} 0) (unit 1) (in_bom yes) (on_board yes)'
+            f' (uuid "{uid()}")'
+            f' (property "Reference" "#PWR{gnd_idx:02d}" (at {x:.2f} {gy+3:.2f} 0) (effects (font (size 0.8 0.8)) hide))'
+            f' (property "Value" "GND" (at {x:.2f} {gy+3:.2f} 0) (effects (font (size 0.8 0.8)) hide))'
+            f' (instances (project "{PROJ_NAME}" (path "/{root_uuid}" (reference "#PWR{gnd_idx:02d}") (unit 1)))))'
+        )
+
+    def wire(x1: float, y1: float, x2: float, y2: float):
+        if abs(x1 - x2) < 0.01 and abs(y1 - y2) < 0.01:
+            return
+        out.append(f'  (wire (pts (xy {x1:.2f} {y1:.2f}) (xy {x2:.2f} {y2:.2f})) (stroke (width 0) (type default)) (uuid "{uid()}"))')
+
+    def wire_ortho(p1: Tuple[float, float], p2: Tuple[float, float], mid_x: float = None, mid_y: float = None):
+        x1, y1 = p1; x2, y2 = p2
+        if abs(x1 - x2) < 0.01 or abs(y1 - y2) < 0.01:
+            wire(x1, y1, x2, y2)
+        elif mid_x is not None:
+            wire(x1, y1, mid_x, y1); wire(mid_x, y1, mid_x, y2); wire(mid_x, y2, x2, y2)
+        elif mid_y is not None:
+            wire(x1, y1, x1, mid_y); wire(x1, mid_y, x2, mid_y); wire(x2, mid_y, x2, y2)
+        else:
+            wire(x1, y1, x2, y1); wire(x2, y1, x2, y2)
+
+    def junc(x: float, y: float):
+        out.append(f'  (junction (at {x:.2f} {y:.2f}) (diameter 0) (color 0 0 0 0) (uuid "{uid()}"))')
+
+    # Local nets that are 100% directly wired (suppress redundant text labels on these pins!)
+    WIRED_LOCAL_NETS = {
+        "VBAT_IN", "VBAT_PROT", "V5_RAW",
+        "J1_SIN_IP", "J1_SIN_IN", "AFE_SIN_P", "AFE_SIN_N",
+        "J1_COS_IP", "J1_COS_IN", "AFE_COS_P", "AFE_COS_N",
+        "VOCM_1V25_DIV", "DAC_SIN_F", "DAC_COS_F",
+        "J3_SIN_IP", "J3_SIN_IN", "J3_SIN_OP", "J3_SIN_ON",
+        "J3_COS_IP", "J3_COS_IN", "J3_COS_OP", "J3_COS_ON",
+        "J3_Z_IN", "J3_Z_FB", "J3_Z_DRV",
+        "LED_A", "CHG_EN", "CHG_ISET", "VBUS_CHG", "USB_CC1", "USB_CC2",
+        "J2_A_T", "J2_B_T", "J2_Z_T",
+    }
+
+    # Place all symbols
     for p in parts:
         _, pin_map = symbols[p.symbol]
         inst_uuid = uid()
         fp_full = f"{p.fp_lib}:{p.fp_name}"
         val_disp = f"{p.value} (DNP)" if p.dnp else p.value
+        sx, sy = POS[p.ref]
+        rot = 270 if p.ref in VERT_REFS else 0
+        is_pas = p.symbol in ("R_2P", "C_2P", "L_2P", "D_2P", "FUSE_2P")
+        if rot == 270:
+            rx, ry, vx, vy = sx - 2.6, sy, sx + 2.6, sy
+            just_rv = ""
+        else:
+            off = 2.3 if is_pas else 3.8
+            rx, ry, vx, vy = sx, sy - off, sx, sy + off
+            just_rv = ""
+
         out.extend([
-            f'  (symbol (lib_id "{p.symbol}") (at {p.sch_x:.2f} {p.sch_y:.2f} 0) (unit 1)',
+            f'  (symbol (lib_id "{p.symbol}") (at {sx:.2f} {sy:.2f} {rot}) (unit 1)',
             f'    (in_bom {"no" if p.dnp else "yes"}) (on_board yes) (dnp {"yes" if p.dnp else "no"})',
             f'    (uuid "{inst_uuid}")',
-            f'    (property "Reference" "{p.ref}" (at {p.sch_x:.2f} {p.sch_y - (2.4 if p.symbol in ("R_2P","C_2P","L_2P","D_2P","FUSE_2P") else 3.8):.2f} 0) (effects (font (size 1.27 1.27) bold)))',
-            f'    (property "Value" "{val_disp}" (at {p.sch_x:.2f} {p.sch_y + (2.4 if p.symbol in ("R_2P","C_2P","L_2P","D_2P","FUSE_2P") else 3.8):.2f} 0) (effects (font (size 1.0 1.0))))',
-            f'    (property "Footprint" "{fp_full}" (at {p.sch_x:.2f} {p.sch_y:.2f} 0) (effects (font (size 1.0 1.0)) hide))',
-            f'    (property "LCSC" "{p.lcsc}" (at {p.sch_x:.2f} {p.sch_y:.2f} 0) (effects (font (size 1.0 1.0)) hide))',
+            f'    (property "Reference" "{p.ref}" (at {rx:.2f} {ry:.2f} 0) (effects (font (size 1.2 1.2) bold){just_rv}))',
+            f'    (property "Value" "{val_disp}" (at {vx:.2f} {vy:.2f} 0) (effects (font (size 0.95 0.95)){just_rv}))',
+            f'    (property "Footprint" "{fp_full}" (at {sx:.2f} {sy:.2f} 0) (effects (font (size 1.0 1.0)) hide))',
+            f'    (property "LCSC" "{p.lcsc}" (at {sx:.2f} {sy:.2f} 0) (effects (font (size 1.0 1.0)) hide))',
             f'    (instances (project "{PROJ_NAME}" (path "/{root_uuid}" (reference "{p.ref}") (unit 1))))',
             '  )',
         ])
+
         for pnum, (dx, dy, ang) in pin_map.items():
-            px = p.sch_x + dx
-            py = p.sch_y + dy
+            px, py = pin_xy(p.ref, pnum)
             net = p.pins.get(pnum, "")
-            if net:
-                # Attach short wire stub + net label
-                stub = -2.54 if ang == 180 else 2.54
-                lx = px + stub
-                just = "right" if ang == 180 else "left"
-                out.append(
-                    f'  (wire (pts (xy {px:.2f} {py:.2f}) (xy {lx:.2f} {py:.2f}))'
-                    f' (stroke (width 0) (type default)) (uuid "{uid()}"))'
-                )
-                out.append(
-                    f'  (label "{net}" (at {lx:.2f} {py:.2f} 0)'
-                    f' (effects (font (size 0.9 0.9)) (justify {just} bottom)) (uuid "{uid()}"))'
-                )
-            else:
+            if not net:
                 out.append(f'  (no_connect (at {px:.2f} {py:.2f}) (uuid "{uid()}"))')
+            elif net == "GND":
+                if rot == 270 and dx > 0:
+                    add_gnd(px, py, 2.0)
+                elif ang == 180:
+                    wire(px, py, px - 2.54, py); add_gnd(px - 2.54, py, 2.0)
+                else:
+                    wire(px, py, px + 2.54, py); add_gnd(px + 2.54, py, 2.0)
+            elif net in WIRED_LOCAL_NETS:
+                continue  # directly wired below!
+            else:
+                if rot == 270:
+                    stub_y = -2.54 if dx < 0 else 2.54
+                    wire(px, py, px, py + stub_y)
+                    out.append(
+                        f'  (label "{net}" (at {px:.2f} {py + stub_y:.2f} 0)'
+                        f' (effects (font (size 0.9 0.9)) (justify left bottom)) (uuid "{uid()}"))'
+                    )
+                else:
+                    stub = -2.54 if ang == 180 else 2.54
+                    lx = px + stub
+                    just = "right" if ang == 180 else "left"
+                    wire(px, py, lx, py)
+                    out.append(
+                        f'  (label "{net}" (at {lx:.2f} {py:.2f} 0)'
+                        f' (effects (font (size 0.9 0.9)) (justify {just} bottom)) (uuid "{uid()}"))'
+                    )
+
+    # =========================================================================
+    # DIRECT ORTHOGONAL WIRES FOR ALL LOCAL CIRCUITS (eliminates label clutter!)
+    # =========================================================================
+    # 1. Power input chain: J_BAT.1 -> Q1.3(D) | Q1.2(S) -> F1 -> V5_RAW -> D1, D3, C1, L1 -> V5_SYS -> C2
+    wire_ortho(pin_xy("J_BAT", "1"), pin_xy("Q1", "3"), mid_y=36.0)
+    wire_ortho(pin_xy("Q1", "2"), pin_xy("F1", "1"), mid_y=56.0)
+    p_f1_2 = pin_xy("F1", "2"); p_l1_1 = pin_xy("L1", "1")
+    wire(p_f1_2[0], p_f1_2[1], p_l1_1[0], p_l1_1[1])
+    for ref, pn in [("D1", "1"), ("C1", "1"), ("D3", "1")]:
+        pt = pin_xy(ref, pn)
+        wire(pt[0], pt[1], pt[0], p_f1_2[1]); junc(pt[0], p_f1_2[1])
+    p_l1_2 = pin_xy("L1", "2"); p_c2_1 = pin_xy("C2", "1")
+    wire(p_l1_2[0], p_l1_2[1], p_c2_1[0], p_l1_2[1]); wire(p_c2_1[0], p_l1_2[1], p_c2_1[0], p_c2_1[1]); junc(p_c2_1[0], p_l1_2[1])
+
+    # 2. J1 SIN AFE (U2): R19 -> IN+, R20 -> IN-, R21 feedback over U2, R22 under U2, OUT -> R23/R24
+    wire_ortho(pin_xy("R19", "2"), pin_xy("U2", "8"), mid_x=112.0)
+    wire_ortho(pin_xy("R20", "2"), pin_xy("U2", "1"), mid_x=110.0)
+    wire_ortho(pin_xy("R21", "1"), pin_xy("U2", "8"), mid_x=112.0); junc(112.0, pin_xy("U2", "8")[1])
+    wire_ortho(pin_xy("R21", "2"), pin_xy("U2", "5"), mid_x=148.0)
+    wire_ortho(pin_xy("R22", "1"), pin_xy("U2", "1"), mid_x=110.0); junc(110.0, pin_xy("U2", "1")[1])
+    wire_ortho(pin_xy("R22", "2"), pin_xy("U2", "4"), mid_x=146.0)
+    wire_ortho(pin_xy("U2", "4"), pin_xy("R23", "1"), mid_x=146.0); junc(146.0, pin_xy("U2", "4")[1])
+    wire_ortho(pin_xy("U2", "5"), pin_xy("R24", "1"), mid_x=148.0); junc(148.0, pin_xy("U2", "5")[1])
+
+    # 3. J1 COS AFE (U3): R26 -> IN+, R27 -> IN-, R28 over U3, R29 under U3, OUT -> R30/R31
+    wire_ortho(pin_xy("R26", "2"), pin_xy("U3", "8"), mid_x=112.0)
+    wire_ortho(pin_xy("R27", "2"), pin_xy("U3", "1"), mid_x=110.0)
+    wire_ortho(pin_xy("R28", "1"), pin_xy("U3", "8"), mid_x=112.0); junc(112.0, pin_xy("U3", "8")[1])
+    wire_ortho(pin_xy("R28", "2"), pin_xy("U3", "5"), mid_x=148.0)
+    wire_ortho(pin_xy("R29", "1"), pin_xy("U3", "1"), mid_x=110.0); junc(110.0, pin_xy("U3", "1")[1])
+    wire_ortho(pin_xy("R29", "2"), pin_xy("U3", "4"), mid_x=146.0)
+    wire_ortho(pin_xy("U3", "4"), pin_xy("R30", "1"), mid_x=146.0); junc(146.0, pin_xy("U3", "4")[1])
+    wire_ortho(pin_xy("U3", "5"), pin_xy("R31", "1"), mid_x=148.0); junc(148.0, pin_xy("U3", "5")[1])
+
+    # 4. LED: R6 -> D2
+    wire_ortho(pin_xy("R6", "2"), pin_xy("D2", "2"))
+
+    # 5. Block 4 VOCM & J3 Z (U6)
+    p_r14_2 = pin_xy("R14", "2"); p_r15_1 = pin_xy("R15", "1")
+    wire(p_r14_2[0], p_r14_2[1], p_r15_1[0], p_r15_1[1])
+    p_c21_1 = pin_xy("C21", "1"); p_u6_3 = pin_xy("U6", "3")
+    wire_ortho((p_r14_2[0], p_r14_2[1] + 2.0), p_u6_3); junc(p_r14_2[0], p_r14_2[1] + 2.0)
+    wire(p_c21_1[0], p_c21_1[1], p_c21_1[0], p_r14_2[1] + 2.0); junc(p_c21_1[0], p_r14_2[1] + 2.0)
+    wire_ortho(pin_xy("R69", "2"), pin_xy("R70", "2"), mid_x=532.0)
+    wire_ortho((532.0, pin_xy("R69", "2")[1]), pin_xy("U6", "5"), mid_y=128.0); junc(532.0, pin_xy("R69", "2")[1])
+    wire_ortho(pin_xy("R71", "1"), pin_xy("U6", "7"), mid_y=160.0)
+    wire_ortho(pin_xy("R71", "2"), pin_xy("U6", "6"), mid_y=164.0)
+    wire_ortho(pin_xy("R71", "1"), pin_xy("R72", "1"), mid_x=540.0)
+
+    # 6. Block 4 J3 SIN (U4) & COS (U5) drivers
+    for r_lpf, c_lpf, r_ip, r_in, u_ref, r_fb1, r_fb2, r_op, r_on in [
+        ("R55", "C30", "R56", "R57", "U4", "R58", "R59", "R60", "R61"),
+        ("R62", "C31", "R63", "R64", "U5", "R65", "R66", "R67", "R68"),
+    ]:
+        p1 = pin_xy(r_lpf, "2"); p2 = pin_xy(r_ip, "1"); pc = pin_xy(c_lpf, "1")
+        wire(p1[0], p1[1], p2[0], p1[1]); wire(pc[0], pc[1], pc[0], p1[1]); junc(pc[0], p1[1])
+        wire_ortho(pin_xy(r_ip, "2"), pin_xy(u_ref, "8"), mid_x=434.0)
+        wire_ortho(pin_xy(r_in, "2"), pin_xy(u_ref, "1"), mid_x=432.0)
+        wire_ortho(pin_xy(r_fb1, "1"), pin_xy(u_ref, "8"), mid_x=434.0); junc(434.0, pin_xy(u_ref, "8")[1])
+        wire_ortho(pin_xy(r_fb1, "2"), pin_xy(u_ref, "5"), mid_x=470.0)
+        wire_ortho(pin_xy(r_fb2, "1"), pin_xy(u_ref, "1"), mid_x=432.0); junc(432.0, pin_xy(u_ref, "1")[1])
+        wire_ortho(pin_xy(r_fb2, "2"), pin_xy(u_ref, "4"), mid_x=468.0)
+        wire_ortho(pin_xy(u_ref, "4"), pin_xy(r_op, "1"), mid_x=468.0); junc(468.0, pin_xy(u_ref, "4")[1])
+        wire_ortho(pin_xy(u_ref, "5"), pin_xy(r_on, "1"), mid_x=470.0); junc(470.0, pin_xy(u_ref, "5")[1])
+
+    # 7. Block 5 J2 DIP4 -> R44/R45/R46
+    wire_ortho(pin_xy("SW1", "8"), pin_xy("R44", "1"), mid_x=152.0)
+    wire_ortho(pin_xy("SW1", "7"), pin_xy("R45", "1"), mid_x=154.0)
+    wire_ortho(pin_xy("SW1", "6"), pin_xy("R46", "1"), mid_x=156.0)
+
+    # 8. Block 6 USB-C CC1/CC2 + SY6280AAC -> J_CHG
+    wire_ortho(pin_xy("J_USB", "A5"), pin_xy("R7", "1"), mid_x=352.0)
+    wire_ortho(pin_xy("J_USB", "B5"), pin_xy("R8", "1"), mid_x=354.0)
+    wire_ortho(pin_xy("R75", "2"), pin_xy("U19", "4"))
+    wire_ortho(pin_xy("U19", "3"), pin_xy("R74", "1"))
+    p_u19_1 = pin_xy("U19", "1"); p_jchg_1 = pin_xy("J_CHG", "1"); p_c33_1 = pin_xy("C33", "1")
+    wire_ortho(p_u19_1, p_jchg_1, mid_y=p_u19_1[1])
+    wire(p_c33_1[0], p_c33_1[1], p_c33_1[0], p_u19_1[1]); junc(p_c33_1[0], p_u19_1[1])
+
+    # 9. Connect V5_SYS horizontal bus across Block 1 (L1 -> U10, U11, L2, U12, U13, U14 + C3, C5)
+    y_bus = pin_xy("L1", "2")[1]
+    x_bus_end = pin_xy("U14", "5")[0] - 4.0
+    wire(pin_xy("L1", "2")[0], y_bus, x_bus_end, y_bus)
+    for ref, pn in [("C3", "1"), ("C5", "1")]:
+        pt = pin_xy(ref, pn); wire(pt[0], pt[1], pt[0], y_bus); junc(pt[0], y_bus)
+    for ref, pns in [("U10", ("1", "3")), ("U11", ("1", "3")), ("L2", ("1",)),
+                     ("U12", ("5",)), ("U13", ("5",)), ("U14", ("5",))]:
+        for pn in pns:
+            pt = pin_xy(ref, pn)
+            bx = pt[0] - 4.0
+            wire(pt[0], pt[1], bx, pt[1]); wire(bx, pt[1], bx, y_bus); junc(bx, y_bus)
+    # Connect LDO/switch outputs directly to their output caps (C4, C6, C7, C8, C9, C10)
+    for u_ref, u_pn, c_ref in [("U10", "5", "C4"), ("U11", "5", "C6"), ("L2", "2", "C7"),
+                               ("U12", "1", "C8"), ("U13", "1", "C9"), ("U14", "1", "C10")]:
+        pu = pin_xy(u_ref, u_pn); pc = pin_xy(c_ref, "1")
+        wire(pu[0], pu[1], pc[0], pu[1]); wire(pc[0], pu[1], pc[0], pc[1]); junc(pc[0], pu[1])
+    # Shield C12 // R4 & 5V monitor R2 -> R3 -> C11
+    wire(pin_xy("C12", "1")[0], pin_xy("C12", "1")[1], pin_xy("R4", "1")[0], pin_xy("R4", "1")[1])
+    p_r2_2 = pin_xy("R2", "2"); p_r3_1 = pin_xy("R3", "1"); p_c11_1 = pin_xy("C11", "1")
+    wire(p_r2_2[0], p_r2_2[1], p_c11_1[0], p_r2_2[1])
+    wire(p_r3_1[0], p_r3_1[1], p_r3_1[0], p_r2_2[1]); junc(p_r3_1[0], p_r2_2[1])
+    wire(p_c11_1[0], p_c11_1[1], p_c11_1[0], p_r2_2[1])
+
+    # 10. Connect AFE termination & output caps directly (R18->R19/R20, R23/R24->C24, R25->R26/R27, R30/R31->C26)
+    for rt, ra, rb in [("R18", "R19", "R20"), ("R25", "R26", "R27")]:
+        wire_ortho(pin_xy(rt, "1"), pin_xy(ra, "1"))
+        wire_ortho(pin_xy(rt, "2"), pin_xy(rb, "1"))
+    for ra, rb, cf in [("R23", "R24", "C24"), ("R30", "R31", "C26")]:
+        wire_ortho(pin_xy(ra, "2"), pin_xy(cf, "1"))
+        wire_ortho(pin_xy(rb, "2"), pin_xy(cf, "2"))
+    # Z divider: R32 -> R33/R35, R33.2 -> R34.1 -> C28.1, R35.2 -> R36.1 -> C28.2
+    wire_ortho(pin_xy("R32", "1"), pin_xy("R33", "1"))
+    wire_ortho(pin_xy("R32", "2"), pin_xy("R35", "1"))
+    wire_ortho(pin_xy("R33", "2"), pin_xy("C28", "1"), mid_y=pin_xy("R33", "2")[1])
+    wire(pin_xy("R34", "1")[0], pin_xy("R34", "1")[1], pin_xy("R34", "1")[0], pin_xy("R33", "2")[1])
+    junc(pin_xy("R34", "1")[0], pin_xy("R33", "2")[1])
+    wire_ortho(pin_xy("R35", "2"), pin_xy("C28", "2"), mid_y=pin_xy("R35", "2")[1])
+    wire(pin_xy("R36", "1")[0], pin_xy("R36", "1")[1], pin_xy("R36", "1")[0], pin_xy("R35", "2")[1])
+    junc(pin_xy("R36", "1")[0], pin_xy("R35", "2")[1])
 
     out.append(')')
     with open(path, "w") as f:
