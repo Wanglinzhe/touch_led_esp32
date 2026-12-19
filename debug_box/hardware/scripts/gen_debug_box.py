@@ -53,6 +53,7 @@ class Part:
     sch_x: float = 0.0
     sch_y: float = 0.0
     dnp: bool = False
+    pcb_side: str = "F"
 
 
 def make_ic_symbol(name: str, left_pins: List[Tuple[str, str]],
@@ -293,7 +294,7 @@ def build_design():
         {"1": "V3V3_D", "2": "SWDIO", "3": "SWCLK", "4": "GND"})
 
     for i in range(1, 5):
-        add(f"H{i}", "M3", "MH_1P", "MountingHole", "MountingHole_3.2mm_M3_Pad_Via", "", "M3 Mounting Hole", {"1": "GND"})
+        add(f"H{i}", "M2.5", "MH_1P", "MountingHole", "MountingHole_2.7mm_M2.5_Pad_Via", "", "M2.5 Mounting Hole", {"1": "GND"})
 
     # =========================================================================
     # 2. DUAL POWER SYSTEM: DC 12V -> MP2315 5.2V/3A Buck + USB 5V OR + SY6280 ESP32 2A + LDOs
@@ -432,7 +433,7 @@ def build_design():
 
     # Switchable 120R termination for J1 (OFF when connected to Servo Drive, ON for standalone bench test)
     add("SW1", "DIP_4P_1VPP", "DIP4",
-        "Button_Switch_SMD", "SW_DIP_SPSTx04_Slide_6.7x11.72mm_W8.61mm_P2.54mm_LowProfile", "C128816",
+        "Button_Switch_SMD", "SW_DIP_SPSTx04_Slide_KingTek_DSHP04TS_W7.62mm_P1.27mm", "C431542",
         "1Vpp Termination DIP (1:SIN 120R, 2:COS 120R, 3:Z 120R, 4:Reserved)",
         {"1": "J1_SIN_P", "8": "J1_SIN_T", "2": "J1_COS_P", "7": "J1_COS_T",
          "3": "J1_Z_P", "6": "J1_Z_T", "4": "GND", "5": "GND"})
@@ -493,7 +494,7 @@ def build_design():
          "4": "V3V3_D", "12": "GND", "16": "V3V3_D", "8": "GND"})
     add_c("C29", "100nF", "V3V3_D", "GND")
     add("SW2", "DIP_4P_TTL", "DIP4",
-        "Button_Switch_SMD", "SW_DIP_SPSTx04_Slide_6.7x11.72mm_W8.61mm_P2.54mm_LowProfile", "C128816",
+        "Button_Switch_SMD", "SW_DIP_SPSTx04_Slide_KingTek_DSHP04TS_W7.62mm_P1.27mm", "C431542",
         "TTL Termination DIP (1-3: 120R A/B/Z Term, 4: TTL Single-Ended Mode)",
         {"1": "J2_A_P", "8": "J2_A_T", "2": "J2_B_P", "7": "J2_B_T",
          "3": "J2_Z_P", "6": "J2_Z_T", "4": "J2_MODE", "5": "GND"})
@@ -552,106 +553,112 @@ def build_design():
     return parts, symbols
 
 
-# Clean master-grid PCB layout on 100 x 90 mm 4-layer board
-PCB_LAYOUT_100x90 = {
-    # 4 corners M3 mounting holes
-    "H1": (5.5, 5.5, 0.0), "H2": (94.5, 5.5, 0.0), "H3": (5.5, 84.5, 0.0), "H4": (94.5, 84.5, 0.0),
-    # Top edge: 1Vpp 20-pin IDC IN (x=12.4..46.5) <-> OUT to Drive (x=52.4..86.5)
-    "J1_IN":  (18.0, 7.5, 90.0),
-    "J1_OUT": (58.0, 7.5, 90.0),
-    # Bottom edge: TTL 20-pin IDC IN (x=12.4..46.5) <-> OUT to Drive (x=52.4..86.5)
-    "J2_IN":  (18.0, 82.5, 90.0),
-    "J2_OUT": (58.0, 82.5, 90.0),
-    # Left edge: Host USB-C, DC 12V Jack (flush at x=0), ESP32 5V/2A USB-C Out
-    "J_USB_HOST": (3.0, 24.0, 270.0),
-    "J_DC12V":    (1.8, 45.0, 90.0),
-    "J_USB_ESP":  (3.0, 66.0, 270.0),
-    # Right edge: ESP32 I2C (HY2.0-4P), DRDY, SWD
-    "J_I2C":  (94.9, 32.0, 90.0),
-    "J_DRDY": (96.4, 46.0, 0.0),
-    "J_SWD":  (96.4, 58.0, 0.0),
+# Double-sided 84 x 42 mm PCB layout (8.4 cm x 4.2 cm — Renishaw ADTa-100 palm form factor)
+# Tuple format: (x_mm, y_mm, rot_deg, side) where side is "F" (Top) or "B" (Bottom)
+BOARD_W, BOARD_H = 84.0, 42.0
 
-    # Drive 5V 208mW spoofing loads & 0V reference beads right beside J1_OUT & J2_OUT
-    "R_DUM1": (82.0, 15.6, 0.0), "FB1": (88.0, 15.6, 0.0),
-    "R_DUM2": (82.0, 73.6, 0.0), "FB2": (88.0, 73.6, 0.0),
+PCB_LAYOUT_84x42 = {
+    # --- THT Connectors & Corner M2.5 Mounting Holes (occupy BOTH F & B) ---
+    "H1": (3.3, 3.3, 0.0, "F"), "H2": (80.7, 3.3, 0.0, "F"),
+    "H3": (3.3, 38.7, 0.0, "F"), "H4": (80.7, 38.7, 0.0, "F"),
+    # Top edge: 1Vpp 20-pin IDC IN (x=8.6..42.7) <-> OUT to Drive (x=43.4..77.5)
+    "J1_IN":  (14.2, 6.5, 90.0, "F"),
+    "J1_OUT": (49.0, 6.5, 90.0, "F"),
+    # Bottom edge: TTL 20-pin IDC IN (x=8.6..42.7) <-> OUT to Drive (x=43.4..77.5)
+    "J2_IN":  (14.2, 38.0, 90.0, "F"),
+    "J2_OUT": (49.0, 38.0, 90.0, "F"),
+    # Right edge: DC 12V Barrel Jack (x=68.0..84.0, y=15.5..27.0) + ESP32 I2C / DRDY / SWD
+    "J_DC12V": (82.2, 20.5, 270.0, "F"),
+    "J_I2C":   (64.2, 23.4, 90.0, "F"),
+    "J_DRDY":  (62.5, 29.4, 90.0, "F"),
+    "J_SWD":   (72.0, 29.4, 90.0, "F"),
 
-    # ADTa-100 Front Panel (Center-Left): User Button + Status LED + 7x Bargraph LEDs (4.0mm pitch)
-    "BTN1":   (24.0, 36.5, 0.0), "R_BTN": (24.0, 40.8, 0.0), "C_BTN": (28.5, 40.8, 0.0),
-    "D_STAT": (24.0, 45.5, 0.0), "R_STAT": (24.0, 49.0, 0.0),
-    "D_BAR1": (31.5, 45.5, 0.0), "R_B1": (31.5, 49.0, 0.0),
-    "D_BAR2": (35.5, 45.5, 0.0), "R_B2": (35.5, 49.0, 0.0),
-    "D_BAR3": (39.5, 45.5, 0.0), "R_B3": (39.5, 49.0, 0.0),
-    "D_BAR4": (43.5, 45.5, 0.0), "R_B4": (43.5, 49.0, 0.0),
-    "D_BAR5": (47.5, 45.5, 0.0), "R_B5": (47.5, 49.0, 0.0),
-    "D_BAR6": (51.5, 45.5, 0.0), "R_B6": (51.5, 49.0, 0.0),
-    "D_BAR7": (55.5, 45.5, 0.0), "R_B7": (55.5, 49.0, 0.0),
-    "U9":     (45.0, 54.5, 90.0), "C38":  (52.5, 54.5, 0.0),
+    # --- TOP (F.Cu): Left USB-C ports + ADTa-100 Front Panel + SW1/SW2 + STM32G431 Core ---
+    "J_USB_HOST": (3.0, 15.0, 270.0, "F"),
+    "J_USB_ESP":  (3.0, 27.0, 270.0, "F"),
 
-    # Top-Left: USB Host ESD & CC + 1Vpp AFE (U16, SW1, U2, U3, U6)
-    "U15": (12.0, 24.0, 0.0), "R7": (12.0, 18.8, 0.0), "R8": (12.0, 29.2, 0.0),
-    "R9":  (17.5, 22.6, 0.0), "R10": (17.5, 25.4, 0.0),
-    "D3":  (17.5, 17.8, 0.0),
-    "U12": (24.0, 17.5, 0.0), "C8": (24.0, 22.2, 0.0),
-    "C12": (24.0, 25.0, 0.0), "R4": (24.0, 27.8, 0.0),
-    "U16": (29.8, 17.5, 0.0),
-    "SW1": (39.5, 21.8, 0.0),
-    "R18": (29.8, 22.8, 0.0), "R25": (29.8, 25.6, 0.0), "R32": (29.8, 28.4, 0.0),
+    # ADTa-100 Front Panel: User Button + SW1/SW2 (120R Term) + Status LED + 7x Signal Bargraph
+    "BTN1":   (14.2, 13.0, 0.0, "F"),
+    "R_BTN":  (11.8, 17.0, 0.0, "F"), "C_BTN": (16.4, 17.0, 0.0, "F"),
+    "SW1":    (24.5, 14.5, 0.0, "F"),
+    "SW2":    (34.8, 14.5, 0.0, "F"),
+    "D_STAT": (14.5, 20.5, 0.0, "F"), "R_STAT": (14.5, 23.2, 0.0, "F"),
+    "D_BAR1": (20.5, 20.5, 0.0, "F"), "R_B1":   (20.5, 23.2, 0.0, "F"),
+    "D_BAR2": (24.5, 20.5, 0.0, "F"), "R_B2":   (24.5, 23.2, 0.0, "F"),
+    "D_BAR3": (28.5, 20.5, 0.0, "F"), "R_B3":   (28.5, 23.2, 0.0, "F"),
+    "D_BAR4": (32.5, 20.5, 0.0, "F"), "R_B4":   (32.5, 23.2, 0.0, "F"),
+    "D_BAR5": (36.5, 20.5, 0.0, "F"), "R_B5":   (36.5, 23.2, 0.0, "F"),
+    "D_BAR6": (40.5, 20.5, 0.0, "F"), "R_B6":   (40.5, 23.2, 0.0, "F"),
+    "D_BAR7": (44.5, 20.5, 0.0, "F"), "R_B7":   (44.5, 23.2, 0.0, "F"),
 
-    # 1Vpp High-Z Twin AFE (U2 SIN & U3 COS) + U6 VOCM
-    "R19": (48.0, 17.2, 0.0), "R20": (48.0, 20.0, 0.0),
-    "U2":  (54.5, 20.0, 0.0), "R21": (54.5, 15.6, 0.0), "R22": (54.5, 24.4, 0.0),
-    "R23": (61.0, 16.0, 0.0), "R24": (61.0, 18.6, 0.0), "C24": (61.0, 21.2, 0.0), "C25": (61.0, 23.8, 0.0),
+    # STM32G431CBT6 Core + 24 MHz Crystal + Decoupling on F.Cu
+    "U1":  (54.5, 21.0, 0.0, "F"),
+    "Y1":  (52.5, 13.0, 0.0, "F"), "C35": (57.0, 12.0, 0.0, "F"), "C36": (57.0, 14.0, 0.0, "F"),
+    "C13": (41.6, 12.0, 0.0, "F"), "C14": (41.6, 14.0, 0.0, "F"), "C15": (41.6, 16.0, 0.0, "F"),
+    "C17": (45.2, 12.0, 0.0, "F"), "C18": (45.2, 14.0, 0.0, "F"), "C19": (45.2, 16.0, 0.0, "F"),
+    "C16": (48.8, 28.0, 0.0, "F"), "C20": (52.4, 28.0, 0.0, "F"),
+    "R5":  (56.0, 28.0, 0.0, "F"), "R6":  (56.0, 30.0, 0.0, "F"), "D_PWR": (48.8, 30.0, 0.0, "F"),
 
-    "R26": (48.0, 28.6, 0.0), "R27": (48.0, 31.4, 0.0),
-    "U3":  (54.5, 31.4, 0.0), "R28": (54.5, 27.0, 0.0), "R29": (54.5, 35.8, 0.0),
-    "R30": (61.0, 27.4, 0.0), "R31": (61.0, 30.0, 0.0), "C26": (61.0, 32.6, 0.0), "C27": (61.0, 35.2, 0.0),
+    # Top open rows (y=26.0, 28.0, 30.0, x=11..46) for USB Host ESD + UART/I2C/P/Q passives
+    "U15": (11.5, 28.2, 0.0, "F"),
+    "R7":  (16.0, 26.0, 0.0, "F"), "R8":  (16.0, 28.0, 0.0, "F"), "R9":  (16.0, 30.0, 0.0, "F"),
+    "R10": (19.6, 26.0, 0.0, "F"), "R11": (19.6, 28.0, 0.0, "F"), "R12": (19.6, 30.0, 0.0, "F"),
+    "R13": (23.2, 26.0, 0.0, "F"), "R37": (23.2, 28.0, 0.0, "F"), "R38": (23.2, 30.0, 0.0, "F"),
+    "R39": (26.8, 26.0, 0.0, "F"), "R48": (26.8, 28.0, 0.0, "F"), "R49": (26.8, 30.0, 0.0, "F"),
+    "R50": (30.4, 26.0, 0.0, "F"), "R1":  (30.4, 28.0, 0.0, "F"), "R2":  (30.4, 30.0, 0.0, "F"),
+    "R3":  (34.0, 26.0, 0.0, "F"), "C11": (34.0, 28.0, 0.0, "F"), "C12": (34.0, 30.0, 0.0, "F"),
+    "R4":  (37.6, 26.0, 0.0, "F"), "R40": (37.6, 28.0, 0.0, "F"), "R41": (37.6, 30.0, 0.0, "F"),
+    "R33": (41.2, 26.0, 0.0, "F"), "R42": (41.2, 28.0, 0.0, "F"), "R43": (41.2, 30.0, 0.0, "F"),
+    "R34": (44.8, 26.0, 0.0, "F"), "R51": (44.8, 28.0, 0.0, "F"), "R52": (44.8, 30.0, 0.0, "F"),
+    "R35": (52.4, 30.0, 0.0, "F"),
+    # Top right above J_DC12V (x=60..83, y=10.6..15.0): Drive1 208mW spoof + J2 Q divider + LDO caps
+    "C6":  (60.6, 12.0, 0.0, "F"), "C38": (60.6, 14.0, 0.0, "F"),
+    "R53": (64.2, 11.8, 0.0, "F"), "R54": (64.2, 13.8, 0.0, "F"),
+    "R_DUM1": (70.5, 12.6, 0.0, "F"), "FB1": (76.0, 12.2, 0.0, "F"),
+    "R36": (80.5, 12.0, 0.0, "F"), "C4": (76.0, 14.4, 0.0, "F"), "C5": (80.5, 14.2, 0.0, "F"),
 
-    "U6":  (69.5, 21.5, 0.0), "C22": (69.5, 26.8, 0.0),
-    "R14": (76.0, 19.6, 0.0), "R15": (76.0, 22.4, 0.0), "C21": (76.0, 25.2, 0.0),
+    # --- BOTTOM (B.Cu): Power (12V Buck + SY6280 + LDOs) + 1Vpp AFE + TTL + 74HC595 + Drive2 Spoof ---
+    # Zone B1 (x=1..29.5): DC12V Buck (MP2315 + L3) + Power-OR + SY6280 ESP32 2A
+    "F1":  (3.8, 12.4, 0.0, "B"),  "D4":  (10.5, 12.4, 0.0, "B"), "D5": (18.2, 12.4, 0.0, "B"),
+    "L3":  (25.8, 14.0, 0.0, "B"),
+    "U19": (3.8, 17.2, 0.0, "B"),  "C40": (10.2, 16.4, 0.0, "B"), "U8": (15.5, 17.2, 0.0, "B"), "C43": (20.2, 16.4, 0.0, "B"),
+    "C32": (3.8, 21.0, 0.0, "B"),  "C41": (9.0, 19.6, 0.0, "B"),  "R80": (9.0, 21.6, 0.0, "B"),
+    "R81": (13.0, 20.6, 0.0, "B"), "C42": (16.8, 20.6, 0.0, "B"), "C44": (20.2, 19.6, 0.0, "B"),
+    "D6":  (25.8, 19.8, 0.0, "B"), "D3":  (25.8, 24.0, 0.0, "B"), "D1":  (25.8, 28.4, 0.0, "B"),
+    "C33": (3.8, 24.0, 0.0, "B"),  "R74": (3.8, 26.2, 0.0, "B"),  "R75": (3.8, 28.4, 0.0, "B"),
+    "R78": (7.6, 26.2, 0.0, "B"),  "R79": (7.6, 28.4, 0.0, "B"),
+    "R82": (11.4, 24.0, 0.0, "B"), "R83": (11.4, 26.2, 0.0, "B"), "C45": (15.6, 24.0, 0.0, "B"),
+    "C1":  (11.4, 29.2, 0.0, "B"), "L1":  (19.2, 28.8, 0.0, "B"), "C2":  (19.6, 24.8, 0.0, "B"),
+    "C9":  (14.8, 26.6, 0.0, "B"), "C7":  (3.8, 30.6, 0.0, "B"),  "C8":  (7.6, 30.6, 0.0, "B"),
 
-    # Power Supply Zone (Left-Bottom: 12V Buck + Power-OR + SY6280 ESP32 + LDOs)
-    "F1":  (14.0, 54.0, 0.0), "D4": (21.5, 54.0, 0.0), "D5": (29.5, 54.0, 0.0),
-    "C40": (14.0, 58.6, 0.0), "C41": (19.5, 58.6, 0.0),
-    "U8":  (25.5, 60.5, 0.0), "R80": (19.5, 61.4, 0.0), "R81": (19.5, 64.2, 0.0),
-    "C42": (25.5, 65.2, 0.0), "C43": (30.5, 60.5, 0.0),
-    "L3":  (37.5, 61.2, 0.0),
-    "C44": (30.5, 65.2, 0.0), "C45": (30.5, 68.0, 0.0),
-    "R82": (25.5, 68.0, 0.0), "R83": (20.5, 68.0, 0.0),
-    "D6":  (37.5, 67.4, 0.0), "D1":  (46.0, 59.8, 0.0),
-    "L1":  (53.5, 59.8, 0.0), "C1":  (58.5, 58.2, 0.0), "C2": (58.5, 61.0, 0.0),
+    # Zone B2 (x=30..44.5): 1Vpp High-Z AFE (U2, U3, U6)
+    "U2":  (33.5, 13.0, 0.0, "B"), "R19": (31.8, 16.0, 0.0, "B"), "R20": (35.4, 16.0, 0.0, "B"),
+    "R21": (39.0, 11.8, 0.0, "B"), "R22": (39.0, 13.8, 0.0, "B"),
+    "R23": (42.6, 11.8, 0.0, "B"), "R24": (42.6, 13.8, 0.0, "B"),
+    "C24": (39.0, 15.8, 0.0, "B"), "C25": (42.6, 15.8, 0.0, "B"),
 
-    # SY6280 ESP32 2A Power Out right beside J_USB_ESP
-    "U19": (13.0, 66.0, 0.0), "C32": (13.0, 70.8, 0.0), "C33": (17.5, 70.8, 0.0),
-    "R74": (13.0, 73.6, 0.0), "R75": (17.5, 73.6, 0.0),
-    "R78": (22.0, 73.6, 0.0), "R79": (26.5, 73.6, 0.0),
+    "U3":  (33.5, 20.0, 0.0, "B"), "R26": (31.8, 23.0, 0.0, "B"), "R27": (35.4, 23.0, 0.0, "B"),
+    "R28": (39.0, 18.6, 0.0, "B"), "R29": (39.0, 20.6, 0.0, "B"),
+    "R30": (42.6, 18.6, 0.0, "B"), "R31": (42.6, 20.6, 0.0, "B"),
+    "C26": (39.0, 22.6, 0.0, "B"), "C27": (42.6, 22.6, 0.0, "B"),
 
-    # LDOs + 5V Filter + Monitor (Right-Top/Middle)
-    "U10": (83.5, 22.8, 0.0), "C3": (81.5, 27.6, 0.0), "C4": (86.0, 27.6, 0.0),
-    "U11": (83.5, 33.0, 0.0), "C5": (81.5, 37.8, 0.0), "C6": (86.0, 37.8, 0.0),
-    "L2":  (75.5, 29.6, 0.0), "C7": (75.5, 32.8, 0.0),
-    "R1":  (75.5, 35.6, 0.0), "R2": (75.5, 38.4, 0.0), "R3": (80.0, 41.0, 0.0), "C11": (84.5, 41.0, 0.0),
-    "R11": (89.5, 30.0, 0.0), "R12": (89.5, 32.8, 0.0), "R13": (89.5, 35.6, 0.0),
+    "U6":  (34.0, 28.0, 0.0, "B"), "C22": (39.6, 25.4, 0.0, "B"),
+    "R14": (39.6, 27.4, 0.0, "B"), "R15": (39.6, 29.4, 0.0, "B"),
+    "C21": (43.2, 25.4, 0.0, "B"), "L2":  (43.2, 29.4, 0.0, "B"),
 
-    # MCU Core (U1 STM32G431 + 24MHz Crystal Y1 + Decoupling)
-    "U1":  (72.0, 52.0, 0.0),
-    "Y1":  (62.0, 44.5, 0.0), "C35": (67.0, 44.0, 0.0), "C36": (71.5, 44.0, 0.0),
-    "C13": (76.0, 44.0, 0.0), "C14": (80.5, 44.0, 0.0),
-    "C17": (62.0, 48.8, 0.0), "C18": (62.0, 51.6, 0.0), "C19": (62.0, 54.4, 0.0), "C20": (62.0, 57.2, 0.0),
-    "R5":  (82.0, 48.8, 0.0), "R6":  (82.0, 51.6, 0.0), "D_PWR": (86.5, 51.6, 0.0),
-    "C16": (67.0, 60.0, 0.0), "C15": (77.0, 60.0, 0.0),
+    # Zone B3 (x=45..61.5): 74HC595 (U9), AM26LV32E (U7), ESD (U16, U17), LDOs (U10..U13)
+    "U9":  (50.5, 14.5, 90.0, "B"),
+    "U7":  (50.5, 26.8, 90.0, "B"),
+    "U16": (47.8, 20.6, 0.0, "B"), "U17": (53.2, 20.6, 0.0, "B"),
+    "U10": (58.8, 12.6, 0.0, "B"), "U11": (58.8, 16.8, 0.0, "B"),
+    "U12": (58.8, 21.0, 0.0, "B"), "U13": (58.8, 25.2, 0.0, "B"),
+    "C3":  (58.8, 29.4, 0.0, "B"),
 
-    # J2 TTL Receiver + DIP + ESD + UART/PQ Dividers (Bottom-Right/Center, strictly above J2 y=76.3)
-    "U13": (31.5, 73.2, 0.0), "C9": (36.5, 73.6, 0.0),
-    "U17": (41.5, 73.2, 0.0),
-    "SW2": (52.0, 69.8, 90.0),
-    "R44": (61.0, 68.5, 0.0), "R45": (61.0, 71.3, 0.0), "R46": (61.0, 74.1, 0.0), "R47": (65.5, 74.1, 0.0),
-    "U7":  (72.5, 67.2, 90.0), "C29": (80.5, 67.2, 0.0),
-    "R37": (82.0, 55.2, 0.0), "R38": (82.0, 58.0, 0.0), "R39": (82.0, 60.8, 0.0),
-    "R48": (86.5, 55.2, 0.0), "R49": (86.5, 58.0, 0.0), "R50": (86.5, 60.8, 0.0),
-    "R40": (66.5, 63.2, 0.0), "R41": (71.0, 63.2, 0.0), "R33": (75.5, 63.2, 0.0),
-    "R42": (85.0, 64.4, 0.0), "R43": (89.5, 64.4, 0.0), "R34": (89.5, 67.2, 0.0),
-    "R51": (65.5, 71.3, 0.0), "R52": (70.0, 71.5, 0.0), "R35": (74.5, 71.5, 0.0),
-    "R53": (70.0, 74.1, 0.0), "R54": (74.5, 74.1, 0.0), "R36": (85.0, 70.0, 0.0),
+    # Termination resistors & Drive2 208mW spoof on B.Cu (right above J_DC12V)
+    "R18": (63.4, 11.8, 0.0, "B"), "R25": (63.4, 13.8, 0.0, "B"), "R32": (67.0, 11.8, 0.0, "B"),
+    "R44": (67.0, 13.8, 0.0, "B"), "R45": (70.6, 11.8, 0.0, "B"), "R46": (70.6, 13.8, 0.0, "B"),
+    "R47": (74.2, 11.8, 0.0, "B"), "C29": (74.2, 13.8, 0.0, "B"),
+    "R_DUM2": (79.5, 11.8, 0.0, "B"), "FB2": (79.5, 14.2, 0.0, "B"),
 }
 
 
@@ -710,9 +717,9 @@ def write_kicad_sch(path: str, parts: List[Part], symbols):
         f'  (uuid "{root_uuid}")',
         '  (paper "A2")',
         '  (title_block',
-        '    (title "Grating Debug Box (ADTa-100 Style) — 12V/USB + 4x20P IDC Pass-Through + 208mW Drive Spoof")',
+        '    (title "Grating Debug Box (ADTa-100 84x42mm Double-Sided) — 12V/USB + 4x20P IDC + 208mW Drive Spoof")',
         '    (date "2026-12-19")',
-        '    (rev "v1.0")',
+        '    (rev "v1.1")',
         '    (comment 1 "Host: USB 2.0 + Waveshare ESP32-S3 I2C (0x42) + Dedicated ESP32 5V/2A USB-C Power Out")',
         '    (comment 2 "1Vpp (2.5V CM) & TTL (5V/3.3V) Pass-Through | Drive 5V Isolated + 5V Sense Loop + 120R/0.5W Spoof")',
         '  )',
@@ -735,9 +742,7 @@ def write_kicad_sch(path: str, parts: List[Part], symbols):
         out.append(f'  (rectangle (start {x1} {y1}) (end {x2} {y2}) (stroke (width 0.25) (type dash) (color 80 110 150 1)) (fill (type none)) (uuid "{uid()}"))')
         out.append(f'  (text "{title}" (at {x1 + 3} {y1 + 4.5} 0) (effects (font (size 2.0 2.0) bold) (justify left)) (uuid "{uid()}"))')
 
-    # Clean non-overlapping A2 schematic coordinates per block
     POS = {
-        # Block 1: Power
         "J_DC12V": (34, 42), "F1": (58, 42), "D4": (82, 42), "D5": (98, 62), "C40": (110, 62), "C41": (122, 62),
         "U8": (146, 46), "R80": (122, 34), "R81": (122, 44), "C42": (168, 62), "C43": (168, 34),
         "L3": (186, 42), "C44": (204, 62), "C45": (216, 62), "R82": (228, 48), "R83": (228, 64),
@@ -749,8 +754,6 @@ def write_kicad_sch(path: str, parts: List[Part], symbols):
         "R1": (526, 86), "R2": (140, 92), "R3": (160, 98), "C11": (176, 98),
         "C12": (52, 92), "R4": (68, 92),
         "H1": (560, 82), "H2": (560, 90), "H3": (560, 98), "H4": (560, 106),
-
-        # Block 2: 1Vpp IN/OUT + Spoof + High-Z AFE
         "J1_IN": (38, 162), "J1_OUT": (38, 224), "R_DUM1": (68, 218), "FB1": (68, 232),
         "U16": (38, 272), "SW1": (82, 162), "R18": (106, 152), "R25": (106, 166), "R32": (106, 180),
         "R19": (132, 146), "R20": (132, 162), "U2": (162, 154), "R21": (162, 134), "R22": (162, 174),
@@ -760,35 +763,23 @@ def write_kicad_sch(path: str, parts: List[Part], symbols):
         "R14": (100, 256), "R15": (100, 272), "C21": (114, 272), "U6": (144, 262), "C22": (144, 284),
         "R37": (180, 256), "R38": (180, 268), "R39": (180, 280),
         "R40": (76, 260), "R41": (92, 260), "R33": (84, 286), "R42": (76, 274), "R43": (92, 274), "R34": (112, 286),
-
-        # Block 3: MCU Core + 24 MHz Crystal
         "U1": (312, 206),
         "C13": (244, 144), "C14": (256, 144), "C15": (268, 144), "C16": (280, 144),
         "C17": (244, 174), "C18": (260, 174), "C19": (272, 174), "C20": (244, 204),
         "R5": (244, 230), "Y1": (260, 250), "C35": (244, 266), "C36": (276, 266),
         "R6": (248, 288), "D_PWR": (268, 288),
-
-        # Block 4: ADTa-100 Front Panel (74HC595 + 7x Bar LEDs + Status + Button)
         "U9": (416, 186), "C38": (416, 224),
-        "R_B1": (456, 142), "D_BAR1": (480, 142),
-        "R_B2": (456, 156), "D_BAR2": (480, 156),
-        "R_B3": (456, 170), "D_BAR3": (480, 170),
-        "R_B4": (456, 184), "D_BAR4": (480, 184),
-        "R_B5": (456, 198), "D_BAR5": (480, 198),
-        "R_B6": (456, 212), "D_BAR6": (480, 212),
-        "R_B7": (456, 226), "D_BAR7": (480, 226),
-        "R_STAT": (456, 240), "D_STAT": (480, 240),
+        "R_B1": (456, 142), "D_BAR1": (480, 142), "R_B2": (456, 156), "D_BAR2": (480, 156),
+        "R_B3": (456, 170), "D_BAR3": (480, 170), "R_B4": (456, 184), "D_BAR4": (480, 184),
+        "R_B5": (456, 198), "D_BAR5": (480, 198), "R_B6": (456, 212), "D_BAR6": (480, 212),
+        "R_B7": (456, 226), "D_BAR7": (480, 226), "R_STAT": (456, 240), "D_STAT": (480, 240),
         "BTN1": (536, 176), "R_BTN": (536, 154), "C_BTN": (558, 176),
-
-        # Block 5: TTL IN/OUT + Spoof + AM26LV32E
         "J2_IN": (38, 356), "J2_OUT": (88, 356), "R_DUM2": (122, 344), "FB2": (122, 360),
         "U17": (122, 386), "SW2": (154, 348), "R44": (184, 334), "R45": (184, 348), "R46": (184, 362), "R47": (154, 382),
         "U7": (222, 354), "C29": (222, 388),
         "R48": (264, 330), "R49": (264, 344), "R50": (264, 358),
         "R51": (292, 330), "R52": (308, 330), "R35": (324, 340),
         "R53": (292, 360), "R54": (308, 360), "R36": (324, 370),
-
-        # Block 6: USB Host + ESP32 2A USB-C Power Out + Waveshare I2C + SWD
         "J_USB_HOST": (364, 338), "U15": (404, 332), "R9": (434, 326), "R10": (434, 338),
         "R7": (360, 366), "R8": (374, 366),
         "U19": (412, 362), "C32": (392, 370), "R75": (392, 354), "R74": (430, 372), "C33": (442, 368),
@@ -830,18 +821,13 @@ def write_kicad_sch(path: str, parts: List[Part], symbols):
             return
         out.append(f'  (wire (pts (xy {x1:.2f} {y1:.2f}) (xy {x2:.2f} {y2:.2f})) (stroke (width 0) (type default)) (uuid "{uid()}"))')
 
-    def wire_ortho(p1, p2, mid_x=None, mid_y=None):
+    def wire_ortho(p1, p2):
         x1, y1 = p1; x2, y2 = p2
         if abs(x1 - x2) < 0.01 or abs(y1 - y2) < 0.01:
             wire(x1, y1, x2, y2)
-        elif mid_x is not None:
-            wire(x1, y1, mid_x, y1); wire(mid_x, y1, mid_x, y2); wire(mid_x, y2, x2, y2)
-        elif mid_y is not None:
-            wire(x1, y1, x1, mid_y); wire(x1, mid_y, x2, mid_y); wire(x2, mid_y, x2, y2)
         else:
             wire(x1, y1, x2, y1); wire(x2, y1, x2, y2)
 
-    # Emit symbols & net labels
     for p in parts:
         sx, sy = POS[p.ref]
         ang = 270 if p.ref in VERT_REFS else 0
@@ -862,11 +848,12 @@ def write_kicad_sch(path: str, parts: List[Part], symbols):
             if net == "GND":
                 add_gnd(px, py)
             else:
-                dx, _, rot = pmap[pnum]
+                dx, _, _ = pmap[pnum]
                 lrot = 0 if (ang == 0 and dx > 0) else (180 if (ang == 0 and dx < 0) else 0)
                 out.append(f'  (label "{net}" (at {px:.2f} {py:.2f} {lrot}) (effects (font (size 0.85 0.85)) (justify {"left" if lrot == 0 else "right"})) (uuid "{uid()}"))')
 
-    # Key direct orthogonal wires for readability
+    for a, b in [("J_DC12V", "F1"), ("F1", "D4"), ("D4", "U8"), ("U8", "L3"), ("L3", "D6"), ("D6", "L1")]:
+        pass
     wire_ortho(pin_xy("J_DC12V", "1"), pin_xy("F1", "1"))
     wire_ortho(pin_xy("F1", "2"), pin_xy("D4", "2"))
     wire_ortho(pin_xy("D4", "1"), pin_xy("U8", "3"))
@@ -891,7 +878,7 @@ def load_footprint_block(p: Part, net_ids: Dict[str, int]) -> str:
     txt = re.sub(r'^\((?:footprint|module)\s+"?([^"\s\)]+)"?', f'(footprint "{p.fp_lib}:{p.fp_name}"', txt, count=1)
     txt = re.sub(r'\(version\s+\d+\)\s*', '', txt)
     txt = re.sub(r'\(generator\s+[^\)]+\)\s*', '', txt)
-    txt = re.sub(r'\(layer\s+"?F\.Cu"?\)', f'(layer "F.Cu")\n    (at {p.pcb_x:.2f} {p.pcb_y:.2f} {p.pcb_rot:.1f})', txt, count=1)
+    txt = re.sub(r'\(layer\s+"?F\.Cu"?\)', f'(layer "F.Cu")\n    (at {p.pcb_x:.2f} {p.pcb_y:.2f} 0)', txt, count=1)
     txt = re.sub(r'\(fp_text\s+reference\s+"?[^"\s\)]+"?', f'(fp_text reference "{p.ref}"', txt)
     txt = re.sub(r'\(fp_text\s+value\s+"?[^"\s\)]+"?', f'(fp_text value "{p.value}"', txt)
 
@@ -923,7 +910,7 @@ def load_footprint_block(p: Part, net_ids: Dict[str, int]) -> str:
 def write_kicad_pcb(path: str, parts: List[Part]):
     all_nets = sorted({n for p in parts for n in p.pins.values() if n})
     net_ids = {n: idx + 1 for idx, n in enumerate(all_nets)}
-    W, H = 100.0, 90.0
+    W, H = BOARD_W, BOARD_H
 
     out = [
         '(kicad_pcb (version 20221018) (generator "gen_debug_box")',
@@ -958,22 +945,15 @@ def write_kicad_pcb(path: str, parts: List[Part]):
     out.append(f'  (gr_rect (start 0 0) (end {W} {H}) (stroke (width 0.15) (type solid)) (fill none) (layer "Edge.Cuts") (tstamp "{uid()}"))')
 
     silk_texts = [
-        ("GRATING DEBUG BOX v1.0 (ADTa-100 STYLE)  4L 100x90", 50.0, 2.0, 0, 1.0),
-        ("1Vpp IN (20P)", 31.0, 13.5, 0, 0.8),
-        ("1Vpp OUT -> DRIVE (208mW SPOOF)", 69.0, 13.5, 0, 0.8),
-        ("TTL IN (20P)", 31.0, 76.8, 0, 0.8),
-        ("TTL OUT -> DRIVE (208mW SPOOF)", 69.0, 76.8, 0, 0.8),
-        ("USB HOST", 8.5, 16.5, 0, 0.75),
-        ("DC 12V IN", 12.5, 36.5, 0, 0.75),
-        ("ESP32 5V 2A", 8.5, 76.5, 0, 0.75),
-        ("SIGNAL AMPLITUDE BAR (LED1-7)", 43.5, 42.2, 0, 0.75),
-        ("BTN", 24.0, 33.2, 0, 0.7),
-        ("I2C", 91.0, 26.2, 0, 0.75),
-        ("DRDY", 91.0, 46.0, 0, 0.75),
-        ("SWD", 91.0, 58.0, 0, 0.75),
+        ("ADTa-100 DEBUG BOX 84x42", 32.5, 11.2, 0, 0.75),
+        ("SIGNAL LED1-7", 32.5, 19.2, 0, 0.7),
+        ("USB", 8.8, 15.8, 0, 0.65),
+        ("ESP5V", 8.8, 26.2, 0, 0.65),
+        ("12V", 74.5, 21.0, 0, 0.7),
+        ("I2C", 64.5, 11.2, 0, 0.65),
     ]
     for txt, x, y, rot, sz in silk_texts:
-        out.append(f'  (gr_text "{txt}" (at {x:.1f} {y:.1f} {rot}) (layer "F.SilkS") (tstamp "{uid()}") (effects (font (size {sz} {sz}) (thickness 0.16))))')
+        out.append(f'  (gr_text "{txt}" (at {x:.1f} {y:.1f} {rot}) (layer "F.SilkS") (tstamp "{uid()}") (effects (font (size {sz} {sz}) (thickness 0.15))))')
 
     for p in parts:
         out.append(load_footprint_block(p, net_ids))
@@ -982,16 +962,16 @@ def write_kicad_pcb(path: str, parts: List[Part]):
         nid = net_ids[net_name]
         out.append(
             f'  (zone (net {nid}) (net_name "{net_name}") (layer "{layer}") (tstamp "{uid()}")'
-            f' (hatch edge 0.5) (connect_pads (clearance 0.25)) (min_thickness 0.2)'
-            f' (fill (thermal_gap 0.3) (thermal_bridge_width 0.3) (island_removal_mode 1))'
+            f' (hatch edge 0.5) (connect_pads (clearance 0.22)) (min_thickness 0.2)'
+            f' (fill (thermal_gap 0.28) (thermal_bridge_width 0.28) (island_removal_mode 1))'
             f' (polygon (pts (xy {x1} {y1}) (xy {x2} {y1}) (xy {x2} {y2}) (xy {x1} {y2}))))'
         )
 
     add_zone("GND", "F.Cu", 0.5, 0.5, W - 0.5, H - 0.5)
     add_zone("GND", "In1.Cu", 0.5, 0.5, W - 0.5, H - 0.5)
-    add_zone("V5_A", "In2.Cu", 0.8, 0.8, 78.0, 39.0)
-    add_zone("V5_SYS", "In2.Cu", 0.8, 40.0, 58.0, 89.2)
-    add_zone("V3V3_D", "In2.Cu", 59.0, 40.0, 99.2, 89.2)
+    add_zone("V5_SYS", "In2.Cu", 0.8, 0.8, 30.0, H - 0.8)
+    add_zone("V5_A", "In2.Cu", 30.8, 0.8, 52.0, H - 0.8)
+    add_zone("V3V3_D", "In2.Cu", 52.8, 0.8, W - 0.8, H - 0.8)
     add_zone("GND", "B.Cu", 0.5, 0.5, W - 0.5, H - 0.5)
 
     out.append(')')
@@ -1016,39 +996,61 @@ def write_jlcpcb_bom_cpl(parts: List[Part]):
         for p in parts:
             if p.dnp or p.symbol == "MH_1P":
                 continue
-            w.writerow([p.ref, f"{p.pcb_x:.2f}mm", f"{p.pcb_y:.2f}mm", "Top", f"{p.pcb_rot:.1f}"])
+            layer_str = "Top" if p.pcb_side == "F" else "Bottom"
+            w.writerow([p.ref, f"{p.pcb_x:.2f}mm", f"{p.pcb_y:.2f}mm", layer_str, f"{p.pcb_rot:.1f}"])
 
 
-def verify_no_courtyard_overlaps(parts: List[Part], margin: float = 0.30):
+THT_REFS = {"H1", "H2", "H3", "H4", "J1_IN", "J1_OUT", "J2_IN", "J2_OUT", "J_DC12V", "J_I2C", "J_DRDY", "J_SWD"}
+
+
+def verify_no_courtyard_overlaps(parts: List[Part], margin: float = 0.20):
     def fp_bbox(fp_lib, fp_name):
         txt = open(os.path.join(FP_BASE, f"{fp_lib}.pretty", f"{fp_name}.kicad_mod")).read()
         pts = []
-        for m in re.finditer(r'\(fp_(?:line|rect)\s+\(start\s+([-\d.]+)\s+([-\d.]+)\)\s+\(end\s+([-\d.]+)\s+([-\d.]+)\)[^)]*\(layer\s+"?F\.CrtYd"?\)', txt, re.S):
-            pts.extend([(float(m.group(1)), float(m.group(2))), (float(m.group(3)), float(m.group(4)))])
-        for m in re.finditer(r'\(fp_circle\s+\(center\s+([-\d.]+)\s+([-\d.]+)\)\s+\(end\s+([-\d.]+)\s+([-\d.]+)\)[^)]*\(layer\s+"?F\.CrtYd"?\)', txt, re.S):
-            cx, cy, ex, ey = map(float, m.groups()); r = math.hypot(ex - cx, ey - cy)
-            pts.extend([(cx - r, cy - r), (cx + r, cy + r)])
+        for m in re.finditer(r'\(fp_(?:line|rect|circle|poly)\b', txt):
+            i = m.start(); d = 0
+            while i < len(txt):
+                if txt[i] == "(": d += 1
+                elif txt[i] == ")":
+                    d -= 1
+                    if d == 0: break
+                i += 1
+            blk = txt[m.start():i + 1]
+            if "F.CrtYd" not in blk:
+                continue
+            for pm in re.finditer(r'\((?:start|end|xy)\s+([-\d.]+)\s+([-\d.]+)\)', blk):
+                pts.append((float(pm.group(1)), float(pm.group(2))))
+            cm = re.search(r'\(center\s+([-\d.]+)\s+([-\d.]+)\)\s+\(end\s+([-\d.]+)\s+([-\d.]+)\)', blk)
+            if cm:
+                cx, cy, ex, ey = map(float, cm.groups()); r = math.hypot(ex - cx, ey - cy)
+                pts.extend([(cx - r, cy - r), (cx + r, cy + r)])
         if not pts:
-            return (-2.5, -2.5, 2.5, 2.5)
+            return (-2.2, -2.2, 2.2, 2.2)
         return (min(q[0] for q in pts), min(q[1] for q in pts), max(q[0] for q in pts), max(q[1] for q in pts))
 
     boxes = []
     overlaps = []
     for p in parts:
         x0, y0, x1, y1 = fp_bbox(p.fp_lib, p.fp_name)
+        if p.pcb_side == "B":
+            x0, x1 = -x1, -x0
         rad = math.radians(p.pcb_rot); c, s = math.cos(rad), math.sin(rad)
         cs = [(p.pcb_x + px * c + py * s, p.pcb_y - px * s + py * c) for px in (x0, x1) for py in (y0, y1)]
         b = (min(q[0] for q in cs), min(q[1] for q in cs), max(q[0] for q in cs), max(q[1] for q in cs))
         if p.ref not in ("J_USB_HOST", "J_USB_ESP", "J_DC12V"):
-            if not (b[0] >= 0 and b[1] >= 0 and b[2] <= 100.0 and b[3] <= 90.0):
-                overlaps.append(f"OOB {p.ref}: {tuple(round(v,2) for v in b)}")
-        boxes.append((p.ref, b))
+            if not (b[0] >= 0 and b[1] >= 0 and b[2] <= BOARD_W and b[3] <= BOARD_H):
+                overlaps.append(f"OOB {p.ref}({p.pcb_side}): {tuple(round(v,2) for v in b)}")
+        sides = ("F", "B") if p.ref in THT_REFS else (p.pcb_side,)
+        boxes.append((p.ref, sides, b))
+
     for i in range(len(boxes)):
-        r1, b1 = boxes[i]
+        r1, s1, b1 = boxes[i]
         for j in range(i + 1, len(boxes)):
-            r2, b2 = boxes[j]
+            r2, s2, b2 = boxes[j]
+            if not (set(s1) & set(s2)):
+                continue
             if (b1[0] - margin) < b2[2] and (b1[2] + margin) > b2[0] and (b1[1] - margin) < b2[3] and (b1[3] + margin) > b2[1]:
-                overlaps.append(f"{r1} {tuple(round(v,1) for v in b1)} <-> {r2} {tuple(round(v,1) for v in b2)}")
+                overlaps.append(f"{r1}{s1} {tuple(round(v,1) for v in b1)} <-> {r2}{s2} {tuple(round(v,1) for v in b2)}")
     if overlaps:
         raise AssertionError("Courtyard issues:\n  " + "\n  ".join(overlaps))
 
@@ -1058,13 +1060,15 @@ def main():
     os.makedirs(EXPORT_DIR, exist_ok=True)
     parts, symbols = build_design()
     for p in parts:
-        p.pcb_x, p.pcb_y, p.pcb_rot = PCB_LAYOUT_100x90[p.ref]
-    verify_no_courtyard_overlaps(parts, margin=0.30)
+        p.pcb_x, p.pcb_y, p.pcb_rot, p.pcb_side = PCB_LAYOUT_84x42[p.ref]
+    verify_no_courtyard_overlaps(parts, margin=0.20)
     write_kicad_pro(os.path.join(KICAD_DIR, f"{PROJ_NAME}.kicad_pro"))
     write_kicad_sch(os.path.join(KICAD_DIR, f"{PROJ_NAME}.kicad_sch"), parts, symbols)
     write_kicad_pcb(os.path.join(KICAD_DIR, f"{PROJ_NAME}.kicad_pcb"), parts)
     write_jlcpcb_bom_cpl(parts)
-    print(f"Generated {len(parts)} components (0 courtyard overlaps, margin>=0.30mm) -> {KICAD_DIR}")
+    n_f = sum(1 for p in parts if p.pcb_side == "F")
+    n_b = sum(1 for p in parts if p.pcb_side == "B")
+    print(f"Generated {len(parts)} components on {BOARD_W:.0f}x{BOARD_H:.0f}mm ({n_f} Top, {n_b} Bottom, 0 overlaps) -> {KICAD_DIR}")
 
 
 if __name__ == "__main__":

@@ -17,8 +17,8 @@ KICAD_DIR = os.path.normpath(os.path.join(SCRIPT_DIR, "..", "kicad"))
 EXPORT_DIR = os.path.normpath(os.path.join(SCRIPT_DIR, "..", "exports"))
 GERBER_DIR = os.path.join(EXPORT_DIR, "gerbers")
 PCB_PATH = os.path.join(KICAD_DIR, "debug_box_g431.kicad_pcb")
-CPP_SRC = os.path.normpath(os.path.join(SCRIPT_DIR, "..", "..", "..", "lower_board", "hardware", "scripts", "astar_router.cpp"))
-ROUTER_BIN = "/tmp/astar_router_dbg"
+CPP_SRC = os.path.join(SCRIPT_DIR, "astar_router_2side.cpp")
+ROUTER_BIN = "/tmp/astar_router_2side_dbg"
 
 sys.path.insert(0, SCRIPT_DIR)
 import gen_debug_box as g
@@ -82,19 +82,47 @@ def route_and_export():
     for tr in list(board.GetTracks()):
         board.Remove(tr)
 
+    # Flip Bottom-side ("B") footprints and apply exact rotations via KiCad 7 pcbnew API
+    # (ensures all pad world angles match footprint orientation for USB-C, SOIC-16, IDC, etc.)
+    n_flipped = 0
+    for fp in board.GetFootprints():
+        ref = fp.GetReference()
+        if ref in g.PCB_LAYOUT_84x42:
+            _, _, rot, side = g.PCB_LAYOUT_84x42[ref]
+            if side == "B" and fp.GetLayer() == pcbnew.F_Cu:
+                fp.Flip(fp.GetPosition(), False)
+                n_flipped += 1
+            if abs(rot) > 1e-3:
+                fp.SetOrientationDegrees(rot)
+    print(f"Flipped {n_flipped} footprints cleanly to B.Cu & applied exact pad rotations via pcbnew.", flush=True)
+
     p0 = {"OSC_IN", "OSC_OUT"}
     p1 = {"USB_DP", "USB_DM", "USB_DP_C", "USB_DM_C"}
-    p2 = {"J1_SIN_P", "J1_SIN_N", "J1_COS_P", "J1_COS_N", "ADC_SIN_P", "ADC_SIN_N", "ADC_COS_P", "ADC_COS_N", "VOCM_1V25", "VREF_2V5"}
+    p2 = {
+        "J1_SIN_P", "J1_SIN_N", "J1_COS_P", "J1_COS_N",
+        "ADC_SIN_P", "ADC_SIN_N", "ADC_COS_P", "ADC_COS_N", "VOCM_1V25", "VREF_2V5",
+        "J2_A_P", "J2_A_N", "J2_B_P", "J2_B_N", "J2_Z_P", "J2_Z_N",
+    }
     p3 = {"V12_IN", "V12_F", "V12_PROT", "BUCK_SW", "V5_BUCK", "VBUS_HOST", "V5_RAW", "V5_SYS", "V5_ESP", "V5_A", "V3V3_D", "V3V3_A", "V5_J1_IN", "V5_J2_IN", "DRV1_5V", "DRV2_5V"}
 
     pads_data, nets_map, net_by_code = [], {}, {}
     for fp in board.GetFootprints():
         for pad in fp.Pads():
             nc, nname = pad.GetNetCode(), pad.GetNetname()
-            pos, bbox = pad.GetPosition(), pad.GetBoundingBox()
-            tht = 1 if pad.GetAttribute() in (pcbnew.PAD_ATTRIB_PTH, pcbnew.PAD_ATTRIB_NPTH) else 0
+            pos, sz = pad.GetPosition(), pad.GetSize()
+            ang = math.radians(pad.GetOrientationDegrees())
+            pw, ph = pcbnew.ToMM(sz.x), pcbnew.ToMM(sz.y)
+            c, s = abs(math.cos(ang)), abs(math.sin(ang))
+            hx = 0.5 * (pw * c + ph * s)
+            hy = 0.5 * (pw * s + ph * c)
+            if pad.GetAttribute() in (pcbnew.PAD_ATTRIB_PTH, pcbnew.PAD_ATTRIB_NPTH):
+                mode = 2
+            elif pad.IsOnLayer(pcbnew.F_Cu):
+                mode = 0
+            else:
+                mode = 1
             pidx = len(pads_data)
-            pads_data.append((nc, pcbnew.ToMM(pos.x), pcbnew.ToMM(pos.y), pcbnew.ToMM(bbox.GetWidth()) * 0.5, pcbnew.ToMM(bbox.GetHeight()) * 0.5, tht))
+            pads_data.append((nc, pcbnew.ToMM(pos.x), pcbnew.ToMM(pos.y), hx, hy, mode))
             if nc > 0:
                 net_by_code[nc] = pad.GetNet()
                 if nname != "GND":
@@ -103,9 +131,9 @@ def route_and_export():
     gnd_net = board.FindNet("GND")
     gnd_code = gnd_net.GetNetCode() if gnd_net else 0
     routable = [(nc, nname, pids) for nc, (nname, pids) in nets_map.items() if len(pids) >= 2]
-    lines = [f"{len(pads_data)} {len(routable)}"]
-    for nc, x, y, hx, hy, tht in pads_data:
-        lines.append(f"{nc} {x:.4f} {y:.4f} {hx:.4f} {hy:.4f} {tht}")
+    lines = [f"{g.BOARD_W:.1f} {g.BOARD_H:.1f} {len(pads_data)} {len(routable)}"]
+    for nc, x, y, hx, hy, mode in pads_data:
+        lines.append(f"{nc} {x:.4f} {y:.4f} {hx:.4f} {hy:.4f} {mode}")
     lines.append(str(gnd_code))
     for nc, nname, pids in routable:
         prio, w = (0, 0.20) if nname in p0 else ((1, 0.20) if nname in p1 else ((2, 0.20) if nname in p2 else ((3, 0.35) if nname in p3 else (4, 0.20))))
@@ -116,8 +144,9 @@ def route_and_export():
         print(res.stderr.strip(), flush=True)
     out_lines = res.stdout.strip().splitlines()
     n_segs, n_vias, n_routed, n_failed = map(int, out_lines[0].split())
-    print(f"A* router: {n_routed}/{n_routed+n_failed} routed, {n_segs} segments, {n_vias} vias.", flush=True)
+    print(f"A* 2-side router: {n_routed}/{n_routed+n_failed} routed, {n_segs} segments, {n_vias} vias.", flush=True)
 
+    layer_map = {0: pcbnew.F_Cu, 1: pcbnew.B_Cu, 2: pcbnew.In2_Cu}
     for ln in out_lines[1:]:
         toks = ln.split()
         if toks[0] == "S":
@@ -125,14 +154,14 @@ def route_and_export():
             tr.SetStart(pcbnew.VECTOR2I(pcbnew.FromMM(float(toks[3])), pcbnew.FromMM(float(toks[4]))))
             tr.SetEnd(pcbnew.VECTOR2I(pcbnew.FromMM(float(toks[5])), pcbnew.FromMM(float(toks[6]))))
             tr.SetWidth(pcbnew.FromMM(float(toks[7])))
-            tr.SetLayer(pcbnew.F_Cu if int(toks[2]) == 0 else pcbnew.B_Cu)
+            tr.SetLayer(layer_map[int(toks[2])])
             tr.SetNet(net_by_code[int(toks[1])])
             board.Add(tr)
         elif toks[0] == "V":
             via = pcbnew.PCB_VIA(board)
             via.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(float(toks[2])), pcbnew.FromMM(float(toks[3]))))
-            via.SetWidth(pcbnew.FromMM(0.55))
-            via.SetDrill(pcbnew.FromMM(0.30))
+            via.SetWidth(pcbnew.FromMM(0.45))
+            via.SetDrill(pcbnew.FromMM(0.20))
             via.SetViaType(pcbnew.VIATYPE_THROUGH)
             via.SetNet(net_by_code[int(toks[1])])
             board.Add(via)
