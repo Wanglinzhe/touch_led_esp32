@@ -1,0 +1,32 @@
+; Cadence Allegro PCB Editor SKILL Setup Script for debug_box_g431 (84 x 42 mm, 4-Layer)
+; Usage inside Allegro command window: skill load("allegro_setup_4L.il")
+
+procedure(setupDebugBox4L()
+  printf("=== Setting up ADTa-100 Debug Box 84x42 mm 4-Layer Board ===\n")
+  ; Set units to millimeters
+  axlDBChangeDesignUnits("millimeter" 3)
+  ; Create 84.0 x 42.0 mm BOARD GEOMETRY / OUTLINE
+  let((path)
+    path = axlPathStart(list(0:0))
+    axlPathLine(path 0.0 84.0:0.0)
+    axlPathLine(path 0.0 84.0:42.0)
+    axlPathLine(path 0.0 0.0:42.0)
+    axlPathLine(path 0.0 0.0:0.0)
+    axlDBCreateShape(path t "BOARD GEOMETRY/DESIGN_OUTLINE")
+  )
+  ; Create Route Keepin (0.3mm edge clearance)
+  let((kpath)
+    kpath = axlPathStart(list(0.3:0.3))
+    axlPathLine(kpath 0.0 83.7:0.3)
+    axlPathLine(kpath 0.0 83.7:41.7)
+    axlPathLine(kpath 0.0 0.3:41.7)
+    axlPathLine(kpath 0.0 0.3:0.3)
+    axlDBCreateShape(kpath t "ROUTE KEEPIN/ALL")
+  )
+  printf("Created 84.0 x 42.0 mm outline and 0.3 mm Route Keepin.\n")
+  printf("Next: File -> Import -> IPC-2581 -> select debug_box_g431_ipc2581.xml (Recommended 1-click full 4L import)\n")
+  printf("  OR: File -> Import -> Logic -> select allegro_netlist/ + File -> Import -> Placement -> place_components.txt\n")
+  t
+)
+
+setupDebugBox4L()

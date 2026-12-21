@@ -215,7 +215,7 @@ def build_design():
     # 1. CONNECTORS: 4x 20-Pin IDC Box Headers + USB Host + DC12V + USB ESP32 + I2C + DRDY + SWD
     # =========================================================================
     add("J1_IN", "IDC20_1VPP_IN", "IDC_20P",
-        "Connector_IDC", "IDC-Header_2x10_P2.54mm_Vertical", "C2847812",
+        "Connector_IDC", "IDC-Header_2x10_P2.54mm_Vertical", "C2764589",
         "20P Box Header — 1Vpp Readhead Input (Adapts 1:1 to DB15)",
         {"1": "J1_RXD_PIN", "2": "GND", "3": "J1_TXD_PIN", "4": "J1_Z_N",
          "5": "J1_COS_N", "6": "J1_SIN_N", "7": "V5_J1_IN", "8": "V5_J1_IN",
@@ -224,7 +224,7 @@ def build_design():
          "17": "GND", "18": "SHIELD", "19": "", "20": ""})
 
     add("J1_OUT", "IDC20_1VPP_DRV", "IDC_20P",
-        "Connector_IDC", "IDC-Header_2x10_P2.54mm_Vertical", "C2847812",
+        "Connector_IDC", "IDC-Header_2x10_P2.54mm_Vertical", "C2764589",
         "20P Box Header — 1Vpp Replicated Pass-Through to Servo Drive (5V Isolated + 208mW Spoof + 5V Sense Loop)",
         {"1": "", "2": "DRV1_0V", "3": "", "4": "J1_Z_N",
          "5": "J1_COS_N", "6": "J1_SIN_N", "7": "DRV1_5V", "8": "DRV1_5V",
@@ -233,7 +233,7 @@ def build_design():
          "17": "DRV1_0V", "18": "SHIELD", "19": "", "20": ""})
 
     add("J2_IN", "IDC20_TTL_IN", "IDC_20P",
-        "Connector_IDC", "IDC-Header_2x10_P2.54mm_Vertical", "C2847812",
+        "Connector_IDC", "IDC-Header_2x10_P2.54mm_Vertical", "C2764589",
         "20P Box Header — TTL (5V/3.3V) Readhead Input (Adapts 1:1 to DB15)",
         {"1": "J2_RXD_PIN", "2": "GND", "3": "J2_TXD_PIN", "4": "J2_Z_N",
          "5": "J2_B_N", "6": "J2_A_N", "7": "V5_J2_IN", "8": "V5_J2_IN",
@@ -242,7 +242,7 @@ def build_design():
          "17": "GND", "18": "SHIELD", "19": "", "20": ""})
 
     add("J2_OUT", "IDC20_TTL_DRV", "IDC_20P",
-        "Connector_IDC", "IDC-Header_2x10_P2.54mm_Vertical", "C2847812",
+        "Connector_IDC", "IDC-Header_2x10_P2.54mm_Vertical", "C2764589",
         "20P Box Header — TTL Replicated Pass-Through to Servo Drive (5V Isolated + 208mW Spoof + 5V Sense Loop)",
         {"1": "", "2": "DRV2_0V", "3": "", "4": "J2_Z_N",
          "5": "J2_B_N", "6": "J2_A_N", "7": "DRV2_5V", "8": "DRV2_5V",
@@ -267,9 +267,9 @@ def build_design():
          "A7": "USB_DM_C", "B7": "USB_DM_C", "A1": "GND", "B1": "GND",
          "A12": "GND", "B12": "GND", "S1": "GND"})
 
-    add("J_DC12V", "DC12V_IN", "DC_JACK",
-        "Connector_BarrelJack", "BarrelJack_CUI_PJ-102AH_Horizontal", "C381082",
-        "DC 12V Barrel Jack 5.5x2.1mm Independent Power Input",
+    add("J_DC12V", "DC-005-5A-2.0", "DC_JACK",
+        "Connector_BarrelJack", "BarrelJack_CUI_PJ-102AH_Horizontal", "C381116",
+        "DC 12V Barrel Jack 5.5x2.1mm 5A Independent Power Input",
         {"1": "V12_IN", "2": "GND", "3": "GND"})
 
     add("J_USB_ESP", "USB_C_ESP_5V", "USBC_16P",
@@ -281,15 +281,15 @@ def build_design():
          "A12": "GND", "B12": "GND", "S1": "GND"})
 
     # Right edge: ESP32 I2C (HY2.0-4P matching Waveshare H1), DRDY, SWD
-    add("J_I2C", "HY2.0_4P_ESP32", "CONN_4P",
-        "Connector_JST", "JST_PH_B4B-PH-K_1x04_P2.00mm_Vertical", "C131337",
+    add("J_I2C", "B4B-PH-K-S", "CONN_4P",
+        "Connector_JST", "JST_PH_B4B-PH-K_1x04_P2.00mm_Vertical", "C131334",
         "HY2.0-4P I2C matching Waveshare ESP32-S3-Touch-LCD-7 H1 (1:VCC_DNP, 2:GND, 3:SDA, 4:SCL)",
         {"1": "I2C_VCC_OPT", "2": "GND", "3": "I2C2_SDA", "4": "I2C2_SCL"})
-    add("J_DRDY", "HDR_2P_DRDY", "CONN_2P",
-        "Connector_PinHeader_2.54mm", "PinHeader_1x02_P2.54mm_Vertical", "C2883692",
+    add("J_DRDY", "PH2.54-1X2P", "CONN_2P",
+        "Connector_PinHeader_2.54mm", "PinHeader_1x02_P2.54mm_Vertical", "C42431798",
         "2P DRDY Header to ESP32 GPIO44 (1:DRDY, 2:GND)", {"1": "HOST_DRDY", "2": "GND"})
-    add("J_SWD", "HDR_4P_SWD", "CONN_4P",
-        "Connector_PinHeader_2.54mm", "PinHeader_1x04_P2.54mm_Vertical", "C2883695",
+    add("J_SWD", "PH2.54-1X4P", "CONN_4P",
+        "Connector_PinHeader_2.54mm", "PinHeader_1x04_P2.54mm_Vertical", "C5116483",
         "4P SWD Programming Header (1:3V3, 2:SWDIO, 3:SWCLK, 4:GND)",
         {"1": "V3V3_D", "2": "SWDIO", "3": "SWCLK", "4": "GND"})
 
@@ -299,14 +299,14 @@ def build_design():
     # =========================================================================
     # 2. DUAL POWER SYSTEM: DC 12V -> MP2315 5.2V/3A Buck + USB 5V OR + SY6280 ESP32 2A + LDOs
     # =========================================================================
-    add("F1", "PPTC_2A", "FUSE_2P", "Fuse", "Fuse_1206_3216Metric", "C70068", "2A 1206 Resettable Fuse (12V Input)", {"1": "V12_IN", "2": "V12_F"})
+    add("F1", "1206L200/16V", "FUSE_2P", "Fuse", "Fuse_1206_3216Metric", "C49318391", "2A 16V 1206 Resettable Fuse (12V Input)", {"1": "V12_IN", "2": "V12_F"})
     add("D4", "SS34", "D_2P", "Diode_SMD", "D_SMA", "C8678", "12V Reverse-Polarity Schottky (3A 40V)", {"1": "V12_PROT", "2": "V12_F"})
-    add("D5", "SMBJ15A", "D_2P", "Diode_SMD", "D_SMA", "C15820", "15V TVS Surge Suppressor (DC12V)", {"1": "V12_PROT", "2": "GND"})
+    add("D5", "SMAJ15A", "D_2P", "Diode_SMD", "D_SMA", "C148216", "15V 400W SMA TVS Surge Suppressor (DC12V)", {"1": "V12_PROT", "2": "GND"})
     add_c("C40", "22uF_25V", "V12_PROT", "GND", "C12891", "C_1206_3216Metric")
     add_c("C41", "100nF_50V", "V12_PROT", "GND", "C14663")
 
     # MP2315 12V -> 5.20V/3A Synchronous Buck (V_FB=0.80V, R_top=54.9k, R_bot=10k -> 5.19V)
-    add("U8", "MP2315GJ", "MP2315", "Package_TO_SOT_SMD", "TSOT-23-8", "C14259",
+    add("U8", "MP2315GJ-Z", "MP2315", "Package_TO_SOT_SMD", "TSOT-23-8", "C45889",
         "24V 3A Synchronous Buck Converter (12V -> 5.2V)",
         {"3": "V12_PROT", "5": "BUCK_EN", "1": "BUCK_AAM", "4": "GND",
          "2": "BUCK_SW", "6": "BUCK_BST", "8": "BUCK_VCC", "7": "BUCK_FB"})
@@ -314,8 +314,8 @@ def build_design():
     add_r("R81", "40.2k", "BUCK_AAM", "GND", "C25814")
     add_c("C42", "1uF", "BUCK_VCC", "GND", "C15849")
     add_c("C43", "100nF", "BUCK_SW", "BUCK_BST", "C14663")
-    add("L3", "4.7uH_4A", "L_2P", "Inductor_SMD", "L_Bourns_SRN6045TA", "C167221",
-        "4.7uH 4A Power Inductor (MP2315 Buck)", {"1": "BUCK_SW", "2": "V5_BUCK"})
+    add("L3", "SWPA6045S4R7MT", "L_2P", "Inductor_SMD", "L_Bourns_SRN6045TA", "C78804",
+        "4.7uH 4A 6x6mm Power Inductor (MP2315 Buck)", {"1": "BUCK_SW", "2": "V5_BUCK"})
     add_c("C44", "22uF", "V5_BUCK", "GND", "C45783", "C_0805_2012Metric")
     add_c("C45", "22uF", "V5_BUCK", "GND", "C45783", "C_0805_2012Metric")
     add_r("R82", "54.9k", "V5_BUCK", "BUCK_FB", "C25824")
@@ -324,13 +324,13 @@ def build_design():
     # Power-OR: DC12V Buck (5.2V) takes automatic priority over USB-C Host (5.0V), zero back-feed
     add("D6", "SS34", "D_2P", "Diode_SMD", "D_SMA", "C8678", "3A Schottky OR (12V Buck -> V5_RAW, Priority)", {"1": "V5_RAW", "2": "V5_BUCK"})
     add("D3", "SS34", "D_2P", "Diode_SMD", "D_SMA", "C8678", "3A Schottky OR (USB Host -> V5_RAW)", {"1": "V5_RAW", "2": "VBUS_HOST"})
-    add("D1", "SMBJ5.0A", "D_2P", "Diode_SMD", "D_SMA", "C15819", "5V TVS Surge Suppressor", {"1": "V5_RAW", "2": "GND"})
-    add("L1", "2.2uH_2A", "L_2P", "Inductor_SMD", "L_1210_3225Metric", "C167220", "2.2uH Main 5V Filter", {"1": "V5_RAW", "2": "V5_SYS"})
+    add("D1", "SMAJ5.0A", "D_2P", "Diode_SMD", "D_SMA", "C113952", "5V 400W SMA TVS Surge Suppressor", {"1": "V5_RAW", "2": "GND"})
+    add("L1", "POHS322512-2R2M", "L_2P", "Inductor_SMD", "L_1210_3225Metric", "C49332932", "2.2uH 2.7A/3.5A 1210 Main 5V Filter", {"1": "V5_RAW", "2": "V5_SYS"})
     add_c("C1", "22uF", "V5_RAW", "GND", "C45783", "C_0805_2012Metric")
     add_c("C2", "22uF", "V5_SYS", "GND", "C45783", "C_0805_2012Metric")
 
     # Dedicated ESP32 5V/2A USB-C Power Output Switch (SY6280AAC)
-    add("U19", "SY6280AAC", "SY6280", "Package_TO_SOT_SMD", "SOT-23-5", "C78572",
+    add("U19", "SY6280AAC", "SY6280", "Package_TO_SOT_SMD", "SOT-23-5", "C55136",
         "2A Current-Limit Switch (V5_SYS -> J_USB_ESP for ESP32 Screen)",
         {"5": "V5_SYS", "4": "ESP_PWR_EN", "2": "GND", "1": "V5_ESP", "3": "ESP_ISET"})
     add_r("R74", "3.3k", "ESP_ISET", "GND", "C22978")
@@ -350,13 +350,13 @@ def build_design():
     add_c("C5", "1uF", "V5_SYS", "GND", "C15849")
     add_c("C6", "10uF", "V3V3_A", "GND", "C19702")
     add("L2", "FB_600R", "L_2P", "Inductor_SMD", "L_0805_2012Metric", "C1017",
-        "Analog 5V_A Filter Bead (Powers THS4521 & OPA2365)", {"1": "V5_SYS", "2": "V5_A"})
+        "Analog 5V_A Filter Bead (Powers THS4531 & OPA2376)", {"1": "V5_SYS", "2": "V5_A"})
     add_c("C7", "10uF", "V5_A", "GND", "C19702")
 
-    add("U12", "TPS2051B", "TPS2051B", "Package_TO_SOT_SMD", "SOT-23-5", "C44354",
+    add("U12", "TPS2051BDBVR", "TPS2051B", "Package_TO_SOT_SMD", "SOT-23-5", "C138720",
         "500mA Current-Limit Switch (J1 1Vpp Readhead 5V)",
         {"5": "V5_SYS", "4": "EN_J1_5V", "2": "GND", "1": "V5_J1_IN", "3": "PWR_FLT"})
-    add("U13", "TPS2051B", "TPS2051B", "Package_TO_SOT_SMD", "SOT-23-5", "C44354",
+    add("U13", "TPS2051BDBVR", "TPS2051B", "Package_TO_SOT_SMD", "SOT-23-5", "C138720",
         "500mA Current-Limit Switch (J2 TTL Readhead 5V)",
         {"5": "V5_SYS", "4": "EN_J2_5V", "2": "GND", "1": "V5_J2_IN", "3": "PWR_FLT"})
     add_c("C8", "10uF", "V5_J1_IN", "GND", "C19702")
@@ -371,7 +371,7 @@ def build_design():
     # =========================================================================
     # 3. STM32G431CBT6 CORE + 24 MHz HSE + USB HOST + I2C
     # =========================================================================
-    add("U1", "STM32G431CBT6", "STM32G431CBT6", "Package_QFP", "LQFP-48_7x7mm_P0.5mm", "C529327",
+    add("U1", "STM32G431CBT6", "STM32G431CBT6", "Package_QFP", "LQFP-48_7x7mm_P0.5mm", "C529355",
         "STM32G431CBT6 170MHz Cortex-M4F Dual 2MSPS ADC",
         {
             "1": "V3V3_D", "2": "J2_Q_MCU", "3": "", "4": "",
@@ -395,7 +395,7 @@ def build_design():
     add_c("C18", "1uF", "VREF_2V5", "GND", "C15849")
     add_c("C19", "100nF", "VREF_2V5", "GND")
     add_c("C20", "100nF", "NRST", "GND")
-    add("Y1", "24MHz_12pF", "XTAL_4P", "Crystal", "Crystal_SMD_3225-4Pin_3.2x2.5mm", "C9002",
+    add("Y1", "X322524MOB4SI", "XTAL_4P", "Crystal", "Crystal_SMD_3225-4Pin_3.2x2.5mm", "C70590",
         "24MHz 10ppm 12pF 3225 SMD Crystal (HSE)", {"1": "OSC_IN", "2": "GND", "3": "OSC_OUT", "4": "GND"})
     add_c("C35", "18pF", "OSC_IN", "GND", "C1647")
     add_c("C36", "18pF", "OSC_OUT", "GND", "C1647")
@@ -419,12 +419,12 @@ def build_design():
     add_r("R13", "4.7k_DNP", "I2C2_SCL", "V3V3_D", "C23162", dnp=True)
 
     # =========================================================================
-    # 4. 1Vpp HIGH-Z TAP AFE (10k/30k THS4521 on V5_A, Switchable 120R Term SW1, SRV05-4 ESD)
+    # 4. 1Vpp HIGH-Z TAP AFE (10k/30k THS4531 on V5_A, Switchable 120R Term SW1, SRV05-4 ESD)
     # =========================================================================
     add_r("R14", "10k", "VREF_2V5", "VOCM_1V25_DIV")
     add_r("R15", "10k", "VOCM_1V25_DIV", "GND")
     add_c("C21", "1uF", "VOCM_1V25_DIV", "GND", "C15849")
-    add("U6", "OPA2365", "OPA2365", "Package_SO", "SOIC-8_3.9x4.9mm_P1.27mm", "C134798",
+    add("U6", "OPA2376AIDR", "OPA2365", "Package_SO", "SOIC-8_3.9x4.9mm_P1.27mm", "C2058498",
         "Dual Low-Noise Rail-to-Rail Op-Amp (VOCM 1.25V Buffer)",
         {"3": "VOCM_1V25_DIV", "2": "VOCM_1V25", "1": "VOCM_1V25",
          "5": "VOCM_1V25_DIV", "6": "VOCM_BUF_B", "7": "VOCM_BUF_B",
@@ -432,8 +432,8 @@ def build_design():
     add_c("C22", "100nF", "V5_A", "GND")
 
     # Switchable 120R termination for J1 (OFF when connected to Servo Drive, ON for standalone bench test)
-    add("SW1", "DIP_4P_1VPP", "DIP4",
-        "Button_Switch_SMD", "SW_DIP_SPSTx04_Slide_KingTek_DSHP04TS_W7.62mm_P1.27mm", "C431542",
+    add("SW1", "1.27-4P_TPPT", "DIP4",
+        "Button_Switch_SMD", "SW_DIP_SPSTx04_Slide_KingTek_DSHP04TS_W7.62mm_P1.27mm", "C6386919",
         "1Vpp Termination DIP (1:SIN 120R, 2:COS 120R, 3:Z 120R, 4:Reserved)",
         {"1": "J1_SIN_P", "8": "J1_SIN_T", "2": "J1_COS_P", "7": "J1_COS_T",
          "3": "J1_Z_P", "6": "J1_Z_T", "4": "GND", "5": "GND"})
@@ -442,7 +442,7 @@ def build_design():
     add_r("R32", "120R", "J1_Z_T", "J1_Z_N", "C22787")
 
     # J1 SIN High-Z Tap (Rg=10k, Rf=30k -> 20k diff tap impedance = <0.6% load on drive!)
-    add("U2", "THS4521", "THS4521", "Package_SO", "MSOP-8_3x3mm_P0.65mm", "C133018",
+    add("U2", "THS4531IDGKR", "THS4521", "Package_SO", "MSOP-8_3x3mm_P0.65mm", "C1849430",
         "High-Z Fully Differential AFE x3 (J1 SIN, V5_A)",
         {"8": "J1_SIN_IP", "1": "J1_SIN_IN", "2": "VOCM_1V25", "3": "V5_A",
          "6": "GND", "7": "V5_A", "4": "AFE_SIN_P", "5": "AFE_SIN_N"})
@@ -456,7 +456,7 @@ def build_design():
     add_c("C25", "100nF", "V5_A", "GND")
 
     # J1 COS High-Z Tap (Rg=10k, Rf=30k)
-    add("U3", "THS4521", "THS4521", "Package_SO", "MSOP-8_3x3mm_P0.65mm", "C133018",
+    add("U3", "THS4531IDGKR", "THS4521", "Package_SO", "MSOP-8_3x3mm_P0.65mm", "C1849430",
         "High-Z Fully Differential AFE x3 (J1 COS, V5_A)",
         {"8": "J1_COS_IP", "1": "J1_COS_IN", "2": "VOCM_1V25", "3": "V5_A",
          "6": "GND", "7": "V5_A", "4": "AFE_COS_P", "5": "AFE_COS_N"})
@@ -485,7 +485,7 @@ def build_design():
     # =========================================================================
     # 5. TTL (5V & 3.3V) HIGH-Z TAP (AM26LV32E + Switchable 120R Term SW2 + SRV05-4)
     # =========================================================================
-    add("U7", "AM26LV32E", "AM26LV32E", "Package_SO", "SOIC-16_3.9x9.9mm_P1.27mm", "C143809",
+    add("U7", "AM26LV32EIDR", "AM26LV32E", "Package_SO", "SOIC-16_3.9x9.9mm_P1.27mm", "C527448",
         "Quad 3.3V/5V RS422/TTL High-Z Differential Receiver (J2 A/B/Z + J1 Z)",
         {"2": "J2_A_P", "1": "J2_A_N", "3": "J2_ENC_A",
          "7": "J2_B_P", "6": "J2_B_N", "5": "J2_ENC_B",
@@ -493,8 +493,8 @@ def build_design():
          "14": "J1_Z_P", "15": "J1_Z_N", "13": "J1_Z_MCU",
          "4": "V3V3_D", "12": "GND", "16": "V3V3_D", "8": "GND"})
     add_c("C29", "100nF", "V3V3_D", "GND")
-    add("SW2", "DIP_4P_TTL", "DIP4",
-        "Button_Switch_SMD", "SW_DIP_SPSTx04_Slide_KingTek_DSHP04TS_W7.62mm_P1.27mm", "C431542",
+    add("SW2", "1.27-4P_TPPT", "DIP4",
+        "Button_Switch_SMD", "SW_DIP_SPSTx04_Slide_KingTek_DSHP04TS_W7.62mm_P1.27mm", "C6386919",
         "TTL Termination DIP (1-3: 120R A/B/Z Term, 4: TTL Single-Ended Mode)",
         {"1": "J2_A_P", "8": "J2_A_T", "2": "J2_B_P", "7": "J2_B_T",
          "3": "J2_Z_P", "6": "J2_Z_T", "4": "J2_MODE", "5": "GND"})
