@@ -1,5 +1,5 @@
 FILE_TYPE = MULTI_PHYS_NETLIST;
-{ Exported by export_cadence.py on Dec 21 06:16:05 2026 UTC }
+{ Exported by export_cadence.py on Dec 21 06:51:48 2026 UTC }
 NET_NAME
 'ADC_COS_N'
   '@DEBUG_BOX_G431.SCHEMATIC1(SCH_1):ADC_COS_N';

@@ -1,0 +1,44 @@
+(ExpressProject "debug_box_g431"
+  (ProjectVersion "19981106")
+  (ProjectType "PCB")
+  (Folder "Design Resources"
+    (Folder "Library")
+    (File ".\schematic\debug_box_g431.dsn"
+      (Type "Schematic Design"))
+    (BuildFileAddedOrDeleted "x")
+    (CompileFileAddedOrDeleted "x")
+    (NoModify))
+  (Folder "Outputs"
+    (File ".\allegro_netlist\pstxnet.dat"
+      (Type "Report")
+      (DisplayName "pstxnet.dat"))
+    (File ".\allegro_netlist\pstxprt.dat"
+      (Type "Report")
+      (DisplayName "pstxprt.dat"))
+    (File ".\allegro_netlist\pstchip.dat"
+      (Type "Report")
+      (DisplayName "pstchip.dat")))
+  (Folder "Referenced Projects")
+  (GlobalState
+    (FileView
+      (Path "Design Resources")
+      (Path "Design Resources" ".\schematic\debug_box_g431.dsn")
+      (Path "Design Resources" ".\schematic\debug_box_g431.dsn" "SCHEMATIC1")
+      (Path "Outputs")
+      (Select "Design Resources" ".\schematic\debug_box_g431.dsn" "SCHEMATIC1" "PAGE1"))
+    (HierarchyView)
+    (Doc
+      (Type "COrCapturePMDoc")
+      (Frame
+        (Placement "44 0 1 -1 -1 -8 -31 0 320 0 640"))
+      (Tab 0)))
+  (ISPCBBASICLICENSE "false")
+  (MPSSessionName "Engineer")
+  (PartMRUSelector)
+  (AllegroNetlist
+    (NetlistDir ".\allegro_netlist")
+    (InputBoardFile "")
+    (OutputBoardFile ".\pcb\debug_box_g431.brd")
+    (CreateAllegroNetlist "TRUE")
+    (AllegroNetlistOptions "allegro"))
+)
