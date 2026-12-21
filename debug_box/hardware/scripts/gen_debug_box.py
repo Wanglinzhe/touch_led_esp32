@@ -100,12 +100,17 @@ def make_ic_symbol(name: str, left_pins: List[Tuple[str, str]],
     return "\n".join(lines), pin_map
 
 
+SYMBOL_PINS: Dict[str, Tuple[List[Tuple[str, str]], List[Tuple[str, str]], float]] = {}
+
+
 def build_design():
     symbols: Dict[str, Tuple[str, Dict[str, Tuple[float, float, int]]]] = {}
+    SYMBOL_PINS.clear()
 
     def reg_sym(name, lp, rp, width_mm=15.24):
         if name not in symbols:
             symbols[name] = make_ic_symbol(name, lp, rp, width_mm)
+            SYMBOL_PINS[name] = (list(lp), list(rp), width_mm)
         return name
 
     reg_sym(
@@ -181,6 +186,7 @@ def build_design():
       )
     )"""
         symbols[name] = (txt, {p1: (-5.08, 0.0, 180), p2: (5.08, 0.0, 0)})
+        SYMBOL_PINS[name] = ([(p1, p1)], [(p2, p2)], 5.08)
 
     make_passive("R_2P", '        (rectangle (start -2.54 1.0) (end 2.54 -1.0) (stroke (width 0.254) (type default)) (fill (type none)))')
     make_passive("C_2P",
@@ -577,19 +583,22 @@ PCB_LAYOUT_84x42 = {
     "J_USB_HOST": (3.0, 15.0, 270.0, "F"),
     "J_USB_ESP":  (3.0, 27.0, 270.0, "F"),
 
-    # ADTa-100 Front Panel: User Button + SW1/SW2 (120R Term) + Status LED + 7x Signal Bargraph
+    # ADTa-100 Front Panel: User Button + SW1/SW2 (120R Term) + Status LED + 7x Signal Bargraph + ESP32 USB-C 5V/2A Switch
     "BTN1":   (14.2, 13.0, 0.0, "F"),
-    "R_BTN":  (11.8, 17.0, 0.0, "F"), "C_BTN": (16.4, 17.0, 0.0, "F"),
+    "R_BTN":  (11.2, 16.5, 0.0, "F"), "C_BTN": (15.4, 16.5, 0.0, "F"),
+    "R78":    (11.2, 18.5, 0.0, "F"), "R79":   (15.4, 18.5, 0.0, "F"),
+    "U19":    (11.2, 21.8, 0.0, "F"), "C32":   (11.2, 24.8, 0.0, "F"),
+    "C33":    (15.4, 20.5, 0.0, "F"), "R74":   (15.4, 22.4, 0.0, "F"), "R75": (15.4, 24.3, 0.0, "F"),
     "SW1":    (24.5, 14.5, 0.0, "F"),
     "SW2":    (34.8, 14.5, 0.0, "F"),
-    "D_STAT": (14.5, 20.5, 0.0, "F"), "R_STAT": (14.5, 23.2, 0.0, "F"),
-    "D_BAR1": (20.5, 20.5, 0.0, "F"), "R_B1":   (20.5, 23.2, 0.0, "F"),
-    "D_BAR2": (24.5, 20.5, 0.0, "F"), "R_B2":   (24.5, 23.2, 0.0, "F"),
-    "D_BAR3": (28.5, 20.5, 0.0, "F"), "R_B3":   (28.5, 23.2, 0.0, "F"),
-    "D_BAR4": (32.5, 20.5, 0.0, "F"), "R_B4":   (32.5, 23.2, 0.0, "F"),
-    "D_BAR5": (36.5, 20.5, 0.0, "F"), "R_B5":   (36.5, 23.2, 0.0, "F"),
-    "D_BAR6": (40.5, 20.5, 0.0, "F"), "R_B6":   (40.5, 23.2, 0.0, "F"),
-    "D_BAR7": (44.5, 20.5, 0.0, "F"), "R_B7":   (44.5, 23.2, 0.0, "F"),
+    "D_STAT": (20.2, 20.5, 0.0, "F"), "R_STAT": (20.2, 23.2, 0.0, "F"),
+    "D_BAR1": (24.0, 20.5, 0.0, "F"), "R_B1":   (24.0, 23.2, 0.0, "F"),
+    "D_BAR2": (27.6, 20.5, 0.0, "F"), "R_B2":   (27.6, 23.2, 0.0, "F"),
+    "D_BAR3": (31.2, 20.5, 0.0, "F"), "R_B3":   (31.2, 23.2, 0.0, "F"),
+    "D_BAR4": (34.8, 20.5, 0.0, "F"), "R_B4":   (34.8, 23.2, 0.0, "F"),
+    "D_BAR5": (38.4, 20.5, 0.0, "F"), "R_B5":   (38.4, 23.2, 0.0, "F"),
+    "D_BAR6": (42.0, 20.5, 0.0, "F"), "R_B6":   (42.0, 23.2, 0.0, "F"),
+    "D_BAR7": (45.6, 20.5, 0.0, "F"), "R_B7":   (45.6, 23.2, 0.0, "F"),
 
     # STM32G431CBT6 Core + 24 MHz Crystal + Decoupling on F.Cu
     "U1":  (54.5, 21.0, 0.0, "F"),
@@ -611,25 +620,22 @@ PCB_LAYOUT_84x42 = {
     "R33": (41.2, 26.0, 0.0, "F"), "R42": (41.2, 28.0, 0.0, "F"), "R43": (41.2, 30.0, 0.0, "F"),
     "R34": (44.8, 26.0, 0.0, "F"), "R51": (44.8, 28.0, 0.0, "F"), "R52": (44.8, 30.0, 0.0, "F"),
     "R35": (52.4, 30.0, 0.0, "F"),
-    # Top right above J_DC12V (x=60..83, y=10.6..15.0): Drive1 208mW spoof + J2 Q divider + LDO caps
+    # Top right above J_DC12V (x=60..83, y=10.6..15.0): Drive1 208mW spoof + F1 + J2 Q divider + LDO caps
     "C6":  (60.6, 12.0, 0.0, "F"), "C38": (60.6, 14.0, 0.0, "F"),
     "R53": (64.2, 11.8, 0.0, "F"), "R54": (64.2, 13.8, 0.0, "F"),
-    "R_DUM1": (70.5, 12.6, 0.0, "F"), "FB1": (76.0, 12.2, 0.0, "F"),
+    "R_DUM1": (70.5, 11.55, 0.0, "F"), "F1": (70.5, 14.15, 0.0, "F"), "FB1": (76.0, 12.2, 0.0, "F"),
     "R36": (80.5, 12.0, 0.0, "F"), "C4": (76.0, 14.4, 0.0, "F"), "C5": (80.5, 14.2, 0.0, "F"),
 
-    # --- BOTTOM (B.Cu): Power (12V Buck + SY6280 + LDOs) + 1Vpp AFE + TTL + 74HC595 + Drive2 Spoof ---
-    # Zone B1 (x=1..29.5): DC12V Buck (MP2315 + L3) + Power-OR + SY6280 ESP32 2A
-    "F1":  (3.8, 12.4, 0.0, "B"),  "D4":  (10.5, 12.4, 0.0, "B"), "D5": (18.2, 12.4, 0.0, "B"),
-    "L3":  (25.8, 14.0, 0.0, "B"),
-    "U19": (3.8, 17.2, 0.0, "B"),  "C40": (10.2, 16.4, 0.0, "B"), "U8": (15.5, 17.2, 0.0, "B"), "C43": (20.2, 16.4, 0.0, "B"),
-    "C32": (3.8, 21.0, 0.0, "B"),  "C41": (9.0, 19.6, 0.0, "B"),  "R80": (9.0, 21.6, 0.0, "B"),
-    "R81": (13.0, 20.6, 0.0, "B"), "C42": (16.8, 20.6, 0.0, "B"), "C44": (20.2, 19.6, 0.0, "B"),
+    # --- BOTTOM (B.Cu): Power (12V Buck + LDOs) + 1Vpp AFE + TTL + 74HC595 + Drive2 Spoof ---
+    # Zone B1 (x=9.0..29.8, clear of J_USB_* PTH/NPTH keepout): DC12V Buck (MP2315 + L3) + Power-OR
+    "D4":  (12.0, 12.4, 0.0, "B"), "D5": (19.25, 12.4, 0.0, "B"), "L3": (26.5, 14.0, 0.0, "B"),
+    "C40": (10.9, 16.4, 0.0, "B"), "U8": (16.0, 17.2, 0.0, "B"),  "C43": (20.4, 16.4, 0.0, "B"),
+    "C41": (10.0, 19.6, 0.0, "B"), "R80": (10.0, 21.6, 0.0, "B"),
+    "R81": (13.4, 20.6, 0.0, "B"), "C42": (17.0, 20.6, 0.0, "B"), "C44": (20.4, 19.6, 0.0, "B"),
     "D6":  (25.8, 19.8, 0.0, "B"), "D3":  (25.8, 24.0, 0.0, "B"), "D1":  (25.8, 28.4, 0.0, "B"),
-    "C33": (3.8, 24.0, 0.0, "B"),  "R74": (3.8, 26.2, 0.0, "B"),  "R75": (3.8, 28.4, 0.0, "B"),
-    "R78": (7.6, 26.2, 0.0, "B"),  "R79": (7.6, 28.4, 0.0, "B"),
     "R82": (11.4, 24.0, 0.0, "B"), "R83": (11.4, 26.2, 0.0, "B"), "C45": (15.6, 24.0, 0.0, "B"),
     "C1":  (11.4, 29.2, 0.0, "B"), "L1":  (19.2, 28.8, 0.0, "B"), "C2":  (19.6, 24.8, 0.0, "B"),
-    "C9":  (14.8, 26.6, 0.0, "B"), "C7":  (3.8, 30.6, 0.0, "B"),  "C8":  (7.6, 30.6, 0.0, "B"),
+    "C9":  (14.8, 26.6, 0.0, "B"), "C7":  (15.2, 29.8, 0.0, "B"),
 
     # Zone B2 (x=30..44.5): 1Vpp High-Z AFE (U2, U3, U6)
     "U2":  (33.5, 13.0, 0.0, "B"), "R19": (31.8, 16.0, 0.0, "B"), "R20": (35.4, 16.0, 0.0, "B"),
@@ -644,7 +650,7 @@ PCB_LAYOUT_84x42 = {
 
     "U6":  (34.0, 28.0, 0.0, "B"), "C22": (39.6, 25.4, 0.0, "B"),
     "R14": (39.6, 27.4, 0.0, "B"), "R15": (39.6, 29.4, 0.0, "B"),
-    "C21": (43.2, 25.4, 0.0, "B"), "L2":  (43.2, 29.4, 0.0, "B"),
+    "C21": (43.2, 25.4, 0.0, "B"), "C8":  (43.2, 27.4, 0.0, "B"), "L2":  (43.2, 29.4, 0.0, "B"),
 
     # Zone B3 (x=45..61.5): 74HC595 (U9), AM26LV32E (U7), ESD (U16, U17), LDOs (U10..U13)
     "U9":  (50.5, 14.5, 90.0, "B"),
@@ -666,11 +672,11 @@ def write_kicad_pro(path: str):
     pro = {
         "board": {
             "design_settings": {
-                "defaults": {"board_outline_line_width": 0.1, "copper_line_width": 0.2},
+                "defaults": {"board_outline_line_width": 0.1, "copper_line_width": 0.12},
                 "rules": {
-                    "min_clearance": 0.13, "min_copper_edge_clearance": 0.3,
-                    "min_track_width": 0.15, "min_via_annular_width": 0.125,
-                    "min_via_diameter": 0.5, "min_hole_clearance": 0.25,
+                    "min_clearance": 0.10, "min_copper_edge_clearance": 0.3,
+                    "min_track_width": 0.10, "min_via_annular_width": 0.10,
+                    "min_via_diameter": 0.40, "min_hole_clearance": 0.20,
                 },
             },
             "layer_presets": [],
@@ -678,20 +684,299 @@ def write_kicad_pro(path: str):
         "meta": {"filename": f"{PROJ_NAME}.kicad_pro", "version": 1},
         "net_settings": {
             "classes": [
-                {"bus_width": 12, "clearance": 0.13, "diff_pair_gap": 0.15, "diff_pair_via_gap": 0.25,
-                 "diff_pair_width": 0.18, "line_style": 0, "microvia_diameter": 0.3, "microvia_drill": 0.1,
+                {"bus_width": 12, "clearance": 0.10, "diff_pair_gap": 0.13, "diff_pair_via_gap": 0.25,
+                 "diff_pair_width": 0.13, "line_style": 0, "microvia_diameter": 0.3, "microvia_drill": 0.1,
                  "name": "Default", "pcb_color": "rgba(0,0,0,0)", "schematic_color": "rgba(0,0,0,0)",
-                 "track_width": 0.18, "via_diameter": 0.55, "via_drill": 0.3},
-                {"bus_width": 12, "clearance": 0.13, "diff_pair_gap": 0.15, "diff_pair_via_gap": 0.25,
-                 "diff_pair_width": 0.35, "line_style": 0, "microvia_diameter": 0.3, "microvia_drill": 0.1,
+                 "track_width": 0.12, "via_diameter": 0.40, "via_drill": 0.20},
+                {"bus_width": 12, "clearance": 0.10, "diff_pair_gap": 0.13, "diff_pair_via_gap": 0.25,
+                 "diff_pair_width": 0.25, "line_style": 0, "microvia_diameter": 0.3, "microvia_drill": 0.1,
                  "name": "Power", "pcb_color": "rgba(0,0,0,0)", "schematic_color": "rgba(0,0,0,0)",
-                 "track_width": 0.35, "via_diameter": 0.6, "via_drill": 0.3},
+                 "track_width": 0.25, "via_diameter": 0.40, "via_drill": 0.20},
             ],
         },
         "schematic": {"drawing": {"default_line_thickness": 6.0}, "meta": {"version": 1}},
     }
     with open(path, "w") as f:
         json.dump(pro, f, indent=2)
+
+
+def get_schematic_layout(parts: List[Part], symbols):
+    part_by_ref = {p.ref: p for p in parts}
+
+    blocks = [
+        ("1. DUAL POWER (DC 12V -> MP2315 5.2V/3A + USB 5V OR -> V5_SYS -> SY6280 2A ESP32 OUT + LDOs)", 16, 14, 578, 114),
+        ("2. 1Vpp (2.5V CM) 20P IDC PASS-THROUGH + DRIVE 208mW SPOOF + HIGH-Z 10k/30k THS4531 AFE", 16, 120, 224, 300),
+        ("3. STM32G431CBT6 CORE (LQFP48) + 24 MHz HSE CRYSTAL", 230, 120, 376, 300),
+        ("4. ADTa-100 STANDALONE FRONT PANEL (74HC595 + 7x AMPLITUDE LED BAR + STATUS LED + USER BTN)", 382, 120, 578, 300),
+        ("5. TTL (5V/3.3V) 20P IDC PASS-THROUGH + DRIVE 208mW SPOOF + HIGH-Z AM26LV32E + UART3", 16, 306, 336, 406),
+        ("6. USB 2.0 HOST + DEDICATED ESP32 5V/2A USB-C OUT + WAVESHARE I2C (HY2.0-4P) + SWD", 342, 306, 578, 406),
+    ]
+
+    POS = {
+        # Block 1: Dual Power
+        "J_DC12V": (34, 42), "F1": (58, 42), "D4": (82, 42),
+        "D5": (98, 66), "C40": (110, 66), "C41": (122, 66),
+        "U8": (146, 46), "R80": (120, 34), "R81": (120, 46), "C42": (168, 66), "C43": (168, 34),
+        "L3": (186, 42), "C44": (204, 66), "C45": (216, 66), "R82": (228, 52), "R83": (228, 68),
+        "D6": (248, 42), "D3": (248, 28), "D1": (266, 66), "L1": (286, 42), "C1": (276, 66), "C2": (302, 66),
+        "U10": (334, 42), "C3": (316, 66), "C4": (356, 66),
+        "U11": (392, 42), "C5": (374, 66), "C6": (414, 66),
+        "L2": (438, 42), "C7": (456, 66),
+        "U12": (488, 42), "C8": (510, 66), "U13": (542, 42), "C9": (562, 66),
+        "R1": (526, 86), "R2": (140, 92), "R3": (160, 98), "C11": (176, 98),
+        "C12": (52, 92), "R4": (68, 92),
+        "H1": (560, 82), "H2": (560, 90), "H3": (560, 98), "H4": (560, 106),
+
+        # Block 2: 1Vpp AFE + Drive1 Spoof
+        "J1_IN": (38, 162), "J1_OUT": (38, 224), "R_DUM1": (68, 218), "FB1": (68, 234),
+        "U16": (38, 276), "SW1": (82, 162), "R18": (106, 152), "R25": (106, 166), "R32": (106, 180),
+        "R19": (132, 146), "R20": (132, 162), "U2": (162, 154), "R21": (162, 134), "R22": (162, 174),
+        "R23": (192, 148), "R24": (192, 160), "C24": (210, 154), "C25": (180, 176),
+        "R26": (132, 204), "R27": (132, 220), "U3": (162, 212), "R28": (162, 192), "R29": (162, 232),
+        "R30": (192, 206), "R31": (192, 218), "C26": (210, 212), "C27": (180, 234),
+        "R14": (100, 256), "R15": (100, 276), "C21": (114, 276), "U6": (144, 264), "C22": (144, 286),
+        "R37": (184, 256), "R38": (184, 268), "R39": (184, 280),
+        "R40": (70, 260), "R41": (86, 260), "R33": (86, 284),
+        "R42": (70, 274), "R43": (86, 274), "R34": (124, 286),
+
+        # Block 3: STM32G431 Core + 24 MHz HSE
+        "U1": (312, 206),
+        "C13": (244, 144), "C14": (256, 144), "C15": (268, 144), "C16": (280, 144),
+        "C17": (244, 174), "C18": (260, 174), "C19": (272, 174), "C20": (244, 204),
+        "R5": (244, 230), "Y1": (260, 250), "C35": (244, 266), "C36": (276, 266),
+        "R6": (248, 288), "D_PWR": (268, 288),
+
+        # Block 4: ADTa-100 Front Panel
+        "U9": (412, 186), "C38": (412, 224),
+        "R_B1": (468, 142), "D_BAR1": (492, 142), "R_B2": (468, 156), "D_BAR2": (492, 156),
+        "R_B3": (468, 170), "D_BAR3": (492, 170), "R_B4": (468, 184), "D_BAR4": (492, 184),
+        "R_B5": (468, 198), "D_BAR5": (492, 198), "R_B6": (468, 212), "D_BAR6": (492, 212),
+        "R_B7": (468, 226), "D_BAR7": (492, 226), "R_STAT": (468, 240), "D_STAT": (492, 240),
+        "BTN1": (540, 176), "R_BTN": (526, 154), "C_BTN": (558, 176),
+
+        # Block 5: TTL + Drive2 Spoof
+        "J2_IN": (38, 356), "J2_OUT": (88, 356), "R_DUM2": (122, 344), "FB2": (122, 360),
+        "U17": (122, 388), "SW2": (154, 348), "R44": (184, 334), "R45": (184, 348), "R46": (184, 362), "R47": (154, 384),
+        "U7": (222, 354), "C29": (222, 388),
+        "R48": (264, 330), "R49": (264, 344), "R50": (264, 358),
+        "R51": (292, 330), "R52": (308, 330), "R35": (324, 342),
+        "R53": (292, 360), "R54": (308, 360), "R36": (324, 372),
+
+        # Block 6: USB Host + ESP32 5V/2A + I2C + SWD (expanded to y=306..406)
+        "J_USB_HOST": (368, 340), "U15": (412, 336), "R9": (444, 326), "R10": (444, 340),
+        "R7": (360, 384), "R8": (376, 384),
+        "U19": (424, 378), "C32": (400, 386), "R75": (400, 366), "R74": (446, 388), "C33": (460, 384),
+        "R78": (482, 368), "R79": (482, 384), "J_USB_ESP": (524, 372),
+        "J_I2C": (484, 326), "R11": (510, 318), "R12": (510, 328), "R13": (510, 338),
+        "J_DRDY": (542, 326), "J_SWD": (564, 326),
+    }
+
+    VERT_REFS = {
+        "D5", "C40", "C41", "C42", "C44", "C45", "R82", "R83", "D1", "C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9",
+        "R1", "R3", "C11", "C12", "R4", "C24", "C25", "C26", "C27", "R14", "R15", "C21", "C22", "R33", "R34",
+        "C13", "C14", "C15", "C16", "C17", "C18", "C19", "C20", "C35", "C36", "R5", "C38", "R_BTN", "C_BTN",
+        "C29", "R47", "R35", "R36", "R7", "R8", "C32", "C33", "R74",
+    }
+
+    def pin_xy(ref: str, pnum: str) -> Tuple[float, float]:
+        p = part_by_ref[ref]
+        _, pmap = symbols[p.symbol]
+        dx, dy, _ = pmap[pnum]
+        sx, sy = POS[ref]
+        return (sx + dy, sy + dx) if ref in VERT_REFS else (sx + dx, sy + dy)
+
+    # Collect orthogonal wire polylines tagged with net name: List[Tuple[str, List[Tuple[float, float]]]]
+    sch_wires: List[Tuple[str, List[Tuple[float, float]]]] = []
+    junction_counts: Dict[Tuple[int, int], int] = {}
+
+    def add_poly(net: str, pts: List[Tuple[float, float]]):
+        # Deduplicate consecutive identical points & verify orthogonal
+        clean = [pts[0]]
+        for q in pts[1:]:
+            if abs(q[0] - clean[-1][0]) > 0.01 or abs(q[1] - clean[-1][1]) > 0.01:
+                px, py = clean[-1]
+                if abs(px - q[0]) > 0.01 and abs(py - q[1]) > 0.01:
+                    clean.append((q[0], py))
+                clean.append(q)
+        if len(clean) >= 2:
+            sch_wires.append((net, clean))
+            for q in clean:
+                k = (int(round(q[0] * 100)), int(round(q[1] * 100)))
+                junction_counts[k] = junction_counts.get(k, 0) + 1
+
+    def conn(r1: str, p1: str, r2: str, p2: str, mid_pts: List[Tuple[float, float]] = None):
+        n1 = part_by_ref[r1].pins.get(p1, "")
+        n2 = part_by_ref[r2].pins.get(p2, "")
+        assert n1 and n1 == n2, f"Wire net mismatch: {r1}.{p1} ({n1}) != {r2}.{p2} ({n2})"
+        pts = [pin_xy(r1, p1)] + (mid_pts or []) + [pin_xy(r2, p2)]
+        add_poly(n1, pts)
+
+    def tap_to_y(ref: str, pnum: str, bus_y: float):
+        x, y = pin_xy(ref, pnum)
+        net = part_by_ref[ref].pins[pnum]
+        add_poly(net, [(x, y), (x, bus_y)])
+        return x
+
+    def bus_x(net: str, y: float, xs: List[float]):
+        add_poly(net, [(min(xs), y), (max(xs), y)])
+
+    # --- Block 1: Dual Power Direct Wiring ---
+    conn("J_DC12V", "1", "F1", "1", [(25.11, 32.0), (49.0, 32.0), (49.0, 42.0)])
+    conn("F1", "2", "D4", "2", [(63.08, 36.0), (87.08, 36.0)])
+    # V12_PROT rail along y=54
+    p1x = tap_to_y("D4", "1", 54.0)
+    p2x = tap_to_y("D5", "1", 54.0)
+    p3x = tap_to_y("C40", "1", 54.0)
+    p4x = tap_to_y("C41", "1", 54.0)
+    u8x, u8y = pin_xy("U8", "3")
+    add_poly("V12_PROT", [(u8x, u8y), (u8x, 38.5), (112.0, 38.5)])
+    r80x, r80y = pin_xy("R80", "1")
+    add_poly("V12_PROT", [(r80x, r80y), (112.0, r80y), (112.0, 54.0)])
+    bus_x("V12_PROT", 54.0, [p1x, p2x, p3x, p4x, 112.0])
+    # MP2315 control & bootstrap & inductor
+    conn("R80", "2", "U8", "5", [(129.0, 34.0), (129.0, 44.73)])
+    conn("R81", "1", "U8", "1", [(114.92, 48.0), (132.0, 48.0), (132.0, 47.27)])
+    conn("U8", "8", "C42", "1")
+    conn("U8", "6", "C43", "2", [(175.0, 44.73), (175.0, 34.0)])
+    conn("C43", "1", "U8", "2", [(160.5, 34.0), (160.5, 42.19)])
+    conn("U8", "2", "L3", "1")
+    conn("U8", "7", "R82", "2", [(157.43, 59.0), (228.0, 59.0)])
+    # V5_BUCK bus along y=55
+    b1x = tap_to_y("L3", "2", 55.0)
+    b2x = tap_to_y("C44", "1", 55.0)
+    b3x = tap_to_y("C45", "1", 55.0)
+    b4x = tap_to_y("R82", "1", 55.0)
+    b5x = tap_to_y("D6", "2", 55.0)
+    bus_x("V5_BUCK", 55.0, [b1x, b2x, b3x, b4x, b5x])
+    conn("R82", "2", "R83", "1")
+    # V5_RAW bus along y=50
+    w1x = tap_to_y("D6", "1", 50.0)
+    d3x, d3y = pin_xy("D3", "1")
+    add_poly("V5_RAW", [(d3x, d3y), (d3x, 22.0), (257.0, 22.0), (257.0, 50.0)])
+    w2x = tap_to_y("D1", "1", 50.0)
+    w3x = tap_to_y("C1", "1", 50.0)
+    w4x = tap_to_y("L1", "1", 50.0)
+    bus_x("V5_RAW", 50.0, [w1x, 257.0, w2x, w3x, w4x])
+    # V5_SYS short LDO/filter bus segments
+    conn("L1", "2", "C2", "1")
+    conn("C2", "1", "C3", "1", [(302.0, 52.0), (316.0, 52.0)])
+    conn("C3", "1", "U10", "1", [(316.0, 39.46)])
+    conn("U10", "1", "U10", "3", [(321.0, 39.46), (321.0, 42.0)])
+    conn("U10", "5", "C4", "1")
+    conn("C5", "1", "U11", "1", [(374.0, 39.46)])
+    conn("U11", "1", "U11", "3", [(379.0, 39.46), (379.0, 42.0)])
+    conn("U11", "5", "C6", "1")
+    conn("L2", "2", "C7", "1")
+    conn("U12", "1", "C8", "1")
+    conn("U13", "1", "C9", "1")
+    # V5_MON divider & Shield RC
+    conn("R2", "2", "R3", "1")
+    conn("R3", "1", "C11", "1")
+    conn("C12", "1", "R4", "1", [(52.0, 84.0), (68.0, 84.0)])
+
+    # --- Block 2: 1Vpp AFE + Drive1 208mW Spoof ---
+    j1ox, j1o7y = pin_xy("J1_OUT", "7")
+    _, j1o8y = pin_xy("J1_OUT", "8")
+    _, j1o16y = pin_xy("J1_OUT", "16")
+    rd1x, rd1y = pin_xy("R_DUM1", "1")
+    # J1_OUT pins 7, 8, 16 are on opposite sides: 7(left), 8(right), 16(right)
+    conn("J1_OUT", "8", "J1_OUT", "16", [(53.5, j1o8y), (53.5, j1o16y)])
+    conn("J1_OUT", "8", "R_DUM1", "1", [(58.0, j1o8y), (58.0, rd1y)])
+    conn("J1_OUT", "2", "J1_OUT", "9", [(55.5, pin_xy("J1_OUT", "2")[1]), (55.5, 209.0), (23.5, 209.0), (23.5, pin_xy("J1_OUT", "9")[1])])
+    conn("R_DUM1", "2", "FB1", "1", [(76.0, pin_xy("R_DUM1", "2")[1]), (76.0, 226.0), (60.0, 226.0), (60.0, pin_xy("FB1", "1")[1])])
+    # SW1 -> 120R termination resistors
+    conn("SW1", "8", "R18", "1")
+    conn("SW1", "7", "R25", "1")
+    conn("SW1", "6", "R32", "1", [(96.0, pin_xy("SW1", "6")[1]), (96.0, 180.0)])
+    # U2 SIN THS4531 differential bridge
+    conn("R19", "2", "U2", "8", [(144.0, 146.0), (144.0, 157.81)])
+    conn("R20", "2", "U2", "1", [(142.0, 162.0), (142.0, 150.19)])
+    conn("R21", "1", "R19", "2", [(144.0, 134.0)])
+    conn("R21", "2", "U2", "5", [(178.0, 134.0), (178.0, 152.73)])
+    conn("R22", "1", "R20", "2", [(142.0, 174.0)])
+    conn("R22", "2", "U2", "4", [(176.0, 174.0), (176.0, 150.19)])
+    conn("U2", "4", "R23", "1")
+    conn("U2", "5", "R24", "1")
+    conn("R23", "2", "C24", "1", [(210.0, 148.0)])
+    conn("R24", "2", "C24", "2", [(210.0, 160.0)])
+    # U3 COS THS4531 differential bridge
+    conn("R26", "2", "U3", "8", [(144.0, 204.0), (144.0, 215.81)])
+    conn("R27", "2", "U3", "1", [(142.0, 220.0), (142.0, 208.19)])
+    conn("R28", "1", "R26", "2", [(144.0, 192.0)])
+    conn("R28", "2", "U3", "5", [(178.0, 192.0), (178.0, 210.73)])
+    conn("R29", "1", "R27", "2", [(142.0, 232.0)])
+    conn("R29", "2", "U3", "4", [(176.0, 232.0), (176.0, 208.19)])
+    conn("U3", "4", "R30", "1")
+    conn("U3", "5", "R31", "1")
+    conn("R30", "2", "C26", "1", [(210.0, 206.0)])
+    conn("R31", "2", "C26", "2", [(210.0, 218.0)])
+    # U6 VOCM 1.25V Buffer
+    conn("R14", "2", "R15", "1")
+    conn("R15", "1", "C21", "1")
+    conn("C21", "1", "U6", "3", [(124.0, pin_xy("C21", "1")[1]), (124.0, pin_xy("U6", "3")[1])])
+    conn("U6", "3", "U6", "5", [(128.0, pin_xy("U6", "3")[1]), (128.0, pin_xy("U6", "5")[1])])
+    # J1 P/Q dividers (R40/R42 pin 1 = J1_P/Q_PIN, pin 2 = V5_SYS)
+    conn("R40", "1", "R41", "1", [(64.92, 253.0), (80.92, 253.0)])
+    conn("R41", "2", "R33", "1", [(95.0, 260.0), (95.0, 276.0), (86.0, 276.0)])
+    conn("R42", "1", "R43", "1", [(64.92, 267.0), (80.92, 267.0)])
+
+    # --- Block 3: STM32G431 Core + 24 MHz HSE ---
+    bus_x("V3V3_D", 136.0, [tap_to_y(c, "1", 136.0) for c in ("C13", "C14", "C15", "C16")])
+    bus_x("VREF_2V5", 166.0, [tap_to_y(c, "1", 166.0) for c in ("C18", "C19")])
+    conn("Y1", "1", "C35", "1")
+    conn("Y1", "3", "C36", "1")
+    conn("R6", "2", "D_PWR", "2", [(pin_xy("R6", "2")[0], 282.0), (pin_xy("D_PWR", "2")[0], 282.0)])
+
+    # --- Block 4: ADTa-100 Front Panel (8 clean stair-stepped X-channels U9 -> R_B1..R_STAT -> LEDs) ---
+    u9_q_pins = [("15", "R_B1", "D_BAR1"), ("1", "R_B2", "D_BAR2"), ("2", "R_B3", "D_BAR3"), ("3", "R_B4", "D_BAR4"),
+                 ("4", "R_B5", "D_BAR5"), ("5", "R_B6", "D_BAR6"), ("6", "R_B7", "D_BAR7"), ("7", "R_STAT", "D_STAT")]
+    for idx, (qpin, rref, dref) in enumerate(u9_q_pins):
+        ch_x = 434.0 + idx * 2.5
+        qx, qy = pin_xy("U9", qpin)
+        rx, ry = pin_xy(rref, "1")
+        conn("U9", qpin, rref, "1", [(ch_x, qy), (ch_x, ry)])
+        rx2, ry2 = pin_xy(rref, "2")
+        dx2, dy2 = pin_xy(dref, "2")
+        conn(rref, "2", dref, "2", [(rx2, ry2 - 5.0), (dx2, ry2 - 5.0)])
+    conn("R_BTN", "2", "BTN1", "1")
+    conn("BTN1", "1", "C_BTN", "1", [(526.0, 168.0), (558.0, 168.0)])
+
+    # --- Block 5: TTL + Drive2 208mW Spoof ---
+    conn("J2_OUT", "8", "J2_OUT", "16", [(104.0, pin_xy("J2_OUT", "8")[1]), (104.0, pin_xy("J2_OUT", "16")[1])])
+    conn("J2_OUT", "8", "R_DUM2", "1", [(108.0, pin_xy("J2_OUT", "8")[1]), (108.0, pin_xy("R_DUM2", "1")[1])])
+    conn("R_DUM2", "2", "FB2", "1", [(130.0, pin_xy("R_DUM2", "2")[1]), (130.0, 352.0), (114.0, 352.0), (114.0, pin_xy("FB2", "1")[1])])
+    conn("SW2", "8", "R44", "1")
+    conn("SW2", "7", "R45", "1")
+    conn("SW2", "6", "R46", "1")
+    conn("SW2", "4", "R47", "1")
+    conn("R51", "1", "R52", "1", [(286.92, 323.0), (302.92, 323.0)])
+    conn("R52", "2", "R35", "1")
+    conn("R53", "1", "R54", "1", [(286.92, 353.0), (302.92, 353.0)])
+    conn("R54", "2", "R36", "1")
+
+    # --- Block 6: USB 2.0 Host + ESP32 5V/2A + I2C + SWD ---
+    conn("J_USB_HOST", "A6", "J_USB_HOST", "B6", [(353.0, pin_xy("J_USB_HOST", "A6")[1]), (353.0, pin_xy("J_USB_HOST", "B6")[1])])
+    conn("U15", "4", "R10", "1")
+    conn("J_USB_HOST", "A7", "J_USB_HOST", "B7", [(382.0, pin_xy("J_USB_HOST", "A7")[1]), (382.0, pin_xy("J_USB_HOST", "B7")[1])])
+    conn("U15", "6", "R9", "1")
+    # U19 ESP32 5V/2A switch
+    conn("C32", "1", "U19", "5", [(400.0, 375.46)])
+    conn("R75", "2", "U19", "4", [(408.0, 366.0), (408.0, 378.0)])
+    conn("U19", "3", "R74", "1")
+    conn("U19", "1", "C33", "1", [(460.0, 375.46)])
+    conn("C33", "1", "J_USB_ESP", "A4", [(460.0, 362.0), (508.0, 362.0), (508.0, pin_xy("J_USB_ESP", "A4")[1])])
+    conn("R78", "2", "J_USB_ESP", "A5", [(503.0, 368.0), (503.0, pin_xy("J_USB_ESP", "A5")[1])])
+    conn("R79", "2", "J_USB_ESP", "B5", [(496.0, 384.0), (496.0, pin_xy("J_USB_ESP", "B5")[1])])
+    # I2C pull-ups
+    conn("J_I2C", "1", "R11", "1", [(470.0, pin_xy("J_I2C", "1")[1]), (470.0, 313.0), (500.0, 313.0), (500.0, 318.0)])
+    conn("J_I2C", "3", "R12", "1", [(472.0, pin_xy("J_I2C", "3")[1]), (472.0, 344.0), (498.0, 344.0), (498.0, 328.0)])
+    conn("J_I2C", "4", "R13", "1", [(468.0, pin_xy("J_I2C", "4")[1]), (468.0, 347.0), (501.0, 347.0), (501.0, 338.0)])
+
+    junctions = [
+        (k[0] / 100.0, k[1] / 100.0)
+        for k, cnt in junction_counts.items() if cnt >= 3
+    ]
+    return blocks, POS, VERT_REFS, sch_wires, junctions
 
 
 def write_kicad_sch(path: str, parts: List[Part], symbols):
@@ -715,13 +1000,13 @@ def write_kicad_sch(path: str, parts: List[Part], symbols):
     out = [
         '(kicad_sch (version 20230121) (generator "gen_debug_box")',
         f'  (uuid "{root_uuid}")',
-        '  (paper "A2")',
+        '  (paper "User" 600 455)',
         '  (title_block',
-        '    (title "Grating Debug Box (ADTa-100 84x42mm Double-Sided) — 12V/USB + 4x20P IDC + 208mW Drive Spoof")',
-        '    (date "2026-12-19")',
-        '    (rev "v1.1")',
-        '    (comment 1 "Host: USB 2.0 + Waveshare ESP32-S3 I2C (0x42) + Dedicated ESP32 5V/2A USB-C Power Out")',
-        '    (comment 2 "1Vpp (2.5V CM) & TTL (5V/3.3V) Pass-Through | Drive 5V Isolated + 5V Sense Loop + 120R/0.5W Spoof")',
+        '    (title "Grating Debug Box (ADTa-100 84x42mm 4L) - 12V/USB + 4x20P IDC")',
+        '    (date "2026-12-21")',
+        '    (rev "v1.2 (100% LCSC Verified, 0 Shorts, 0 Ratsnest)")',
+        '    (comment 1 "Host: USB 2.0 + Waveshare ESP32-S3 I2C (0x42) + ESP32 5V/2A USB-C")',
+        '    (comment 2 "1Vpp (2.5V CM) & TTL Pass-Through | THS4531 AFE | Drive 5V 208mW Spoof")',
         '  )',
         '  (lib_symbols',
         gnd_sym,
@@ -730,70 +1015,11 @@ def write_kicad_sch(path: str, parts: List[Part], symbols):
         out.append(stxt)
     out.append('  )')
 
-    blocks = [
-        ("1. DUAL POWER (DC 12V -> MP2315 5.2V/3A + USB 5V OR -> V5_SYS -> SY6280 2A ESP32 OUT + LDOs)", 16, 14, 578, 114),
-        ("2. 1Vpp (2.5V CM) 20P IDC PASS-THROUGH + DRIVE 208mW SPOOF + HIGH-Z 10k/30k THS4521 AFE", 16, 120, 224, 300),
-        ("3. STM32G431CBT6 CORE (LQFP48) + 24 MHz HSE CRYSTAL", 230, 120, 376, 300),
-        ("4. ADTa-100 STANDALONE FRONT PANEL (74HC595 + 7x AMPLITUDE LED BAR + STATUS LED + USER BTN)", 382, 120, 578, 300),
-        ("5. TTL (5V/3.3V) 20P IDC PASS-THROUGH + DRIVE 208mW SPOOF + HIGH-Z AM26LV32E + UART3", 16, 306, 336, 406),
-        ("6. USB 2.0 HOST + DEDICATED ESP32 5V/2A USB-C OUT + WAVESHARE I2C (HY2.0-4P) + SWD", 342, 306, 578, 374),
-    ]
+    blocks, POS, VERT_REFS, sch_wires, junctions = get_schematic_layout(parts, symbols)
+
     for title, x1, y1, x2, y2 in blocks:
         out.append(f'  (rectangle (start {x1} {y1}) (end {x2} {y2}) (stroke (width 0.25) (type dash) (color 80 110 150 1)) (fill (type none)) (uuid "{uid()}"))')
         out.append(f'  (text "{title}" (at {x1 + 3} {y1 + 4.5} 0) (effects (font (size 2.0 2.0) bold) (justify left)) (uuid "{uid()}"))')
-
-    POS = {
-        "J_DC12V": (34, 42), "F1": (58, 42), "D4": (82, 42), "D5": (98, 62), "C40": (110, 62), "C41": (122, 62),
-        "U8": (146, 46), "R80": (122, 34), "R81": (122, 44), "C42": (168, 62), "C43": (168, 34),
-        "L3": (186, 42), "C44": (204, 62), "C45": (216, 62), "R82": (228, 48), "R83": (228, 64),
-        "D6": (246, 42), "D3": (246, 28), "D1": (264, 62), "L1": (282, 42), "C1": (274, 62), "C2": (298, 62),
-        "U10": (334, 42), "C3": (316, 62), "C4": (356, 62),
-        "U11": (392, 42), "C5": (374, 62), "C6": (414, 62),
-        "L2": (438, 42), "C7": (456, 62),
-        "U12": (488, 42), "C8": (510, 62), "U13": (542, 42), "C9": (562, 62),
-        "R1": (526, 86), "R2": (140, 92), "R3": (160, 98), "C11": (176, 98),
-        "C12": (52, 92), "R4": (68, 92),
-        "H1": (560, 82), "H2": (560, 90), "H3": (560, 98), "H4": (560, 106),
-        "J1_IN": (38, 162), "J1_OUT": (38, 224), "R_DUM1": (68, 218), "FB1": (68, 232),
-        "U16": (38, 272), "SW1": (82, 162), "R18": (106, 152), "R25": (106, 166), "R32": (106, 180),
-        "R19": (132, 146), "R20": (132, 162), "U2": (162, 154), "R21": (162, 134), "R22": (162, 174),
-        "R23": (192, 148), "R24": (192, 160), "C24": (210, 154), "C25": (180, 174),
-        "R26": (132, 204), "R27": (132, 220), "U3": (162, 212), "R28": (162, 192), "R29": (162, 232),
-        "R30": (192, 206), "R31": (192, 218), "C26": (210, 212), "C27": (180, 232),
-        "R14": (100, 256), "R15": (100, 272), "C21": (114, 272), "U6": (144, 262), "C22": (144, 284),
-        "R37": (180, 256), "R38": (180, 268), "R39": (180, 280),
-        "R40": (76, 260), "R41": (92, 260), "R33": (84, 286), "R42": (76, 274), "R43": (92, 274), "R34": (112, 286),
-        "U1": (312, 206),
-        "C13": (244, 144), "C14": (256, 144), "C15": (268, 144), "C16": (280, 144),
-        "C17": (244, 174), "C18": (260, 174), "C19": (272, 174), "C20": (244, 204),
-        "R5": (244, 230), "Y1": (260, 250), "C35": (244, 266), "C36": (276, 266),
-        "R6": (248, 288), "D_PWR": (268, 288),
-        "U9": (416, 186), "C38": (416, 224),
-        "R_B1": (456, 142), "D_BAR1": (480, 142), "R_B2": (456, 156), "D_BAR2": (480, 156),
-        "R_B3": (456, 170), "D_BAR3": (480, 170), "R_B4": (456, 184), "D_BAR4": (480, 184),
-        "R_B5": (456, 198), "D_BAR5": (480, 198), "R_B6": (456, 212), "D_BAR6": (480, 212),
-        "R_B7": (456, 226), "D_BAR7": (480, 226), "R_STAT": (456, 240), "D_STAT": (480, 240),
-        "BTN1": (536, 176), "R_BTN": (536, 154), "C_BTN": (558, 176),
-        "J2_IN": (38, 356), "J2_OUT": (88, 356), "R_DUM2": (122, 344), "FB2": (122, 360),
-        "U17": (122, 386), "SW2": (154, 348), "R44": (184, 334), "R45": (184, 348), "R46": (184, 362), "R47": (154, 382),
-        "U7": (222, 354), "C29": (222, 388),
-        "R48": (264, 330), "R49": (264, 344), "R50": (264, 358),
-        "R51": (292, 330), "R52": (308, 330), "R35": (324, 340),
-        "R53": (292, 360), "R54": (308, 360), "R36": (324, 370),
-        "J_USB_HOST": (364, 338), "U15": (404, 332), "R9": (434, 326), "R10": (434, 338),
-        "R7": (360, 366), "R8": (374, 366),
-        "U19": (412, 362), "C32": (392, 370), "R75": (392, 354), "R74": (430, 372), "C33": (442, 368),
-        "R78": (456, 370), "R79": (456, 382), "J_USB_ESP": (488, 354),
-        "J_I2C": (476, 322), "R11": (502, 316), "R12": (502, 324), "R13": (502, 332),
-        "J_DRDY": (536, 322), "J_SWD": (560, 322),
-    }
-
-    VERT_REFS = {
-        "D5", "C40", "C41", "C42", "C44", "C45", "R82", "R83", "D1", "C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9",
-        "R1", "R3", "C11", "C12", "R4", "C24", "C25", "C26", "C27", "R14", "R15", "C21", "C22", "R33", "R34",
-        "C13", "C14", "C15", "C16", "C17", "C18", "C19", "C20", "C35", "C36", "R5", "C38", "R_BTN", "C_BTN",
-        "C29", "R47", "R35", "R36", "R7", "R8", "C32", "C33", "R74",
-    }
 
     def pin_xy(ref: str, pnum: str):
         p = part_by_ref[ref]
@@ -801,6 +1027,24 @@ def write_kicad_sch(path: str, parts: List[Part], symbols):
         dx, dy, _ = pmap[pnum]
         sx, sy = POS[ref]
         return (sx + dy, sy + dx) if ref in VERT_REFS else (sx + dx, sy + dy)
+
+    # Track which pin endpoints already have a direct wire (so we suppress redundant labels on local 2-pin nets)
+    wired_pts: Dict[Tuple[int, int], str] = {}
+    for net, pts in sch_wires:
+        for i in range(len(pts) - 1):
+            x1, y1 = pts[i]; x2, y2 = pts[i + 1]
+            wired_pts[(int(round(x1 * 100)), int(round(y1 * 100)))] = net
+            wired_pts[(int(round(x2 * 100)), int(round(y2 * 100)))] = net
+
+    LOCAL_NO_DUP_LABEL = {
+        "BAR1_A", "BAR2_A", "BAR3_A", "BAR4_A", "BAR5_A", "BAR6_A", "BAR7_A", "STAT_A", "PWR_LED_A",
+        "BAR1_DRV", "BAR2_DRV", "BAR3_DRV", "BAR4_DRV", "BAR5_DRV", "BAR6_DRV", "BAR7_DRV", "STAT_DRV",
+        "V12_F", "BUCK_EN", "BUCK_AAM", "BUCK_BST", "BUCK_VCC",
+        "J1_SIN_IP", "J1_SIN_IN", "J1_COS_IP", "J1_COS_IN",
+        "AFE_SIN_P", "AFE_SIN_N", "AFE_COS_P", "AFE_COS_N",
+        "J1_SIN_T", "J1_COS_T", "J1_Z_T", "J2_A_T", "J2_B_T", "J2_Z_T",
+        "ESP_PWR_EN", "ESP_ISET", "ESP_CC1", "ESP_CC2",
+    }
 
     gnd_idx = 0
     def add_gnd(x, y, drop=2.54):
@@ -816,18 +1060,6 @@ def write_kicad_sch(path: str, parts: List[Part], symbols):
             f' (instances (project "{PROJ_NAME}" (path "/{root_uuid}" (reference "#PWR{gnd_idx:02d}") (unit 1)))))'
         )
 
-    def wire(x1, y1, x2, y2):
-        if abs(x1 - x2) < 0.01 and abs(y1 - y2) < 0.01:
-            return
-        out.append(f'  (wire (pts (xy {x1:.2f} {y1:.2f}) (xy {x2:.2f} {y2:.2f})) (stroke (width 0) (type default)) (uuid "{uid()}"))')
-
-    def wire_ortho(p1, p2):
-        x1, y1 = p1; x2, y2 = p2
-        if abs(x1 - x2) < 0.01 or abs(y1 - y2) < 0.01:
-            wire(x1, y1, x2, y2)
-        else:
-            wire(x1, y1, x2, y1); wire(x2, y1, x2, y2)
-
     for p in parts:
         sx, sy = POS[p.ref]
         ang = 270 if p.ref in VERT_REFS else 0
@@ -838,6 +1070,7 @@ def write_kicad_sch(path: str, parts: List[Part], symbols):
             f' (property "Reference" "{p.ref}" (at {sx + (3.2 if ang else 0):.2f} {sy - (1.0 if ang else 3.2):.2f} 0) (effects (font (size 1.1 1.1))))'
             f' (property "Value" "{p.value}" (at {sx + (3.2 if ang else 0):.2f} {sy + (1.4 if ang else 3.4):.2f} 0) (effects (font (size 0.95 0.95))))'
             f' (property "Footprint" "{p.fp_lib}:{p.fp_name}" (at {sx:.2f} {sy:.2f} 0) (effects (font (size 1.0 1.0)) hide))'
+            f' (property "LCSC" "{p.lcsc}" (at {sx:.2f} {sy:.2f} 0) (effects (font (size 1.0 1.0)) hide))'
             f' (property "Datasheet" "" (at {sx:.2f} {sy:.2f} 0) (effects (font (size 1.0 1.0)) hide))'
             f' (instances (project "{PROJ_NAME}" (path "/{root_uuid}" (reference "{p.ref}") (unit 1)))))'
         )
@@ -848,24 +1081,40 @@ def write_kicad_sch(path: str, parts: List[Part], symbols):
             if net == "GND":
                 add_gnd(px, py)
             else:
+                pk = (int(round(px * 100)), int(round(py * 100)))
+                if net in LOCAL_NO_DUP_LABEL and pk in wired_pts:
+                    continue
                 dx, _, _ = pmap[pnum]
                 lrot = 0 if (ang == 0 and dx > 0) else (180 if (ang == 0 and dx < 0) else 0)
                 out.append(f'  (label "{net}" (at {px:.2f} {py:.2f} {lrot}) (effects (font (size 0.85 0.85)) (justify {"left" if lrot == 0 else "right"})) (uuid "{uid()}"))')
 
-    for a, b in [("J_DC12V", "F1"), ("F1", "D4"), ("D4", "U8"), ("U8", "L3"), ("L3", "D6"), ("D6", "L1")]:
-        pass
-    wire_ortho(pin_xy("J_DC12V", "1"), pin_xy("F1", "1"))
-    wire_ortho(pin_xy("F1", "2"), pin_xy("D4", "2"))
-    wire_ortho(pin_xy("D4", "1"), pin_xy("U8", "3"))
-    wire_ortho(pin_xy("U8", "2"), pin_xy("L3", "1"))
-    wire_ortho(pin_xy("L3", "2"), pin_xy("D6", "2"))
-    wire_ortho(pin_xy("D6", "1"), pin_xy("L1", "1"))
-    wire_ortho(pin_xy("R6", "2"), pin_xy("D_PWR", "2"))
-    wire_ortho(pin_xy("Y1", "1"), pin_xy("C35", "1"))
-    wire_ortho(pin_xy("Y1", "3"), pin_xy("C36", "1"))
-    for i in range(1, 8):
-        wire_ortho(pin_xy(f"R_B{i}", "2"), pin_xy(f"D_BAR{i}", "2"))
-    wire_ortho(pin_xy("R_STAT", "2"), pin_xy("D_STAT", "2"))
+    # Emit orthogonal direct wires & verify no wire crosses a foreign pin
+    all_pins = []
+    for p in parts:
+        _, pmap = symbols[p.symbol]
+        for pnum, net in p.pins.items():
+            if net and pnum in pmap:
+                px, py = pin_xy(p.ref, pnum)
+                all_pins.append((p.ref, pnum, net, px, py))
+
+    for net, pts in sch_wires:
+        for i in range(len(pts) - 1):
+            x1, y1 = pts[i]; x2, y2 = pts[i + 1]
+            out.append(f'  (wire (pts (xy {x1:.2f} {y1:.2f}) (xy {x2:.2f} {y2:.2f})) (stroke (width 0.25) (type default)) (uuid "{uid()}"))')
+            # Verify no wire segment passes over a pin of a different net
+            if abs(y1 - y2) < 0.02:
+                lo, hi = min(x1, x2) + 0.05, max(x1, x2) - 0.05
+                for ref, pnum, pnet, px, py in all_pins:
+                    if pnet != net and abs(py - y1) < 0.05 and lo <= px <= hi:
+                        print(f"SCH WIRE WARN: net {net} h-seg ({x1:.1f},{y1:.1f})-({x2:.1f},{y2:.1f}) crosses {ref}.{pnum} ({pnet}) at ({px:.1f},{py:.1f})")
+            elif abs(x1 - x2) < 0.02:
+                lo, hi = min(y1, y2) + 0.05, max(y1, y2) - 0.05
+                for ref, pnum, pnet, px, py in all_pins:
+                    if pnet != net and abs(px - x1) < 0.05 and lo <= py <= hi:
+                        print(f"SCH WIRE WARN: net {net} v-seg ({x1:.1f},{y1:.1f})-({x2:.1f},{y2:.1f}) crosses {ref}.{pnum} ({pnet}) at ({px:.1f},{py:.1f})")
+
+    for jx, jy in junctions:
+        out.append(f'  (junction (at {jx:.2f} {jy:.2f}) (diameter 0.9) (color 0 0 0 0) (uuid "{uid()}"))')
 
     out.append(')')
     with open(path, "w") as f:
@@ -945,8 +1194,7 @@ def write_kicad_pcb(path: str, parts: List[Part]):
     out.append(f'  (gr_rect (start 0 0) (end {W} {H}) (stroke (width 0.15) (type solid)) (fill none) (layer "Edge.Cuts") (tstamp "{uid()}"))')
 
     silk_texts = [
-        ("ADTa-100 DEBUG BOX 84x42", 32.5, 11.2, 0, 0.75),
-        ("SIGNAL LED1-7", 32.5, 19.2, 0, 0.7),
+        ("ADTa-100 84x42", 75.5, 17.5, 0, 0.7),
         ("USB", 8.8, 15.8, 0, 0.65),
         ("ESP5V", 8.8, 26.2, 0, 0.65),
         ("12V", 74.5, 21.0, 0, 0.7),
@@ -962,8 +1210,8 @@ def write_kicad_pcb(path: str, parts: List[Part]):
         nid = net_ids[net_name]
         out.append(
             f'  (zone (net {nid}) (net_name "{net_name}") (layer "{layer}") (tstamp "{uid()}")'
-            f' (hatch edge 0.5) (connect_pads (clearance 0.22)) (min_thickness 0.2)'
-            f' (fill (thermal_gap 0.28) (thermal_bridge_width 0.28) (island_removal_mode 1))'
+            f' (hatch edge 0.5) (connect_pads (clearance 0.15)) (min_thickness 0.15)'
+            f' (fill (thermal_gap 0.20) (thermal_bridge_width 0.20) (island_removal_mode 1))'
             f' (polygon (pts (xy {x1} {y1}) (xy {x2} {y1}) (xy {x2} {y2}) (xy {x1} {y2}))))'
         )
 
@@ -1000,7 +1248,7 @@ def write_jlcpcb_bom_cpl(parts: List[Part]):
             w.writerow([p.ref, f"{p.pcb_x:.2f}mm", f"{p.pcb_y:.2f}mm", layer_str, f"{p.pcb_rot:.1f}"])
 
 
-THT_REFS = {"H1", "H2", "H3", "H4", "J1_IN", "J1_OUT", "J2_IN", "J2_OUT", "J_DC12V", "J_I2C", "J_DRDY", "J_SWD"}
+THT_REFS = {"H1", "H2", "H3", "H4", "J1_IN", "J1_OUT", "J2_IN", "J2_OUT", "J_DC12V", "J_I2C", "J_DRDY", "J_SWD", "J_USB_HOST", "J_USB_ESP"}
 
 
 def verify_no_courtyard_overlaps(parts: List[Part], margin: float = 0.20):

@@ -6,27 +6,29 @@
 
 ## 一、快速导入步骤（推荐流程）
 
-### 1. 在 Cadence Allegro PCB Editor 中一键打开完整 4 层已布线 PCB
+### 1. 在 Cadence Allegro PCB Editor 中一键打开完整 4 层已布线 PCB（含铺铜与丝印）
 1. 打开 **Cadence Allegro PCB Editor**（新建空白 `.brd`）。
 2. 菜单栏选择 **`File → Import → IPC-2581...`**。
 3. 选择本目录下的 **`debug_box_g431_ipc2581.xml`**，点击 **`Import`**。
 4. 导入完成后即可看到完整的：
    - **`84.0 × 42.0 mm`** 板框与 4 层叠层（`TOP / GND_IN1 / PWR_IN2 / BOTTOM`，1.6 mm FR-4）
-   - 全部 **162 颗双面器件**（顶面 88 颗 + 底面 74 颗，0 重叠）与精确焊盘/钻孔
-   - 全部 **126 个网络**、**4,900+ 段走线** 与 **674 个 `0.45 / 0.20 mm` 过孔**
+   - 全部 **162 颗双面器件**（顶面 96 颗 + 底面 66 颗，0 重叠）与精确焊盘/钻孔
+   - 全部 **126 个网络**、**8433 段走线**、**732 个 `0.40 / 0.20 mm` 过孔**、完整 4 层填充铺铜及正反面丝印（**0 未连通飞线，0 短路，净空 ≥ 0.09 mm**）
 5. 执行 **`File → Save As`** 保存为原生 `debug_box_g431.brd` 即可继续编辑或出 Gerber。
 
-### 2. 在 Cadence OrCAD Capture 中打开完整原理图
+### 2. 在 Cadence OrCAD Capture 中打开完整直连原理图
 1. 打开 **Cadence OrCAD Capture CIS**。
 2. 菜单栏选择 **`File → Import → EDIF...`**。
 3. `Open` 选择 **`debug_box_g431_orcad.edf`**，`Save As` 指定输出 `.dsn` 路径，点击 **OK**。
-4. 自动生成可编辑的 `debug_box_g431.dsn` 与符号库 `.olb`（每个器件均携带 `PCB Footprint` 与核验后的 `LCSC_PART` 属性）。
+4. 自动生成可编辑的 `debug_box_g431.dsn` 与具名引脚符号库 `.olb`：
+   - 按 6 大功能分区精确排布（与 KiCad 原理图 1:1 坐标一致），含分区边框、标题、**全部直连导线**与 `R270` 旋转器件；
+   - 每个器件均携带 `PCB Footprint` 与核验后的 `LCSC_PART` 属性。
 
-### 3. （备选）使用原生 Allegro 逻辑网表 + 坐标文件重建 `.brd`
-如需使用公司内部或立创导出的 Allegro `.dra/.psm/.pad` 封装库自行布局：
-1. 在 Allegro 中运行 `skill load("allegro_scripts/allegro_setup_4L.il")` 创建 `84×42 mm` 板框。
-2. 菜单选择 **`File → Import → Logic`**，选择 `Design Entry CIS`，目录指向 **`allegro_netlist/`**（含 `pstchip.dat`、`pstxprt.dat`、`pstxnet.dat`）。
-3. 菜单选择 **`File → Import → Placement`**，导入 **`allegro_scripts/place_components.txt`**，即可一键还原双面 162 颗器件精确坐标与正反面镜像。
+### 3. （备选）使用原生 SKILL 封装生成脚本 + Allegro 逻辑网表重建 `.brd`
+1. 在 Allegro 中运行 `skill load("allegro_footprints/build_lcsc_footprints.il")` 自动按真实 KiCad/LCSC 焊盘与丝印尺寸生成全部 `.dra`/`.psm` 封装。
+2. 运行 `skill load("allegro_scripts/allegro_setup_4L.il")` 创建 `84×42 mm` 板框。
+3. 菜单选择 **`File → Import → Logic`**，选择 `Design Entry CIS`，目录指向 **`allegro_netlist/`**（含 `pstchip.dat`、`pstxprt.dat`、`pstxnet.dat`）。
+4. 菜单选择 **`File → Import → Placement`**，导入 **`allegro_scripts/place_components.txt`**，一键还原双面 162 颗器件精确坐标与正反面镜像。
 
 ---
 

@@ -1,5 +1,5 @@
 FILE_TYPE=LIBRARY_PARTS;
-{ Exported by export_cadence.py on Dec 21 05:03:51 2026 }
+{ Exported by export_cadence.py on Dec 21 06:16:05 2026 UTC }
 primitive 'IDC20_1VPP_IN_IDC_2X10_P254_V';
   pin
     '1':
