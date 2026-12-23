@@ -437,7 +437,7 @@ static void lower_log_status_line(bool acquiring, uint8_t fw_version,
     ESP_LOGI(TAG,
              "STAT state=%s fw=0x%02X vbat=%umV pwr_fl=0x%02X "
              "vpp=%umV(sin=%u,cos=%u) r=%u phase=%u pos=%" PRId64 "nm cyc=%" PRId32 " "
-             "dir=%d q=0x%02X raw=(%d,%d) rx=%" PRIu32 " bus_err=%" PRIu32 " "
+             "dir=%d q=0x%02X raw=(%d,%d,%d,%d) rx=%" PRIu32 " bus_err=%" PRIu32 " "
              "crc_err=%" PRIu32 " gap=%" PRIu32,
              acquiring ? "RUN" : "IDLE",
              (unsigned)fw_version,
@@ -454,6 +454,8 @@ static void lower_log_status_line(bool acquiring, uint8_t fw_version,
              telem_valid ? (unsigned)telem->signal_quality : 0U,
              sample_valid ? (int)last_sample->ch[0] : 0,
              sample_valid ? (int)last_sample->ch[1] : 0,
+             sample_valid ? (int)last_sample->ch[2] : 0,
+             sample_valid ? (int)last_sample->ch[3] : 0,
              rx_cnt, bus_err, crc_err, gap_cnt);
 }
 
@@ -567,11 +569,34 @@ static void lower_register_task(void *arg)
                 ESP_LOGI(TAG, "CMD: EXIT DEBUG -> Setup");
                 (void)lissajous_ui_request_exit_debug();
             }
+            else if ((diag_ch == 'x') || (diag_ch == 'X'))
+            {
+                uint8_t ser_cfg = 0U;
+                if (lower_i2c_link_read_ser_cfg(&ser_cfg) == ESP_OK)
+                {
+                    const uint8_t next_cfg = (uint8_t)(ser_cfg ^ LOWER_SER_CFG_SWAP_TXRX);
+                    if (lower_i2c_link_set_ser_cfg(next_cfg) == ESP_OK)
+                    {
+                        ESP_LOGI(TAG, "CMD: TOGGLE UART TX/RX SWAP ser_cfg=0x%02X -> 0x%02X",
+                                 (unsigned)ser_cfg, (unsigned)next_cfg);
+                    }
+                    else
+                    {
+                        ESP_LOGW(TAG, "CMD: set ser_cfg failed");
+                    }
+                }
+                else
+                {
+                    ESP_LOGW(TAG, "CMD: read ser_cfg failed");
+                }
+            }
             else if ((diag_ch == 'i') || (diag_ch == 'I'))
             {
                 uint8_t io_st = 0U;
                 uint8_t hpwr = 0U;
                 uint8_t wm = 0U;
+                uint8_t ser_cfg = 0U;
+                lower_ser_stats_t ser_st = {0};
                 uint16_t n1 = 0U, nttl = 0U, pitch = 0U;
                 if (lower_i2c_link_read_power(&last_power) == ESP_OK)
                 {
@@ -585,9 +610,15 @@ static void lower_register_task(void *arg)
                 (void)lower_i2c_link_read_io_status(&io_st);
                 (void)lower_i2c_link_read_head_power(&hpwr);
                 (void)lower_i2c_link_read_work_mode(&wm, &n1, &nttl, &pitch);
+                (void)lower_i2c_link_read_ser_stats(&ser_st);
+                (void)lower_i2c_link_read_ser_cfg(&ser_cfg);
                 ESP_LOGI(TAG, "INFO io=0x%02X hpwr=0x%02X mode=0x%02X N1=%u Nttl=%u pitch=%unm",
                          (unsigned)io_st, (unsigned)hpwr, (unsigned)wm, (unsigned)n1,
                          (unsigned)nttl, (unsigned)pitch);
+                ESP_LOGI(TAG, "SER ok=%" PRIu32 " to=%" PRIu32 " crc=%" PRIu32 " fmt=%" PRIu32 " cfg=0x%02X",
+                         ser_st.ok_count, ser_st.timeout_count,
+                         ser_st.crc_error_count, ser_st.format_error_count,
+                         (unsigned)ser_cfg);
                 lower_log_status_line(acquiring, fw_version, &last_power, power_valid,
                                       &last_telem, telem_valid, &last_sample, sample_valid,
                                       response_count, bus_error_count, crc_error_count, gap_count);

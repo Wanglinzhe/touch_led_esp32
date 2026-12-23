@@ -38,9 +38,9 @@
 #define RIGHT_X                      404
 #define RIGHT_W                      384
 
-/* Full-scale edge radii for 1Vpp (J1 +/-1.0V) vs TTL (STC32 +/-3.3V) */
+/* Full-scale edge radii for 1Vpp (J1 +/-1.0V) vs TTL (STC32 +/-1.5V) */
 #define LISSAJOUS_EDGE_1VPP_UV       1000000
-#define LISSAJOUS_EDGE_TTL_UV        3300000
+#define LISSAJOUS_EDGE_TTL_UV        1500000
 
 /* Dot-mode sliding persistence: 1Vpp = 2 s, TTL = 60 s (1 min) */
 #define PLOT_PERSIST_1VPP_MS         2000U
@@ -350,13 +350,13 @@ static void draw_plot_background(void)
             arc.color = lv_color_hex(0x4A2226);
             lv_canvas_draw_arc(s_canvas, PLOT_CENTER_X, PLOT_CENTER_Y, r_clip, 0, 360, &arc);
         } else {
-            const lv_coord_t r_weak  = (lv_coord_t)((250000LL * PLOT_DRAW_RADIUS) / LISSAJOUS_EDGE_TTL_UV);
-            const lv_coord_t r_mid   = (lv_coord_t)(PLOT_DRAW_RADIUS / 2);
-            const lv_coord_t r_clip  = (lv_coord_t)((3100000LL * PLOT_DRAW_RADIUS) / LISSAJOUS_EDGE_TTL_UV);
+            const lv_coord_t r_weak  = (lv_coord_t)((300000LL * PLOT_DRAW_RADIUS) / LISSAJOUS_EDGE_TTL_UV);
+            const lv_coord_t r_ideal = (lv_coord_t)((500000LL * PLOT_DRAW_RADIUS) / LISSAJOUS_EDGE_TTL_UV);
+            const lv_coord_t r_clip  = (lv_coord_t)((1350000LL * PLOT_DRAW_RADIUS) / LISSAJOUS_EDGE_TTL_UV);
             arc.color = lv_color_hex(0x3A3520);
             lv_canvas_draw_arc(s_canvas, PLOT_CENTER_X, PLOT_CENTER_Y, r_weak, 0, 360, &arc);
-            arc.color = lv_color_hex(0x24584C);
-            lv_canvas_draw_arc(s_canvas, PLOT_CENTER_X, PLOT_CENTER_Y, r_mid, 0, 360, &arc);
+            arc.color = lv_color_hex(0x285A3C);
+            lv_canvas_draw_arc(s_canvas, PLOT_CENTER_X, PLOT_CENTER_Y, r_ideal, 0, 360, &arc);
             arc.color = lv_color_hex(0x4A2226);
             lv_canvas_draw_arc(s_canvas, PLOT_CENTER_X, PLOT_CENTER_Y, r_clip, 0, 360, &arc);
         }

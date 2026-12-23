@@ -98,6 +98,7 @@
 
 #define LOWER_SER_CFG_BAUD_MASK     0x0FU
 #define LOWER_SER_CFG_TUNNEL_J1     (1U << 4)  /* 0 = J2 USART3, 1 = J1 USART1       */
+#define LOWER_SER_CFG_SWAP_TXRX     (1U << 5)  /* Swap USART TX/RX pins (CR2.SWAP)   */
 
 /* LOWER_REG_WORK_MODE (0x51) */
 #define LOWER_MODE_1VPP             0U         /* bit0=0: J1 1Vpp analog sine/cosine */

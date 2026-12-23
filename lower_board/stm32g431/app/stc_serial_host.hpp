@@ -23,7 +23,7 @@ class StcSerialHost {
 public:
     static constexpr uint8_t  kDefaultPollMs     = 2U;
     static constexpr uint32_t kResponseTimeoutMs = 20U;
-    static constexpr uint8_t  kSerCfgSwapTxRx    = (1U << 5); /* Optional USART_CR2.SWAP */
+    static constexpr uint8_t  kSerCfgSwapTxRx    = LOWER_SER_CFG_SWAP_TXRX; /* Optional USART_CR2.SWAP */
 
     struct TxFrame {
         bool port_j1 = false;

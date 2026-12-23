@@ -449,19 +449,21 @@ void LowerBoardApp::writeWorkMode(uint8_t value) {
     work_mode_ = value & LOWER_MODE_PERSIST_MASK;
     const bool was_ttl = (prev_mode & LOWER_MODE_TTL) != 0U;
     const bool now_ttl = (work_mode_ & LOWER_MODE_TTL) != 0U;
-    if (now_ttl != was_ttl) {
-        if (now_ttl) {
-            /* TTL mode: automatically stream STC32 serial ADC from J2 for Lissajous plot */
-            src_sel_ = LOWER_SRC_J2_STC;
-            if (serial_.pollMs() == 0U) {
-                serial_.setPollMs(StcSerialHost::kDefaultPollMs);
-            }
+    if (now_ttl) {
+        /* TTL mode: always enforce J2 STC32 serial stream for Lissajous plot (even on reconnect). */
+        src_sel_ = LOWER_SRC_J2_STC;
+        if (serial_.pollMs() == 0U) {
+            serial_.setPollMs(StcSerialHost::kDefaultPollMs);
+        }
+        if (now_ttl != was_ttl) {
             serial_.cancelPending();
-        } else {
-            /* 1Vpp mode: restore J1 internal ADC stream */
-            src_sel_ = ((work_mode_ & LOWER_MODE_CORDIC_USE_CAL) != 0U)
-                ? LOWER_SRC_J1_ADC_CAL
-                : LOWER_SRC_J1_ADC_RAW;
+        }
+    } else {
+        /* 1Vpp mode: always enforce J1 internal ADC stream. */
+        src_sel_ = ((work_mode_ & LOWER_MODE_CORDIC_USE_CAL) != 0U)
+            ? LOWER_SRC_J1_ADC_CAL
+            : LOWER_SRC_J1_ADC_RAW;
+        if (now_ttl != was_ttl) {
             resetAccumulator();
             serial_.cancelPending();
         }

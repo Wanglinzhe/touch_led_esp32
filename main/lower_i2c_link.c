@@ -533,6 +533,33 @@ esp_err_t lower_i2c_link_read_encoder(lower_encoder_t *encoder)
     return (result == LOWER_PARSE_OK) ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
 }
 
+esp_err_t lower_i2c_link_read_ser_stats(lower_ser_stats_t *stats)
+{
+    uint8_t buffer[LOWER_SER_STATS_LEN];
+    lower_parse_result_t result;
+
+    ESP_RETURN_ON_FALSE(stats != NULL, ESP_ERR_INVALID_ARG, TAG, "stats");
+    ESP_RETURN_ON_ERROR(lower_i2c_link_read_reg(LOWER_REG_SER_STATS, buffer, sizeof(buffer)),
+                        TAG, "ser_stats");
+    result = lower_parse_ser_stats(buffer, sizeof(buffer), stats);
+    if (result == LOWER_PARSE_BAD_CRC)
+    {
+        return ESP_ERR_INVALID_CRC;
+    }
+    return (result == LOWER_PARSE_OK) ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
+}
+
+esp_err_t lower_i2c_link_read_ser_cfg(uint8_t *ser_cfg)
+{
+    ESP_RETURN_ON_FALSE(ser_cfg != NULL, ESP_ERR_INVALID_ARG, TAG, "ser_cfg");
+    return lower_i2c_link_read_reg(LOWER_REG_SER_CFG, ser_cfg, 1);
+}
+
+esp_err_t lower_i2c_link_set_ser_cfg(uint8_t ser_cfg)
+{
+    return lower_i2c_link_write_reg(LOWER_REG_SER_CFG, &ser_cfg, 1);
+}
+
 esp_err_t lower_i2c_link_read_io_status(uint8_t *io_status)
 {
     ESP_RETURN_ON_FALSE(io_status != NULL, ESP_ERR_INVALID_ARG, TAG, "io_status");

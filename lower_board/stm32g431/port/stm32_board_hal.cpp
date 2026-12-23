@@ -405,7 +405,7 @@ void Stm32BoardHal::initComm() {
     }
     HAL_NVIC_SetPriority(USART1_IRQn, 2, 0);
     HAL_NVIC_EnableIRQ(USART1_IRQn);
-    (void)HAL_UART_Receive_IT(&huart1_, &u1_rx_byte_, 1U);
+    enableUartRxIrq(USART1);
 
     huart3_.Instance     = USART3;
     huart3_.Init         = huart1_.Init;
@@ -415,7 +415,7 @@ void Stm32BoardHal::initComm() {
     }
     HAL_NVIC_SetPriority(USART3_IRQn, 2, 0);
     HAL_NVIC_EnableIRQ(USART3_IRQn);
-    (void)HAL_UART_Receive_IT(&huart3_, &u3_rx_byte_, 1U);
+    enableUartRxIrq(USART3);
 
     uart_ready_ = true;
 }
@@ -527,18 +527,48 @@ void Stm32BoardHal::applyEncoderCtrl(uint8_t enc_ctrl, bool clear_cnt) {
     }
 }
 
-void Stm32BoardHal::reconfigOneUart(UART_HandleTypeDef &huart, uint8_t &rx_byte,
-                                    uint32_t baudrate, bool swap_txrx) {
-    (void)HAL_UART_Abort_IT(&huart);
+void Stm32BoardHal::enableUartRxIrq(USART_TypeDef *u) {
+    u->ICR = USART_ICR_ORECF | USART_ICR_FECF | USART_ICR_NECF | USART_ICR_PECF;
+    u->RQR = USART_RQR_RXFRQ;
+    u->CR1 |= USART_CR1_RXNEIE;
+}
+
+void Stm32BoardHal::handleUartIrq(USART_TypeDef *u, bool port_j1, const uint8_t *tx_buf,
+                                  volatile size_t &tx_idx, volatile size_t &tx_rem) {
+    const uint32_t isr = u->ISR;
+    if ((isr & (USART_ISR_ORE | USART_ISR_FE | USART_ISR_NE | USART_ISR_PE)) != 0U) {
+        u->ICR = USART_ICR_ORECF | USART_ICR_FECF | USART_ICR_NECF | USART_ICR_PECF;
+    }
+
+    while ((u->ISR & USART_ISR_RXNE) != 0U) {
+        const uint8_t b = static_cast<uint8_t>(u->RDR & 0xFFU);
+        if (app_ != nullptr) {
+            app_->onStcRxByte(port_j1, b);
+        }
+    }
+
+    if (((u->ISR & USART_ISR_TXE) != 0U) && ((u->CR1 & USART_CR1_TXEIE) != 0U)) {
+        if (tx_rem > 0U) {
+            u->TDR = tx_buf[tx_idx++];
+            tx_rem--;
+        } else {
+            u->CR1 &= ~USART_CR1_TXEIE;
+        }
+    }
+}
+
+void Stm32BoardHal::reconfigOneUart(UART_HandleTypeDef &huart, volatile size_t &tx_idx,
+                                    volatile size_t &tx_rem, uint32_t baudrate, bool swap_txrx) {
+    USART_TypeDef *const u = huart.Instance;
+    u->CR1 &= ~(USART_CR1_RXNEIE | USART_CR1_TXEIE);
+    tx_idx = 0U;
+    tx_rem = 0U;
     huart.Init.BaudRate               = baudrate;
     huart.AdvancedInit.AdvFeatureInit = UART_ADVFEATURE_SWAP_INIT;
     huart.AdvancedInit.Swap           = swap_txrx ? UART_ADVFEATURE_SWAP_ENABLE
                                                   : UART_ADVFEATURE_SWAP_DISABLE;
     (void)HAL_UART_Init(&huart);
-    __HAL_UART_CLEAR_OREFLAG(&huart);
-    __HAL_UART_CLEAR_FEFLAG(&huart);
-    __HAL_UART_CLEAR_NEFLAG(&huart);
-    (void)HAL_UART_Receive_IT(&huart, &rx_byte, 1U);
+    enableUartRxIrq(u);
 }
 
 void Stm32BoardHal::applySerialConfig(uint32_t baudrate, bool swap_txrx) {
@@ -548,8 +578,8 @@ void Stm32BoardHal::applySerialConfig(uint32_t baudrate, bool swap_txrx) {
     uart_baud_ = baudrate;
     uart_swap_ = swap_txrx;
     if (uart_ready_) {
-        reconfigOneUart(huart1_, u1_rx_byte_, baudrate, swap_txrx);
-        reconfigOneUart(huart3_, u3_rx_byte_, baudrate, swap_txrx);
+        reconfigOneUart(huart1_, u1_tx_idx_, u1_tx_rem_, baudrate, swap_txrx);
+        reconfigOneUart(huart3_, u3_tx_idx_, u3_tx_rem_, baudrate, swap_txrx);
     }
 }
 
@@ -557,16 +587,27 @@ void Stm32BoardHal::uartSend(bool port_j1, const uint8_t *data, size_t len) {
     if ((data == nullptr) || (len == 0U)) {
         return;
     }
-    UART_HandleTypeDef &huart = port_j1 ? huart1_ : huart3_;
+    USART_TypeDef *const u = port_j1 ? USART1 : USART3;
     uint8_t *const tx_buf = port_j1 ? u1_tx_buf_ : u3_tx_buf_;
+    volatile size_t &tx_idx = port_j1 ? u1_tx_idx_ : u3_tx_idx_;
+    volatile size_t &tx_rem = port_j1 ? u1_tx_rem_ : u3_tx_rem_;
+
     if (len <= kUartTxBufLen) {
-        if (huart.gState != HAL_UART_STATE_READY) {
+        if (tx_rem != 0U) {
             return; /* Previous non-blocking transfer still draining */
         }
         std::memcpy(tx_buf, data, len);
-        (void)HAL_UART_Transmit_IT(&huart, tx_buf, static_cast<uint16_t>(len));
+        const uint32_t primask = __get_PRIMASK();
+        __disable_irq();
+        tx_idx = 0U;
+        tx_rem = len;
+        u->CR1 |= USART_CR1_TXEIE;
+        if (primask == 0U) {
+            __enable_irq();
+        }
         return;
     }
+    UART_HandleTypeDef &huart = port_j1 ? huart1_ : huart3_;
     (void)HAL_UART_Transmit(&huart, const_cast<uint8_t *>(data),
                             static_cast<uint16_t>(len), 5U);
 }
@@ -799,8 +840,12 @@ void Stm32BoardHal::irqI2cEr() {
         app_->onI2cAbort();
     }
 }
-void Stm32BoardHal::irqUsart1()   { HAL_UART_IRQHandler(&huart1_); }
-void Stm32BoardHal::irqUsart3()   { HAL_UART_IRQHandler(&huart3_); }
+void Stm32BoardHal::irqUsart1() {
+    handleUartIrq(USART1, true, u1_tx_buf_, u1_tx_idx_, u1_tx_rem_);
+}
+void Stm32BoardHal::irqUsart3() {
+    handleUartIrq(USART3, false, u3_tx_buf_, u3_tx_idx_, u3_tx_rem_);
+}
 
 void Stm32BoardHal::processAdcBlock(const uint32_t *buf, unsigned count) {
     if (app_ == nullptr) {
@@ -853,30 +898,12 @@ void Stm32BoardHal::onGpioExti(uint16_t pin) {
     }
 }
 
-void Stm32BoardHal::onUartRxCplt(UART_HandleTypeDef *huart) {
-    if (huart == &huart1_) {
-        if (app_ != nullptr) {
-            app_->onStcRxByte(true, u1_rx_byte_);
-        }
-        (void)HAL_UART_Receive_IT(&huart1_, &u1_rx_byte_, 1U);
-    } else if (huart == &huart3_) {
-        if (app_ != nullptr) {
-            app_->onStcRxByte(false, u3_rx_byte_);
-        }
-        (void)HAL_UART_Receive_IT(&huart3_, &u3_rx_byte_, 1U);
-    }
+void Stm32BoardHal::onUartRxCplt(UART_HandleTypeDef *) {
+    /* Handled lock-free in handleUartIrq(). */
 }
 
-void Stm32BoardHal::onUartError(UART_HandleTypeDef *huart) {
-    __HAL_UART_CLEAR_OREFLAG(huart);
-    __HAL_UART_CLEAR_FEFLAG(huart);
-    __HAL_UART_CLEAR_NEFLAG(huart);
-    __HAL_UART_CLEAR_PEFLAG(huart);
-    if (huart == &huart1_) {
-        (void)HAL_UART_Receive_IT(&huart1_, &u1_rx_byte_, 1U);
-    } else if (huart == &huart3_) {
-        (void)HAL_UART_Receive_IT(&huart3_, &u3_rx_byte_, 1U);
-    }
+void Stm32BoardHal::onUartError(UART_HandleTypeDef *) {
+    /* Handled lock-free in handleUartIrq(). */
 }
 
 void Stm32BoardHal::onI2cAddr(I2C_HandleTypeDef *hi2c, uint8_t direction) {

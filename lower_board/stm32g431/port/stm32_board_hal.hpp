@@ -95,8 +95,11 @@ private:
     void enableI2cSlaveListen();
     void initWatchdog();
     void processAdcBlock(const uint32_t *buf, unsigned count);
-    void reconfigOneUart(UART_HandleTypeDef &huart, uint8_t &rx_byte,
-                         uint32_t baudrate, bool swap_txrx);
+    void reconfigOneUart(UART_HandleTypeDef &huart, volatile size_t &tx_idx,
+                         volatile size_t &tx_rem, uint32_t baudrate, bool swap_txrx);
+    void enableUartRxIrq(USART_TypeDef *u);
+    void handleUartIrq(USART_TypeDef *u, bool port_j1, const uint8_t *tx_buf,
+                       volatile size_t &tx_idx, volatile size_t &tx_rem);
     static uint16_t applyBoardDacTrim(uint16_t code);
 
     LowerBoardApp *app_ = nullptr;
@@ -126,6 +129,10 @@ private:
     uint8_t u3_rx_byte_   = 0U;
     uint8_t u1_tx_buf_[kUartTxBufLen]{};
     uint8_t u3_tx_buf_[kUartTxBufLen]{};
+    volatile size_t u1_tx_idx_ = 0U;
+    volatile size_t u1_tx_rem_ = 0U;
+    volatile size_t u3_tx_idx_ = 0U;
+    volatile size_t u3_tx_rem_ = 0U;
     uint32_t uart_baud_   = 460800U;
     uint32_t salt_seq_    = 0U;
     bool uart_swap_       = false;

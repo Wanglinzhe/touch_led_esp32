@@ -38,6 +38,9 @@ esp_err_t lower_i2c_link_read_fifo(unsigned requested,
 
 esp_err_t lower_i2c_link_read_power(lower_power_t *power);
 esp_err_t lower_i2c_link_read_encoder(lower_encoder_t *encoder);
+esp_err_t lower_i2c_link_read_ser_stats(lower_ser_stats_t *stats);
+esp_err_t lower_i2c_link_read_ser_cfg(uint8_t *ser_cfg);
+esp_err_t lower_i2c_link_set_ser_cfg(uint8_t ser_cfg);
 esp_err_t lower_i2c_link_read_io_status(uint8_t *io_status);
 esp_err_t lower_i2c_link_set_head_power(uint8_t head_pwr_mask);
 esp_err_t lower_i2c_link_read_head_power(uint8_t *head_pwr_mask);
