@@ -436,14 +436,14 @@ static void lower_log_status_line(bool acquiring, uint8_t fw_version,
 {
     ESP_LOGI(TAG,
              "STAT state=%s fw=0x%02X vbat=%umV pwr_fl=0x%02X "
-             "vpp=%umV(sin=%u,cos=%u) r=%u phase=%u pos=%" PRId64 "nm cyc=%" PRId32 " "
+             "R=%umV(sinpp=%u,cospp=%u) r_cnt=%u phase=%u pos=%" PRId64 "nm cyc=%" PRId32 " "
              "dir=%d q=0x%02X raw=(%d,%d,%d,%d) rx=%" PRIu32 " bus_err=%" PRIu32 " "
              "crc_err=%" PRIu32 " gap=%" PRIu32,
              acquiring ? "RUN" : "IDLE",
              (unsigned)fw_version,
              power_valid ? (unsigned)power->vbat_mv : 0U,
              power_valid ? (unsigned)power->flags : 0U,
-             telem_valid ? (unsigned)telem->vpp_avg_mv : 0U,
+             telem_valid ? (unsigned)((telem->vpp_avg_mv + 1U) / 2U) : 0U,
              telem_valid ? (unsigned)telem->sin_vpp_mv : 0U,
              telem_valid ? (unsigned)telem->cos_vpp_mv : 0U,
              telem_valid ? (unsigned)telem->radius_counts : 0U,

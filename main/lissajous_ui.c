@@ -541,9 +541,14 @@ static bool sweep_expired_dots(uint32_t now_ms)
     return dirty;
 }
 
+static uint16_t vpp_to_radius_mv(uint16_t vpp_mv)
+{
+    return (uint16_t)((vpp_mv + 1U) / 2U);
+}
+
 /*
  * Bottom 380x44 visual strip:
- *   - 1Vpp mode: Lissajous Vpp alignment gauge (0..1500 mVpp, green 600..1350 mVpp band)
+ *   - 1Vpp mode: Lissajous radius R alignment gauge (0..750 mV, green 300..675 mV band)
  *   - TTL  mode: TTL quadrature A/B square-wave density preview scaled by N & edge rate,
  *                tinted by STC32 internal Lissajous signal quality.
  */
@@ -557,15 +562,15 @@ static void redraw_bottom_strip(void)
     rect.border_width = 0;
 
     if (!is_ttl_mode()) {
-        /* 1Vpp Amplitude Alignment Gauge (0..1500 mVpp) */
-        const uint16_t vpp = s_telem_valid ? s_last_telem.vpp_avg_mv : 0U;
-        const lv_coord_t x_weak = (lv_coord_t)((600U * (STRIP_WIDTH - 4U)) / 1500U + 2U);
-        const lv_coord_t x_clip = (lv_coord_t)((1350U * (STRIP_WIDTH - 4U)) / 1500U + 2U);
-        const lv_coord_t x_nom  = (lv_coord_t)((1000U * (STRIP_WIDTH - 4U)) / 1500U + 2U);
-        uint32_t clamped = (vpp > 1500U) ? 1500U : vpp;
-        lv_coord_t fill_w = (lv_coord_t)((clamped * (STRIP_WIDTH - 4U)) / 1500U);
+        /* 1Vpp Radius Alignment Gauge (0..750 mV radius = 0..1500 mVpp) */
+        const uint16_t r_mv = s_telem_valid ? vpp_to_radius_mv(s_last_telem.vpp_avg_mv) : 0U;
+        const lv_coord_t x_weak = (lv_coord_t)((300U * (STRIP_WIDTH - 4U)) / 750U + 2U);
+        const lv_coord_t x_clip = (lv_coord_t)((675U * (STRIP_WIDTH - 4U)) / 750U + 2U);
+        const lv_coord_t x_nom  = (lv_coord_t)((500U * (STRIP_WIDTH - 4U)) / 750U + 2U);
+        uint32_t clamped = (r_mv > 750U) ? 750U : r_mv;
+        lv_coord_t fill_w = (lv_coord_t)((clamped * (STRIP_WIDTH - 4U)) / 750U);
 
-        /* Highlight ideal 600..1350 mVpp zone */
+        /* Highlight ideal 300..675 mV radius zone */
         rect.bg_color = lv_color_hex(0x112B20);
         lv_canvas_draw_rect(s_strip_canvas, x_weak, 2, (lv_coord_t)(x_clip - x_weak), STRIP_HEIGHT - 4, &rect);
 
@@ -581,18 +586,18 @@ static void redraw_bottom_strip(void)
             lv_canvas_draw_rect(s_strip_canvas, 2, 22, fill_w, 18, &rect);
         }
 
-        /* 1000 mVpp ideal centerline tick */
+        /* 500 mV ideal radius centerline tick */
         lv_point_t tick[] = {{x_nom, 2}, {x_nom, STRIP_HEIGHT - 3}};
         draw_canvas_line(s_strip_canvas, lv_color_hex(0x7CF5B5), 1, tick, 2);
 
         if (s_telem_valid) {
             lv_label_set_text_fmt(s_strip_label,
-                                  "1Vpp Amp: %u mVpp (600-1350 OK)   Ph:%u.%u deg",
-                                  (unsigned)vpp,
+                                  "1Vpp R: %u mV (300-675 OK)   Ph:%u.%u deg",
+                                  (unsigned)r_mv,
                                   (unsigned)((uint32_t)s_last_telem.phase_u16 * 3600U / 65536U) / 10U,
                                   (unsigned)((uint32_t)s_last_telem.phase_u16 * 3600U / 65536U) % 10U);
         } else {
-            lv_label_set_text(s_strip_label, "1Vpp Amp: ---- mVpp (waiting STM32)");
+            lv_label_set_text(s_strip_label, "1Vpp R: ---- mV (waiting STM32)");
         }
     } else {
         /* TTL Signal Density Oscilloscope Strip:
@@ -646,19 +651,20 @@ static void redraw_bottom_strip(void)
             draw_canvas_line(s_strip_canvas, wave_b_col, 1, pb, 6);
         }
 
+        const uint16_t r_mv = s_telem_valid ? vpp_to_radius_mv(s_last_telem.vpp_avg_mv) : 0U;
         if (rate_hz >= 1000U) {
             lv_label_set_text_fmt(s_strip_label,
-                                  "TTL Density: %u.%02ukHz | 4N=%u/20um | STC %umV",
+                                  "TTL Density: %u.%02ukHz | 4N=%u/20um | R %umV",
                                   (unsigned)(rate_hz / 1000U),
                                   (unsigned)((rate_hz % 1000U) / 10U),
                                   (unsigned)((uint32_t)n_sub * LOWER_TTL_QUAD_FACTOR),
-                                  (unsigned)(s_telem_valid ? s_last_telem.vpp_avg_mv : 0U));
+                                  (unsigned)r_mv);
         } else {
             lv_label_set_text_fmt(s_strip_label,
-                                  "TTL Density: %" PRIu32 "Hz | 4N=%u/20um | STC %umV",
+                                  "TTL Density: %" PRIu32 "Hz | 4N=%u/20um | R %umV",
                                   rate_hz,
                                   (unsigned)((uint32_t)n_sub * LOWER_TTL_QUAD_FACTOR),
-                                  (unsigned)(s_telem_valid ? s_last_telem.vpp_avg_mv : 0U));
+                                  (unsigned)r_mv);
         }
     }
 
@@ -860,7 +866,7 @@ static void update_telem_widgets(void)
         lv_label_set_text(s_pos_sub_label, "Cnt: ----   Rate: ----");
         lv_label_set_text(s_dir_badge_label, "WAIT");
         lv_obj_set_style_bg_color(s_dir_badge, lv_color_hex(0x364556), LV_PART_MAIN);
-        lv_label_set_text(s_amp_main_label, "Vpp: ---- mV   Ph: ---.- deg");
+        lv_label_set_text(s_amp_main_label, "R: ---- mV   Ph: ---.- deg");
         lv_label_set_text(s_amp_sub1_label, "SINpp: ---- mV   COSpp: ---- mV");
         lv_label_set_text(s_amp_sub2_label, "Rmin..max: ----..---- mV");
         lv_label_set_text(s_qual_badge_label, "---");
@@ -918,10 +924,13 @@ static void update_telem_widgets(void)
         lv_obj_set_style_bg_color(s_dir_badge, lv_color_hex(0x364556), LV_PART_MAIN);
     }
 
-    /* Lissajous amplitude & phase card (from STM32 hardware CORDIC) */
+    /* Lissajous circle radius & phase card (from STM32 hardware CORDIC) */
     const uint32_t deg_x10 = ((uint32_t)t->phase_u16 * 3600U) / 65536U;
-    lv_label_set_text_fmt(s_amp_main_label, "Vpp:%4u mV   Ph:%3u.%u deg",
-                          (unsigned)t->vpp_avg_mv,
+    const uint16_t r_avg_mv = vpp_to_radius_mv(t->vpp_avg_mv);
+    const uint16_t r_min_mv = vpp_to_radius_mv(t->radius_min_mv);
+    const uint16_t r_max_mv = vpp_to_radius_mv(t->radius_max_mv);
+    lv_label_set_text_fmt(s_amp_main_label, "R:%4u mV   Ph:%3u.%u deg",
+                          (unsigned)r_avg_mv,
                           (unsigned)(deg_x10 / 10U),
                           (unsigned)(deg_x10 % 10U));
     lv_label_set_text_fmt(s_amp_sub1_label, "SINpp:%4u mV  COSpp:%4u mV",
@@ -935,11 +944,11 @@ static void update_telem_widgets(void)
         const uint32_t ypp = (uint32_t)(s_shape_metrics.max_y - s_shape_metrics.min_y);
         const uint32_t ratio = (uint32_t)(((uint64_t)xpp * 1000U + (ypp / 2U)) / ypp);
         lv_label_set_text_fmt(s_amp_sub2_label, "R:%u..%u mV  X/Y:%u.%02u",
-                              (unsigned)t->radius_min_mv, (unsigned)t->radius_max_mv,
+                              (unsigned)r_min_mv, (unsigned)r_max_mv,
                               (unsigned)(ratio / 1000U), (unsigned)((ratio % 1000U) / 10U));
     } else {
         lv_label_set_text_fmt(s_amp_sub2_label, "Rmin..max: %u..%u mV  Rad:%u",
-                              (unsigned)t->radius_min_mv, (unsigned)t->radius_max_mv,
+                              (unsigned)r_min_mv, (unsigned)r_max_mv,
                               (unsigned)t->radius_counts);
     }
 
@@ -1289,7 +1298,7 @@ static void create_ui(void)
     s_qual_badge = create_badge(amp_card, "---", RIGHT_W - 76, 4, 66, 22, &s_qual_badge_label);
 
     s_amp_main_label = lv_label_create(amp_card);
-    lv_label_set_text(s_amp_main_label, "Vpp: ---- mV   Ph: ---.- deg");
+    lv_label_set_text(s_amp_main_label, "R: ---- mV   Ph: ---.- deg");
     lv_obj_set_style_text_color(s_amp_main_label, lv_color_hex(0xF5FAFF), LV_PART_MAIN);
     lv_obj_set_style_text_font(s_amp_main_label, &lv_font_montserrat_16, LV_PART_MAIN);
     lv_obj_set_pos(s_amp_main_label, 12, 29);
