@@ -386,7 +386,7 @@ void Stm32BoardHal::initComm() {
     HAL_NVIC_EnableIRQ(I2C2_EV_IRQn);
     HAL_NVIC_SetPriority(I2C2_ER_IRQn, 2, 0);
     HAL_NVIC_EnableIRQ(I2C2_ER_IRQn);
-    (void)HAL_I2C_EnableListen_IT(&hi2c2_);
+    enableI2cSlaveListen();
 
     /* USART1 (J1) & USART3 (J2) */
     huart1_.Instance                    = USART1;
@@ -676,8 +676,129 @@ void Stm32BoardHal::irqDmaI2cTx() {
         HAL_DMA_IRQHandler(&hdma_i2c2_tx_);
     }
 }
-void Stm32BoardHal::irqI2cEv()    { HAL_I2C_EV_IRQHandler(&hi2c2_); }
-void Stm32BoardHal::irqI2cEr()    { HAL_I2C_ER_IRQHandler(&hi2c2_); }
+void Stm32BoardHal::enableI2cSlaveListen() {
+    I2C_TypeDef *const i2c = hi2c2_.Instance;
+    i2c->ICR = I2C_ICR_ADDRCF | I2C_ICR_NACKCF | I2C_ICR_STOPCF |
+               I2C_ICR_BERRCF | I2C_ICR_ARLOCF | I2C_ICR_OVRCF;
+    i2c->ISR |= I2C_ISR_TXE;
+    i2c_rx_idx_ = 0U;
+    i2c_tx_ptr_ = nullptr;
+    i2c_tx_rem_ = 0U;
+    i2c->CR1 = (i2c->CR1 & ~(I2C_CR1_TXIE | I2C_CR1_RXIE | I2C_CR1_TCIE)) |
+               I2C_CR1_PE | I2C_CR1_ADDRIE | I2C_CR1_STOPIE |
+               I2C_CR1_NACKIE | I2C_CR1_ERRIE;
+}
+
+void Stm32BoardHal::pollI2cWatchdog(uint32_t now_ms) {
+    I2C_TypeDef *const i2c = hi2c2_.Instance;
+    if ((i2c == nullptr) || ((i2c->ISR & I2C_ISR_BUSY) == 0U)) {
+        i2c_busy_since_ms_ = 0U;
+        return;
+    }
+    if (i2c_busy_since_ms_ == 0U) {
+        i2c_busy_since_ms_ = now_ms;
+        return;
+    }
+    if ((now_ms - i2c_busy_since_ms_) < 100U) {
+        return;
+    }
+    /* Software reset I2C2 peripheral (PE=0 for >=3 APB cycles) to release any stuck bus */
+    __disable_irq();
+    i2c->CR1 &= ~I2C_CR1_PE;
+    __NOP(); __NOP(); __NOP(); __NOP();
+    __NOP(); __NOP(); __NOP(); __NOP();
+    enableI2cSlaveListen();
+    if (app_ != nullptr) {
+        app_->onI2cAbort();
+    }
+    i2c_busy_since_ms_ = 0U;
+    i2c_recover_cnt_++;
+    __enable_irq();
+}
+
+void Stm32BoardHal::irqI2cEv() {
+    I2C_TypeDef *const i2c = hi2c2_.Instance;
+    const uint32_t isr = i2c->ISR;
+
+    /* 1. Drain RXDR before STOPF (commit) or Repeated-START ADDR (prepareRead). */
+    if ((isr & I2C_ISR_RXNE) != 0U) {
+        const uint8_t b = static_cast<uint8_t>(i2c->RXDR);
+        if (app_ != nullptr) {
+            app_->onI2cRxByte(i2c_rx_idx_++, b);
+        }
+        return;
+    }
+
+    /* 2. Master NACK at end of slave read: stop TX and flush preloaded TXDR. */
+    if ((isr & I2C_ISR_NACKF) != 0U) {
+        i2c->ICR = I2C_ICR_NACKCF;
+        i2c->CR1 &= ~I2C_CR1_TXIE;
+        i2c->ISR |= I2C_ISR_TXE;
+        i2c_tx_ptr_ = nullptr;
+        i2c_tx_rem_ = 0U;
+    }
+
+    /* 3. STOP condition: commit previous transaction before any back-to-back ADDR. */
+    if ((isr & I2C_ISR_STOPF) != 0U) {
+        i2c->ICR = I2C_ICR_STOPCF;
+        i2c->CR1 = (i2c->CR1 & ~(I2C_CR1_TXIE | I2C_CR1_RXIE)) |
+                   (I2C_CR1_ADDRIE | I2C_CR1_STOPIE | I2C_CR1_NACKIE | I2C_CR1_ERRIE);
+        i2c->ISR |= I2C_ISR_TXE;
+        i2c_tx_ptr_ = nullptr;
+        i2c_tx_rem_ = 0U;
+        if (app_ != nullptr) {
+            app_->onI2cCommit();
+        }
+        return;
+    }
+
+    /* 4. Address match (START or Repeated START).
+     *    ADDRCF is ONLY ever cleared here after arming DIR-matched IRQ! */
+    if ((isr & I2C_ISR_ADDR) != 0U) {
+        if ((isr & I2C_ISR_DIR) == 0U) {
+            /* Master WRITE -> Slave RX */
+            i2c_rx_idx_ = 0U;
+            i2c_tx_ptr_ = nullptr;
+            i2c_tx_rem_ = 0U;
+            i2c->CR1 = (i2c->CR1 & ~I2C_CR1_TXIE) | I2C_CR1_RXIE;
+        } else {
+            /* Master READ -> Slave TX */
+            i2c->ISR |= I2C_ISR_TXE;
+            const uint8_t *tx_data = nullptr;
+            const size_t tx_len = (app_ != nullptr) ? app_->prepareI2cRead(tx_data) : 0U;
+            i2c_tx_ptr_ = tx_data;
+            i2c_tx_rem_ = tx_len;
+            i2c->CR1 = (i2c->CR1 & ~I2C_CR1_RXIE) | I2C_CR1_TXIE;
+        }
+        i2c->ICR = I2C_ICR_ADDRCF;
+        return;
+    }
+
+    /* 5. Slave TX ready: write next byte (or 0x00 pad so SCL never stalls). */
+    if (((isr & I2C_ISR_TXIS) != 0U) && ((i2c->CR1 & I2C_CR1_TXIE) != 0U)) {
+        if ((i2c_tx_ptr_ != nullptr) && (i2c_tx_rem_ > 0U)) {
+            i2c->TXDR = *i2c_tx_ptr_++;
+            i2c_tx_rem_--;
+        } else {
+            i2c->TXDR = 0x00U;
+        }
+    }
+}
+
+void Stm32BoardHal::irqI2cEr() {
+    I2C_TypeDef *const i2c = hi2c2_.Instance;
+    i2c->ICR = I2C_ICR_BERRCF | I2C_ICR_ARLOCF | I2C_ICR_OVRCF |
+               I2C_ICR_NACKCF | I2C_ICR_STOPCF | I2C_ICR_ADDRCF;
+    i2c->ISR |= I2C_ISR_TXE;
+    i2c->CR1 = (i2c->CR1 & ~(I2C_CR1_TXIE | I2C_CR1_RXIE)) |
+               (I2C_CR1_ADDRIE | I2C_CR1_STOPIE | I2C_CR1_NACKIE | I2C_CR1_ERRIE);
+    i2c_rx_idx_ = 0U;
+    i2c_tx_ptr_ = nullptr;
+    i2c_tx_rem_ = 0U;
+    if (app_ != nullptr) {
+        app_->onI2cAbort();
+    }
+}
 void Stm32BoardHal::irqUsart1()   { HAL_UART_IRQHandler(&huart1_); }
 void Stm32BoardHal::irqUsart3()   { HAL_UART_IRQHandler(&huart3_); }
 

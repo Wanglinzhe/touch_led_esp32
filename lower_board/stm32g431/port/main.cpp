@@ -84,6 +84,7 @@ int main() {
             }
         }
 
+        hal.pollI2cWatchdog(now);
         hal.feedWatchdog();
     }
 }

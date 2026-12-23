@@ -39,6 +39,8 @@ public:
     int32_t readTtlEncoderCount() const;
     bool sample5vRail14Bit(int32_t &out_code14);
     uint32_t nowMs() const;
+    void pollI2cWatchdog(uint32_t now_ms);
+    uint32_t i2cRecoverCount() const { return i2c_recover_cnt_; }
     void feedWatchdog();
     void sleepUntilEvent();
 
@@ -90,6 +92,7 @@ private:
     void initCordic();
     void initRng();
     void initComm();
+    void enableI2cSlaveListen();
     void initWatchdog();
     void processAdcBlock(const uint32_t *buf, unsigned count);
     void reconfigOneUart(UART_HandleTypeDef &huart, uint8_t &rx_byte,
@@ -113,9 +116,13 @@ private:
 #endif
 
     uint32_t adc_cdr_[kAdcDmaHalfLen * 2U]{};
-    uint8_t i2c_rx_byte_  = 0U;
-    unsigned i2c_rx_idx_  = 0U;
-    uint8_t u1_rx_byte_   = 0U;
+    uint8_t i2c_rx_byte_       = 0U;
+    unsigned i2c_rx_idx_       = 0U;
+    const uint8_t *i2c_tx_ptr_ = nullptr;
+    size_t i2c_tx_rem_         = 0U;
+    uint32_t i2c_busy_since_ms_ = 0U;
+    uint32_t i2c_recover_cnt_   = 0U;
+    uint8_t u1_rx_byte_        = 0U;
     uint8_t u3_rx_byte_   = 0U;
     uint8_t u1_tx_buf_[kUartTxBufLen]{};
     uint8_t u3_tx_buf_[kUartTxBufLen]{};
