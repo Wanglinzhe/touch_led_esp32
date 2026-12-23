@@ -23,7 +23,7 @@ void LowerBoardApp::setDefaults() {
     avg_log2_   = kAvgLog2Default;
     drdy_th_    = kDrdyThDefault;
     enc_ctrl_   = LOWER_ENC_CTRL_ENABLE;
-    head_pwr_   = LOWER_HEAD_PWR_ALL;
+    head_pwr_   = 0U; /* All DB15 5V head rails OFF until ESP32 confirms Debug entry */
     src_sel_    = LOWER_SRC_J1_ADC_RAW;
     out_cfg_    = LOWER_OUT_CFG_DAC_EN; /* DAC on, Z from J1, P/Q from J1 */
     work_mode_          = LOWER_MODE_1VPP | LOWER_MODE_CAL_OUT_EN;

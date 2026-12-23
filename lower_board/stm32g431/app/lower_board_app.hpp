@@ -133,7 +133,7 @@ private:
     uint8_t drdy_th_   = kDrdyThDefault;
     uint8_t enc_ctrl_  = LOWER_ENC_CTRL_ENABLE;
     uint8_t io_status_ = 0U;
-    uint8_t head_pwr_  = LOWER_HEAD_PWR_ALL;
+    uint8_t head_pwr_  = 0U;
     uint8_t src_sel_   = LOWER_SRC_J1_ADC_RAW;
     uint8_t out_cfg_   = LOWER_OUT_CFG_DAC_EN;
     uint8_t work_mode_ = LOWER_MODE_1VPP | LOWER_MODE_CAL_OUT_EN;

@@ -342,7 +342,7 @@ void testAppEndToEnd() {
 
     app.init();
     g_sec.handshake(app);
-    assert(hal.head_pwr == LOWER_HEAD_PWR_ALL);
+    assert(hal.head_pwr == 0U);
     assert(hal.acq_rate_div == LowerBoardApp::kRateDivDefault);
     assert(hal.dac_sin == 2048U && hal.dac_cos == 2048U);
     assert(hal.ser_baud == 460800U && !hal.ser_swap);
@@ -488,7 +488,7 @@ void testAppEndToEnd() {
     {
         const uint8_t rst[] = {LOWER_REG_CTRL, LOWER_CTRL_SOFT_RESET};
         i2cWrite(app, rst, sizeof(rst));
-        assert(!hal.acq_run && hal.head_pwr == LOWER_HEAD_PWR_ALL);
+        assert(!hal.acq_run && hal.head_pwr == 0U);
         assert(hal.ser_baud == 460800U && !hal.ser_swap);
     }
 }
@@ -919,12 +919,15 @@ void testStm32Optimizations() {
 
     /* 2. Debounced TPS2051B overcurrent protection (OCP) & host re-arm */
     {
-        assert(hal.head_pwr == LOWER_HEAD_PWR_ALL && !app.isOcpTripped());
+        assert(hal.head_pwr == 0U && !app.isOcpTripped());
+        const uint8_t pwr_j1[] = {LOWER_REG_HEAD_PWR, LOWER_HEAD_PWR_J1};
+        cli.write(app, pwr_j1, sizeof(pwr_j1));
+        assert(hal.head_pwr == LOWER_HEAD_PWR_J1 && !app.isOcpTripped());
         /* Short glitch (< kOcpDebounceCnt) must NOT trip head power */
         for (uint16_t i = 0; i < LowerBoardApp::kOcpDebounceCnt - 1U; ++i) {
             app.updateIoStatus(LOWER_IO_PWR_FAULT);
         }
-        assert(!app.isOcpTripped() && hal.head_pwr == LOWER_HEAD_PWR_ALL);
+        assert(!app.isOcpTripped() && hal.head_pwr == LOWER_HEAD_PWR_J1);
         app.updateIoStatus(0U); /* Glitch cleared -> counter resets */
 
         /* Sustained overcurrent (>= kOcpDebounceCnt) MUST cut head power to 0 */

@@ -110,6 +110,7 @@ typedef enum
 static QueueHandle_t s_event_queue;
 static QueueHandle_t s_cmd_queue;
 static volatile bool s_acquiring = false;
+static volatile bool s_debug_entered = false;
 static bool s_trace_gap_pending = false;
 static lissajous_ui_config_t s_config;
 
@@ -1051,12 +1052,11 @@ static void button_event_cb(lv_event_t *event)
         enqueue_command(UI_CMD_RESET_AMP_STATS);
         break;
     case ACT_OPEN_SETUP:
-        /* Stop active acquisition cleanly before returning to setup page */
-        if (s_acquiring) {
-            s_acquiring = false;
-            s_has_previous_point = false;
-            enqueue_command(UI_CMD_STOP_ACQ);
-        }
+        /* Stop active acquisition & power off DB15 rails when returning to setup page */
+        s_debug_entered = false;
+        s_acquiring = false;
+        s_has_previous_point = false;
+        enqueue_command(UI_CMD_EXIT_DEBUG);
         refresh_control_styles();
         if (s_setup_page != NULL) {
             lv_obj_clear_flag(s_setup_page, LV_OBJ_FLAG_HIDDEN);
@@ -1086,6 +1086,7 @@ static void button_event_cb(lv_event_t *event)
         }
         break;
     case ACT_SETUP_ENTER:
+        s_debug_entered = true;
         clear_plot();
         refresh_control_styles();
         update_telem_widgets();
@@ -1848,6 +1849,11 @@ bool lissajous_ui_is_acquiring(void)
     return s_acquiring;
 }
 
+bool lissajous_ui_is_debug_entered(void)
+{
+    return s_debug_entered;
+}
+
 bool lissajous_ui_is_paused(void)
 {
     return !s_acquiring;
@@ -1859,6 +1865,10 @@ bool lissajous_ui_request_start(void)
         return false;
     }
     if (esp_lv_adapter_lock(-1) != ESP_OK) {
+        return false;
+    }
+    if (!s_debug_entered) {
+        esp_lv_adapter_unlock();
         return false;
     }
     if (!s_acquiring) {
@@ -1923,6 +1933,69 @@ bool lissajous_ui_request_reset_amp(void)
     }
     clear_plot();
     enqueue_command(UI_CMD_RESET_AMP_STATS);
+    esp_lv_adapter_unlock();
+    return true;
+}
+
+bool lissajous_ui_request_select_mode(bool ttl_mode)
+{
+    if (s_cmd_queue == NULL) {
+        return false;
+    }
+    if (esp_lv_adapter_lock(-1) != ESP_OK) {
+        return false;
+    }
+    if (!s_debug_entered && !s_acquiring) {
+        if (ttl_mode) {
+            s_work_mode |= LOWER_MODE_TTL;
+        } else {
+            s_work_mode &= (uint8_t)~LOWER_MODE_TTL;
+        }
+        refresh_setup_page();
+    }
+    esp_lv_adapter_unlock();
+    return true;
+}
+
+bool lissajous_ui_request_enter_debug(void)
+{
+    if (s_cmd_queue == NULL) {
+        return false;
+    }
+    if (esp_lv_adapter_lock(-1) != ESP_OK) {
+        return false;
+    }
+    if (!s_debug_entered) {
+        s_debug_entered = true;
+        clear_plot();
+        refresh_control_styles();
+        update_telem_widgets();
+        enqueue_command(UI_CMD_APPLY_CONFIG);
+        if (s_setup_page != NULL) {
+            lv_obj_add_flag(s_setup_page, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    esp_lv_adapter_unlock();
+    return true;
+}
+
+bool lissajous_ui_request_exit_debug(void)
+{
+    if (s_cmd_queue == NULL) {
+        return false;
+    }
+    if (esp_lv_adapter_lock(-1) != ESP_OK) {
+        return false;
+    }
+    s_debug_entered = false;
+    s_acquiring = false;
+    s_has_previous_point = false;
+    enqueue_command(UI_CMD_EXIT_DEBUG);
+    refresh_control_styles();
+    if (s_setup_page != NULL) {
+        lv_obj_clear_flag(s_setup_page, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(s_setup_page);
+    }
     esp_lv_adapter_unlock();
     return true;
 }

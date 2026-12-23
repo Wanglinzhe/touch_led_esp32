@@ -42,6 +42,7 @@ typedef enum
     UI_CMD_STOP_ACQ,            /* stop acquisition (unlocks type & N) */
     UI_CMD_ZERO_POSITION,       /* zero current active/1Vpp/TTL position to 0 */
     UI_CMD_RESET_AMP_STATS,     /* reset Lissajous min/max amplitude window */
+    UI_CMD_EXIT_DEBUG,          /* return to Setup page: stop acquisition & power off DB15 rails */
 } lissajous_ui_cmd_kind_t;
 
 typedef struct
@@ -80,6 +81,7 @@ void lissajous_ui_submit_link_state(bool online, uint8_t fw_version);
 bool lissajous_ui_pop_command(lissajous_ui_cmd_t *cmd);
 void lissajous_ui_get_settings(lissajous_ui_cmd_t *out);
 bool lissajous_ui_is_acquiring(void);
+bool lissajous_ui_is_debug_entered(void);
 bool lissajous_ui_is_paused(void);
 
 /* Thread-safe programmatic triggers (e.g. diagnostic UART console commands). */
@@ -87,5 +89,8 @@ bool lissajous_ui_request_start(void);
 bool lissajous_ui_request_stop(void);
 bool lissajous_ui_request_zero(void);
 bool lissajous_ui_request_reset_amp(void);
+bool lissajous_ui_request_select_mode(bool ttl_mode);
+bool lissajous_ui_request_enter_debug(void);
+bool lissajous_ui_request_exit_debug(void);
 
 #endif

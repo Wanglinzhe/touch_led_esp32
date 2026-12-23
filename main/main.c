@@ -314,6 +314,15 @@ static lissajous_sample_t lower_to_ui_sample(const lower_sample_t *sample, bool 
     return ui_sample;
 }
 
+static uint8_t lower_head_pwr_for_mode(uint8_t work_mode, bool debug_entered)
+{
+    if (!debug_entered)
+    {
+        return 0U;
+    }
+    return ((work_mode & LOWER_MODE_TTL) != 0U) ? LOWER_HEAD_PWR_J2 : LOWER_HEAD_PWR_J1;
+}
+
 static esp_err_t lower_apply_ui_settings(const lissajous_ui_cmd_t *cfg)
 {
     esp_err_t ret;
@@ -345,7 +354,9 @@ static bool lower_link_connect(uint8_t *out_fw_version,
     static bool drdy_installed = false;
     lower_i2c_link_config_t effective = config;
     lissajous_ui_cmd_t ui_cfg;
-    const bool should_run = lissajous_ui_is_acquiring();
+    const bool debug_entered = lissajous_ui_is_debug_entered();
+    const bool should_run = debug_entered && lissajous_ui_is_acquiring();
+    uint8_t target_head_pwr = 0U;
     uint8_t fw_ver = 0;
     esp_err_t ret;
 
@@ -381,6 +392,13 @@ static bool lower_link_connect(uint8_t *out_fw_version,
             return false;
         }
     }
+    target_head_pwr = lower_head_pwr_for_mode(ui_cfg.work_mode, debug_entered);
+    ret = lower_i2c_link_set_head_power(target_head_pwr);
+    if (ret != ESP_OK)
+    {
+        ESP_LOGW(TAG, "lower board set head power failed: %s", esp_err_to_name(ret));
+        return false;
+    }
     if (should_run)
     {
         ret = lower_i2c_link_start(true);
@@ -402,10 +420,10 @@ static bool lower_link_connect(uint8_t *out_fw_version,
     {
         *out_acquiring = should_run;
     }
-    ESP_LOGI(TAG, "lower board online fw=0x%02X state=%s mode=0x%02X N1=%u Nttl=%u pitch=%unm",
+    ESP_LOGI(TAG, "lower board online fw=0x%02X state=%s mode=0x%02X hpwr=0x%02X N1=%u Nttl=%u pitch=%unm",
              (unsigned)fw_ver, should_run ? "RUN" : "IDLE", (unsigned)ui_cfg.work_mode,
-             (unsigned)ui_cfg.interp_1vpp, (unsigned)ui_cfg.interp_ttl,
-             (unsigned)ui_cfg.pitch_nm);
+             (unsigned)target_head_pwr, (unsigned)ui_cfg.interp_1vpp,
+             (unsigned)ui_cfg.interp_ttl, (unsigned)ui_cfg.pitch_nm);
     return true;
 }
 
@@ -529,9 +547,30 @@ static void lower_register_task(void *arg)
                 ESP_LOGI(TAG, "CMD: RESET amp stats");
                 (void)lissajous_ui_request_reset_amp();
             }
+            else if (diag_ch == '1')
+            {
+                ESP_LOGI(TAG, "CMD: SELECT mode 1Vpp");
+                (void)lissajous_ui_request_select_mode(false);
+            }
+            else if (diag_ch == '2')
+            {
+                ESP_LOGI(TAG, "CMD: SELECT mode TTL");
+                (void)lissajous_ui_request_select_mode(true);
+            }
+            else if ((diag_ch == 'e') || (diag_ch == 'E'))
+            {
+                ESP_LOGI(TAG, "CMD: ENTER DEBUG (confirm)");
+                (void)lissajous_ui_request_enter_debug();
+            }
+            else if ((diag_ch == 'b') || (diag_ch == 'B'))
+            {
+                ESP_LOGI(TAG, "CMD: EXIT DEBUG -> Setup");
+                (void)lissajous_ui_request_exit_debug();
+            }
             else if ((diag_ch == 'i') || (diag_ch == 'I'))
             {
                 uint8_t io_st = 0U;
+                uint8_t hpwr = 0U;
                 uint8_t wm = 0U;
                 uint16_t n1 = 0U, nttl = 0U, pitch = 0U;
                 if (lower_i2c_link_read_power(&last_power) == ESP_OK)
@@ -544,9 +583,10 @@ static void lower_register_task(void *arg)
                     telem_valid = true;
                 }
                 (void)lower_i2c_link_read_io_status(&io_st);
+                (void)lower_i2c_link_read_head_power(&hpwr);
                 (void)lower_i2c_link_read_work_mode(&wm, &n1, &nttl, &pitch);
-                ESP_LOGI(TAG, "INFO io=0x%02X mode=0x%02X N1=%u Nttl=%u pitch=%unm",
-                         (unsigned)io_st, (unsigned)wm, (unsigned)n1,
+                ESP_LOGI(TAG, "INFO io=0x%02X hpwr=0x%02X mode=0x%02X N1=%u Nttl=%u pitch=%unm",
+                         (unsigned)io_st, (unsigned)hpwr, (unsigned)wm, (unsigned)n1,
                          (unsigned)nttl, (unsigned)pitch);
                 lower_log_status_line(acquiring, fw_version, &last_power, power_valid,
                                       &last_telem, telem_valid, &last_sample, sample_valid,
@@ -571,19 +611,48 @@ static void lower_register_task(void *arg)
                     ret = lower_apply_ui_settings(&cmd);
                     if (ret == ESP_OK)
                     {
-                        active_work_mode = cmd.work_mode;
-                        next_telem_tick = 0;
+                        const uint8_t pwr = lower_head_pwr_for_mode(cmd.work_mode,
+                                                                    lissajous_ui_is_debug_entered());
+                        ret = lower_i2c_link_set_head_power(pwr);
+                        if (ret == ESP_OK)
+                        {
+                            active_work_mode = cmd.work_mode;
+                            next_telem_tick = 0;
+                            ESP_LOGI(TAG, "ENTER DEBUG mode=0x%02X hpwr=0x%02X",
+                                     (unsigned)cmd.work_mode, (unsigned)pwr);
+                        }
                     }
-                    else if (ret == ESP_ERR_INVALID_CRC)
+                    if (ret == ESP_ERR_INVALID_CRC)
                     {
                         online = false;
                         lissajous_ui_submit_link_state(false, 0);
                     }
                 }
                 break;
+            case UI_CMD_EXIT_DEBUG:
+            {
+                const esp_err_t ret_stop = lower_i2c_link_start(false);
+                const esp_err_t ret_pwr = lower_i2c_link_set_head_power(0U);
+                acquiring = false;
+                have_expected = false;
+                next_telem_tick = 0;
+                ESP_LOGI(TAG, "EXIT DEBUG -> Setup hpwr=0x00");
+                if ((ret_stop == ESP_ERR_INVALID_CRC) || (ret_pwr == ESP_ERR_INVALID_CRC))
+                {
+                    online = false;
+                    lissajous_ui_submit_link_state(false, 0);
+                }
+                break;
+            }
             case UI_CMD_START_ACQ:
                 (void)lower_i2c_link_start(false);
                 ret = lower_apply_ui_settings(&cmd);
+                if (ret == ESP_OK)
+                {
+                    const uint8_t pwr = lower_head_pwr_for_mode(cmd.work_mode,
+                                                                lissajous_ui_is_debug_entered());
+                    ret = lower_i2c_link_set_head_power(pwr);
+                }
                 if (ret == ESP_OK)
                 {
                     active_work_mode = cmd.work_mode;

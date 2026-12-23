@@ -39,6 +39,8 @@ esp_err_t lower_i2c_link_read_fifo(unsigned requested,
 esp_err_t lower_i2c_link_read_power(lower_power_t *power);
 esp_err_t lower_i2c_link_read_encoder(lower_encoder_t *encoder);
 esp_err_t lower_i2c_link_read_io_status(uint8_t *io_status);
+esp_err_t lower_i2c_link_set_head_power(uint8_t head_pwr_mask);
+esp_err_t lower_i2c_link_read_head_power(uint8_t *head_pwr_mask);
 esp_err_t lower_i2c_link_write_cal(const lower_cal_params_t *params);
 
 /* Encoder mode (1Vpp/TTL), calibration output, zeroing, interpolation, pitch & CORDIC telemetry */

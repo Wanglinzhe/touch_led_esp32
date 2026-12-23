@@ -539,6 +539,18 @@ esp_err_t lower_i2c_link_read_io_status(uint8_t *io_status)
     return lower_i2c_link_read_reg(LOWER_REG_IO_STATUS, io_status, 1);
 }
 
+esp_err_t lower_i2c_link_set_head_power(uint8_t head_pwr_mask)
+{
+    const uint8_t mask = (uint8_t)(head_pwr_mask & LOWER_HEAD_PWR_ALL);
+    return lower_i2c_link_write_reg(LOWER_REG_HEAD_PWR, &mask, 1);
+}
+
+esp_err_t lower_i2c_link_read_head_power(uint8_t *head_pwr_mask)
+{
+    ESP_RETURN_ON_FALSE(head_pwr_mask != NULL, ESP_ERR_INVALID_ARG, TAG, "head_pwr_mask");
+    return lower_i2c_link_read_reg(LOWER_REG_HEAD_PWR, head_pwr_mask, 1);
+}
+
 esp_err_t lower_i2c_link_write_cal(const lower_cal_params_t *params)
 {
     uint8_t buffer[LOWER_CAL_PARAMS_LEN];
