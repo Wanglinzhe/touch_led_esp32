@@ -249,6 +249,9 @@ void LowerBoardApp::onAdcSample(int16_t raw_sin, int16_t raw_cos, int32_t j2_cou
     if ((ctrl_ & LOWER_CTRL_RUN) == 0U) {
         return;
     }
+    if ((work_mode_ & LOWER_MODE_TTL) != 0U) {
+        return;
+    }
 
     /* Full trigger-rate Heydemann calibration & gated J3 DAC output */
     const HeydemannCalibrator::Result cal = calibrator_.apply(raw_sin, raw_cos);

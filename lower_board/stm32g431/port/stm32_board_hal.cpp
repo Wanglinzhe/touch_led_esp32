@@ -528,6 +528,10 @@ void Stm32BoardHal::applyEncoderCtrl(uint8_t enc_ctrl, bool clear_cnt) {
 }
 
 void Stm32BoardHal::enableUartRxIrq(USART_TypeDef *u) {
+    /* Enable 8-byte hardware RX/TX FIFOs (173 us RX headroom @ 460800 bps). */
+    u->CR1 &= ~USART_CR1_UE;
+    u->CR1 |= USART_CR1_FIFOEN;
+    u->CR1 |= USART_CR1_UE;
     u->ICR = USART_ICR_ORECF | USART_ICR_FECF | USART_ICR_NECF | USART_ICR_PECF;
     u->RQR = USART_RQR_RXFRQ;
     u->CR1 |= USART_CR1_RXNEIE;
@@ -547,11 +551,12 @@ void Stm32BoardHal::handleUartIrq(USART_TypeDef *u, bool port_j1, const uint8_t 
         }
     }
 
-    if (((u->ISR & USART_ISR_TXE) != 0U) && ((u->CR1 & USART_CR1_TXEIE) != 0U)) {
-        if (tx_rem > 0U) {
+    if ((u->CR1 & USART_CR1_TXEIE) != 0U) {
+        while ((tx_rem > 0U) && ((u->ISR & USART_ISR_TXE) != 0U)) {
             u->TDR = tx_buf[tx_idx++];
             tx_rem--;
-        } else {
+        }
+        if (tx_rem == 0U) {
             u->CR1 &= ~USART_CR1_TXEIE;
         }
     }

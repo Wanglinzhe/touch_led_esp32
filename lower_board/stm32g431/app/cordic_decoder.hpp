@@ -75,12 +75,12 @@ public:
             1000U,    /* 1.0x direct bridge output      */
             40U,      /* ~64 mVpp minimum lock radius   */
             100U,     /* < 100 mVpp -> LOST             */
-            500U,     /* < 500 mVpp -> WEAK             */
-            6200U,    /* > 6200 mVpp -> CLIP            */
+            600U,     /* < 600 mVpp -> WEAK (300 mV r)  */
+            2700U,    /* > 2700 mVpp -> CLIP (1350 mV r)*/
             3900,     /* ~95% of +-4095 12-bit diff     */
-            25U,      /* ~0.5 s @ 50 Hz STC poll        */
-            15U,      /* ~0.3 s @ 50 Hz STC poll        */
-            2U        /* alpha = 1/4 (~80 ms @ 50 Hz)   */
+            250U,     /* 0.5 s @ 500 Hz STC poll        */
+            25U,      /* 50 ms @ 500 Hz STC poll        */
+            3U        /* alpha = 1/8                    */
         };
     }
 
