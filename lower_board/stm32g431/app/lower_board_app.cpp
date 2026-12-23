@@ -1,0 +1,883 @@
+#include "lower_board_app.hpp"
+
+#include <cstring>
+
+namespace grating::lower {
+
+namespace {
+
+inline void putU16Le(uint8_t *p, uint16_t v) {
+    p[0] = static_cast<uint8_t>(v & 0xFFU);
+    p[1] = static_cast<uint8_t>(v >> 8);
+}
+
+}  // namespace
+
+LowerBoardApp::LowerBoardApp(IBoardHal &hal, PowerMonitor::Policy pwr_policy)
+    : hal_(hal), cordic_(CordicDecoder::defaultConfig()),
+      stc_cordic_(CordicDecoder::stc32Config()), power_(pwr_policy) {}
+
+void LowerBoardApp::setDefaults() {
+    ctrl_       = 0U;
+    rate_div_   = kRateDivDefault;
+    avg_log2_   = kAvgLog2Default;
+    drdy_th_    = kDrdyThDefault;
+    enc_ctrl_   = LOWER_ENC_CTRL_ENABLE;
+    head_pwr_   = LOWER_HEAD_PWR_ALL;
+    src_sel_    = LOWER_SRC_J1_ADC_RAW;
+    out_cfg_    = LOWER_OUT_CFG_DAC_EN; /* DAC on, Z from J1, P/Q from J1 */
+    work_mode_          = LOWER_MODE_1VPP | LOWER_MODE_CAL_OUT_EN;
+    interp_1vpp_staged_ = LOWER_INTERP_1VPP_DEFAULT;
+    interp_ttl_staged_  = LOWER_INTERP_TTL_DEFAULT;
+    interp_ttl_         = LOWER_INTERP_TTL_DEFAULT;
+    pitch_nm_staged_    = LOWER_PITCH_NM_DEFAULT;
+    pitch_nm_           = LOWER_PITCH_NM_DEFAULT;
+    zero_event_ = false;
+    ocp_fault_cnt_     = 0U;
+    ocp_tripped_       = false;
+    ttl_prev_raw_      = 0;
+    ttl_idle_samples_  = 0U;
+    dir_ttl_           = LOWER_DIR_STOPPED;
+    ttl_rate_prev_cnt_ = 0;
+    ttl_rate_prev_ms_  = 0U;
+    ttl_rate_primed_   = false;
+    ttl_edge_rate_hz_  = 0U;
+
+    cordic_.reset();
+    stc_cordic_.reset();
+    calibrator_.reset();
+    serial_.reset();
+    fifo_.clear();
+    resetAccumulator();
+
+    seq_ = 0U;
+    std::memset(&latest_, 0, sizeof(latest_));
+    std::memset(&encoder_, 0, sizeof(encoder_));
+
+    reg_ptr_       = 0U;
+    burst_request_ = 1U;
+}
+
+void LowerBoardApp::init() {
+    io_status_ = 0U;
+    adc_fault_ = false;
+    acq_dirty_ = enc_dirty_ = enc_clear_req_ = pwr_dirty_ = out_dirty_ = false;
+
+    lower_sec_get_master_key(sec_master_key_);
+    std::memset(&sec_session_, 0, sizeof(sec_session_));
+    sec_rx_len_        = 0U;
+    sec_rx_active_     = false;
+    sec_hello_req_     = false;
+    sec_auth_errors_   = 0U;
+    sec_replay_errors_ = 0U;
+
+    setDefaults();
+
+    hal_.setAcquisition(false, rate_div_);
+    hal_.writeDac(HeydemannCalibrator::kDacMidCode, HeydemannCalibrator::kDacMidCode);
+    hal_.setHeadPower(head_pwr_);
+    hal_.applyEncoderCtrl(enc_ctrl_, true);
+    hal_.applySerialConfig(StcSerialHost::baudFromIndex(serial_.serCfg()),
+                           StcSerialHost::swapFromCfg(serial_.serCfg()));
+    updateJ3Limits();
+
+    /* Force initial DRDY de-assertion */
+    drdy_asserted_ = true;
+    updateDrdy();
+}
+
+void LowerBoardApp::resetAccumulator() {
+    acc_[0] = 0;
+    acc_[1] = 0;
+    acc_count_ = 0U;
+}
+
+void LowerBoardApp::updateDrdy() {
+    const uint32_t threshold = (drdy_th_ == 0U) ? 1U : drdy_th_;
+    const bool should_assert = fifo_.count() >= threshold;
+    if (should_assert != drdy_asserted_) {
+        drdy_asserted_ = should_assert;
+        hal_.setDrdy(should_assert);
+    }
+}
+
+void LowerBoardApp::updateJ3Limits() {
+    const unsigned mode = (out_cfg_ & LOWER_OUT_CFG_PQ_MASK) >> LOWER_OUT_CFG_PQ_SHIFT;
+    bool p = false;
+    bool q = false;
+    switch (mode) {
+    case 0U: /* J1 */
+        p = (io_status_ & LOWER_IO_J1_P) != 0U;
+        q = (io_status_ & LOWER_IO_J1_Q) != 0U;
+        break;
+    case 1U: /* J2 */
+        p = (io_status_ & LOWER_IO_J2_P) != 0U;
+        q = (io_status_ & LOWER_IO_J2_Q) != 0U;
+        break;
+    case 2U: /* J1 | J2 */
+        p = (io_status_ & (LOWER_IO_J1_P | LOWER_IO_J2_P)) != 0U;
+        q = (io_status_ & (LOWER_IO_J1_Q | LOWER_IO_J2_Q)) != 0U;
+        break;
+    default: /* disabled */
+        break;
+    }
+    hal_.setJ3Limits(p, q);
+}
+
+void LowerBoardApp::pushSampleRecord(const int16_t ch[LOWER_CHANNEL_COUNT]) {
+    lower_sample_t sample{};
+    sample.seq = seq_++;
+    std::memcpy(sample.ch, ch, sizeof(sample.ch));
+    latest_ = sample;
+    (void)fifo_.push(sample);
+    updateDrdy();
+}
+
+uint8_t LowerBoardApp::status() const {
+    uint8_t st = 0U;
+    if (!fifo_.isEmpty()) {
+        st |= LOWER_STATUS_FIFO_NONEMPTY;
+    }
+    if (fifo_.overflow()) {
+        st |= LOWER_STATUS_FIFO_OVERFLOW;
+    }
+    if ((ctrl_ & LOWER_CTRL_RUN) != 0U) {
+        st |= LOWER_STATUS_RUNNING;
+    }
+    if (power_.isCharging()) {
+        st |= LOWER_STATUS_CHARGING;
+    }
+    if (power_.isLowBattery()) {
+        st |= LOWER_STATUS_LOW_BATTERY;
+    }
+    if (adc_fault_) {
+        st |= LOWER_STATUS_ADC_FAULT;
+    }
+    if ((io_status_ & (LOWER_IO_J1_P | LOWER_IO_J1_Q | LOWER_IO_J2_P | LOWER_IO_J2_Q)) != 0U) {
+        st |= LOWER_STATUS_LIMIT_ACTIVE;
+    }
+    if (zero_event_) {
+        st |= LOWER_STATUS_ZERO_EVENT;
+    }
+    return st;
+}
+
+void LowerBoardApp::updateTtlDirection(int32_t j2_count) {
+    static constexpr uint32_t kTtlIdleTimeoutSamples = 2500U; /* 50 ms @ 50 kHz */
+    const int32_t delta = j2_count - ttl_prev_raw_;
+    ttl_prev_raw_ = j2_count;
+    if (delta > 0) {
+        dir_ttl_ = LOWER_DIR_FORWARD;
+        ttl_idle_samples_ = 0U;
+    } else if (delta < 0) {
+        dir_ttl_ = LOWER_DIR_REVERSE;
+        ttl_idle_samples_ = 0U;
+    } else {
+        if (ttl_idle_samples_ < kTtlIdleTimeoutSamples) {
+            ttl_idle_samples_++;
+        } else {
+            dir_ttl_ = LOWER_DIR_STOPPED;
+        }
+    }
+}
+
+int64_t LowerBoardApp::computePosNm(int32_t count, uint32_t divisor) const {
+    const uint32_t div = (divisor == 0U) ? 1U : divisor;
+    const int64_t num = static_cast<int64_t>(count) * static_cast<int64_t>(pitch_nm_);
+    const int64_t half = static_cast<int64_t>(div / 2U);
+    return (num >= 0) ? ((num + half) / static_cast<int64_t>(div))
+                      : ((num - half) / static_cast<int64_t>(div));
+}
+
+bool LowerBoardApp::isCalOutputActive() const {
+    return ((work_mode_ & LOWER_MODE_CAL_OUT_EN) != 0U) &&
+           ((out_cfg_ & LOWER_OUT_CFG_DAC_EN) != 0U) &&
+           ((work_mode_ & LOWER_MODE_TTL) == 0U);
+}
+
+void LowerBoardApp::zeroAllPositions() {
+    cordic_.zeroPosition();
+    stc_cordic_.zeroPosition();
+    enc_clear_req_     = true;
+    enc_dirty_         = true;
+    encoder_.j2_count  = 0;
+    ttl_prev_raw_      = 0;
+    ttl_idle_samples_  = 0U;
+    dir_ttl_           = LOWER_DIR_STOPPED;
+    ttl_rate_prev_cnt_ = 0;
+    ttl_rate_primed_   = false;
+    ttl_edge_rate_hz_  = 0U;
+}
+
+lower_cordic_telem_t LowerBoardApp::cordicTelem() const {
+    lower_cordic_telem_t t{};
+    const int32_t pos_1vpp = cordic_.position();
+    const int32_t pos_ttl  = encoder_.j2_count;
+    const bool is_ttl      = (work_mode_ & LOWER_MODE_TTL) != 0U;
+    const CordicDecoder &liss = is_ttl ? stc_cordic_ : cordic_;
+    /*
+     * 1Vpp resolution = pitch_nm / interp_1vpp
+     * TTL  resolution = pitch_nm / (interp_ttl * 4)  (built-in 4x quadrature edges)
+     */
+    const uint32_t active_div = is_ttl
+        ? (static_cast<uint32_t>(interp_ttl_) * LOWER_TTL_QUAD_FACTOR)
+        : static_cast<uint32_t>(cordic_.interpolation());
+
+    t.pos_active       = is_ttl ? pos_ttl : pos_1vpp;
+    t.pos_nm           = computePosNm(t.pos_active, active_div);
+    t.pos_1vpp         = pos_1vpp;
+    t.pos_ttl          = pos_ttl;
+    t.cycles_1vpp      = cordic_.cycles();
+    t.ttl_edge_rate_hz = ttl_edge_rate_hz_;
+    t.phase_u16        = liss.phaseU16();
+    t.radius_counts    = liss.radiusCounts();
+    t.vpp_avg_mv       = liss.vppAvgMv();
+    t.sin_vpp_mv       = liss.sinVppMv();
+    t.cos_vpp_mv       = liss.cosVppMv();
+    t.radius_min_mv    = liss.radiusMinMv();
+    t.radius_max_mv    = liss.radiusMaxMv();
+    t.dir_1vpp         = cordic_.direction();
+    t.dir_ttl          = dir_ttl_;
+    t.signal_quality   = liss.signalQuality();
+    t.mode_echo        = work_mode_ & LOWER_MODE_PERSIST_MASK;
+    return t;
+}
+
+void LowerBoardApp::onAdcSample(int16_t raw_sin, int16_t raw_cos, int32_t j2_count) {
+    encoder_.j2_count = j2_count;
+    updateTtlDirection(j2_count);
+    if ((ctrl_ & LOWER_CTRL_RUN) == 0U) {
+        return;
+    }
+
+    /* Full trigger-rate Heydemann calibration & gated J3 DAC output */
+    const HeydemannCalibrator::Result cal = calibrator_.apply(raw_sin, raw_cos);
+    if (isCalOutputActive()) {
+        hal_.writeDac(cal.dac_sin, cal.dac_cos);
+    }
+
+    /* Full trigger-rate hardware CORDIC 1Vpp interpolation, amplitude & direction */
+    const bool cordic_cal = (work_mode_ & LOWER_MODE_CORDIC_USE_CAL) != 0U;
+    const int16_t cordic_sin = cordic_cal ? cal.cal_sin : raw_sin;
+    const int16_t cordic_cos = cordic_cal ? cal.cal_cos : raw_cos;
+    cordic_.update(cordic_sin, cordic_cos, hal_);
+
+    if ((src_sel_ != LOWER_SRC_J1_ADC_RAW) && (src_sel_ != LOWER_SRC_J1_ADC_CAL)) {
+        return;
+    }
+
+    const uint16_t needed = static_cast<uint16_t>(1U << avg_log2_);
+    const int16_t s = (src_sel_ == LOWER_SRC_J1_ADC_CAL) ? cal.cal_sin : raw_sin;
+    const int16_t c = (src_sel_ == LOWER_SRC_J1_ADC_CAL) ? cal.cal_cos : raw_cos;
+
+    acc_[0] += s;
+    acc_[1] += c;
+    last_enc_count_ = j2_count;
+    acc_count_++;
+    if (acc_count_ < needed) {
+        return;
+    }
+
+    const int32_t rounding = (avg_log2_ == 0U) ? 0 : static_cast<int32_t>(1L << (avg_log2_ - 1U));
+    const uint32_t ucnt = static_cast<uint32_t>(last_enc_count_);
+    const int16_t ch[LOWER_CHANNEL_COUNT] = {
+        static_cast<int16_t>((acc_[0] + rounding) >> avg_log2_),
+        static_cast<int16_t>((acc_[1] + rounding) >> avg_log2_),
+        static_cast<int16_t>(static_cast<uint16_t>(ucnt & 0xFFFFU)),
+        static_cast<int16_t>(static_cast<uint16_t>(ucnt >> 16)),
+    };
+    resetAccumulator();
+    pushSampleRecord(ch);
+}
+
+void LowerBoardApp::onJ1Zero(bool level) {
+    if (level) {
+        encoder_.j1_z_seq = seq_;
+        encoder_.j1_z_count++;
+        zero_event_ = true;
+    }
+    if ((out_cfg_ & LOWER_OUT_CFG_Z_FROM_J2) == 0U) {
+        hal_.setJ3Zero(level);
+    }
+}
+
+void LowerBoardApp::onJ2Zero(int32_t count, bool level) {
+    if (level) {
+        encoder_.j2_index_pos = count;
+        encoder_.j2_index_count++;
+        zero_event_ = true;
+    }
+    if ((out_cfg_ & LOWER_OUT_CFG_Z_FROM_J2) != 0U) {
+        hal_.setJ3Zero(level);
+    }
+}
+
+void LowerBoardApp::updateIoStatus(uint8_t io_status) {
+    if (io_status_ != io_status) {
+        io_status_ = io_status;
+        updateJ3Limits();
+    }
+    /* Debounced TPS2051B overcurrent protection (~200 ms sustained fault -> cut head 5V rails) */
+    if ((io_status & LOWER_IO_PWR_FAULT) != 0U) {
+        if (ocp_fault_cnt_ < kOcpDebounceCnt) {
+            ocp_fault_cnt_++;
+        }
+        if ((ocp_fault_cnt_ >= kOcpDebounceCnt) && !ocp_tripped_ && (head_pwr_ != 0U)) {
+            ocp_tripped_ = true;
+            head_pwr_    = 0U;
+            hal_.setHeadPower(0U);
+        }
+    } else {
+        ocp_fault_cnt_ = 0U;
+    }
+}
+
+void LowerBoardApp::updatePeriodicMetrics(uint32_t now_ms, int32_t j2_count) {
+    encoder_.j2_count = j2_count;
+    if (!ttl_rate_primed_) {
+        ttl_rate_primed_   = true;
+        ttl_rate_prev_ms_  = now_ms;
+        ttl_rate_prev_cnt_ = j2_count;
+        ttl_edge_rate_hz_  = 0U;
+        return;
+    }
+
+    const uint32_t dt_ms = now_ms - ttl_rate_prev_ms_;
+    if (dt_ms < 50U) {
+        return;
+    }
+
+    const int64_t delta = static_cast<int64_t>(j2_count) - static_cast<int64_t>(ttl_rate_prev_cnt_);
+    const uint64_t abs_delta = (delta < 0) ? static_cast<uint64_t>(-delta)
+                                           : static_cast<uint64_t>(delta);
+    const uint64_t rate = (abs_delta * 1000ULL + (dt_ms / 2U)) / dt_ms;
+    ttl_edge_rate_hz_ = (rate > 0xFFFFFFFFULL) ? 0xFFFFFFFFU : static_cast<uint32_t>(rate);
+
+    if (delta > 0) {
+        dir_ttl_ = LOWER_DIR_FORWARD;
+        ttl_idle_samples_ = 0U;
+    } else if (delta < 0) {
+        dir_ttl_ = LOWER_DIR_REVERSE;
+        ttl_idle_samples_ = 0U;
+    } else {
+        dir_ttl_ = LOWER_DIR_STOPPED;
+    }
+
+    ttl_rate_prev_ms_  = now_ms;
+    ttl_rate_prev_cnt_ = j2_count;
+}
+
+bool LowerBoardApp::prepareStcTx(uint32_t now_ms, StcSerialHost::TxFrame &out) {
+    return serial_.prepareTxFrame(now_ms, ctrl_, src_sel_, out);
+}
+
+void LowerBoardApp::tickStc(uint32_t now_ms) {
+    StcSerialHost::TxFrame frame{};
+    if (prepareStcTx(now_ms, frame) && (frame.len > 0U)) {
+        hal_.uartSend(frame.port_j1, frame.data, frame.len);
+    }
+}
+
+void LowerBoardApp::onStcRxByte(bool port_j1, uint8_t byte) {
+    int16_t ch[LOWER_CHANNEL_COUNT]{};
+    if (serial_.onRxByte(port_j1, byte, ctrl_, src_sel_, ch)) {
+        /* Feed STC32 differential bridge ADC (A+-A-, B+-B-) into hardware CORDIC
+         * so TTL mode has real-time Lissajous amplitude, phase & quality telemetry. */
+        const int16_t stc_sin = static_cast<int16_t>(
+            static_cast<int32_t>(static_cast<uint16_t>(ch[0])) -
+            static_cast<int32_t>(static_cast<uint16_t>(ch[1])));
+        const int16_t stc_cos = static_cast<int16_t>(
+            static_cast<int32_t>(static_cast<uint16_t>(ch[2])) -
+            static_cast<int32_t>(static_cast<uint16_t>(ch[3])));
+        stc_cordic_.update(stc_sin, stc_cos, hal_);
+        pushSampleRecord(ch);
+    }
+}
+
+void LowerBoardApp::updatePowerRailCode14(int32_t code14, uint32_t vref_mv, uint32_t ratio_milli) {
+    power_.updateFromCode14(code14, vref_mv, ratio_milli);
+}
+
+void LowerBoardApp::setPower(const lower_power_t &power) {
+    power_.setPower(power);
+}
+
+void LowerBoardApp::setAdcFault(bool fault) {
+    adc_fault_ = fault;
+}
+
+void LowerBoardApp::writeCtrl(uint8_t value) {
+    const uint8_t old_run = ctrl_ & LOWER_CTRL_RUN;
+    if ((value & LOWER_CTRL_SOFT_RESET) != 0U) {
+        setDefaults();
+        acq_dirty_     = true;
+        enc_dirty_     = true;
+        enc_clear_req_ = true;
+        pwr_dirty_     = true;
+        out_dirty_     = true;
+        serial_.markCfgDirty();
+        updateDrdy();
+        return;
+    }
+    if ((value & LOWER_CTRL_FIFO_CLEAR) != 0U) {
+        fifo_.clear();
+        resetAccumulator();
+        updateDrdy();
+    }
+    ctrl_ = value & static_cast<uint8_t>(LOWER_CTRL_RUN | LOWER_CTRL_TUNNEL);
+    if ((ctrl_ & LOWER_CTRL_RUN) != old_run) {
+        resetAccumulator();
+        acq_dirty_ = true;
+    }
+}
+
+void LowerBoardApp::writeWorkMode(uint8_t value) {
+    const uint8_t prev_mode = work_mode_;
+    if ((value & LOWER_MODE_ZERO_ALL) != 0U) {
+        zeroAllPositions();
+    }
+    if ((value & LOWER_MODE_RESET_AMP_STATS) != 0U) {
+        cordic_.resetAmpStats();
+        stc_cordic_.resetAmpStats();
+    }
+
+    /* Lock encoder type (1Vpp / TTL) and calibration mode while acquisition is running. */
+    if ((ctrl_ & LOWER_CTRL_RUN) != 0U) {
+        return;
+    }
+
+    work_mode_ = value & LOWER_MODE_PERSIST_MASK;
+    const bool was_ttl = (prev_mode & LOWER_MODE_TTL) != 0U;
+    const bool now_ttl = (work_mode_ & LOWER_MODE_TTL) != 0U;
+    if (now_ttl != was_ttl) {
+        if (now_ttl) {
+            /* TTL mode: automatically stream STC32 serial ADC from J2 for Lissajous plot */
+            src_sel_ = LOWER_SRC_J2_STC;
+            if (serial_.pollMs() == 0U) {
+                serial_.setPollMs(StcSerialHost::kDefaultPollMs);
+            }
+            serial_.cancelPending();
+        } else {
+            /* 1Vpp mode: restore J1 internal ADC stream */
+            src_sel_ = ((work_mode_ & LOWER_MODE_CORDIC_USE_CAL) != 0U)
+                ? LOWER_SRC_J1_ADC_CAL
+                : LOWER_SRC_J1_ADC_RAW;
+            resetAccumulator();
+            serial_.cancelPending();
+        }
+    }
+
+    if ((work_mode_ & (LOWER_MODE_TTL | LOWER_MODE_CAL_OUT_EN)) !=
+        (prev_mode & (LOWER_MODE_TTL | LOWER_MODE_CAL_OUT_EN))) {
+        out_dirty_ = true;
+    }
+}
+
+void LowerBoardApp::applyPlainWriteByte(unsigned index, uint8_t value) {
+    if (index == 0U) {
+        reg_ptr_ = value;
+        if (value == LOWER_REG_TUNNEL_TX) {
+            serial_.beginTunnelTx();
+        }
+        return;
+    }
+
+    if (reg_ptr_ == LOWER_REG_TUNNEL_TX) {
+        serial_.pushTunnelTxByte(value);
+        return;
+    }
+
+    if ((reg_ptr_ >= LOWER_REG_CAL_PARAMS) &&
+        (reg_ptr_ < (LOWER_REG_CAL_PARAMS + LOWER_CAL_PARAMS_LEN))) {
+        calibrator_.stageByte(reg_ptr_ - LOWER_REG_CAL_PARAMS, value);
+        reg_ptr_++;
+        return;
+    }
+
+    switch (reg_ptr_) {
+    case LOWER_REG_CTRL:
+        writeCtrl(value);
+        break;
+    case LOWER_REG_RATE_DIV:
+        rate_div_ = static_cast<uint16_t>((rate_div_ & 0xFF00U) | value);
+        acq_dirty_ = true;
+        break;
+    case LOWER_REG_RATE_DIV + 1U:
+        rate_div_ = static_cast<uint16_t>((rate_div_ & 0x00FFU) | (static_cast<uint32_t>(value) << 8U));
+        acq_dirty_ = true;
+        break;
+    case LOWER_REG_AVG_LOG2:
+        avg_log2_ = (value > kAvgLog2Max) ? kAvgLog2Max : value;
+        resetAccumulator();
+        break;
+    case LOWER_REG_DRDY_TH:
+        drdy_th_ = value;
+        updateDrdy();
+        break;
+    case LOWER_REG_ENC_CTRL:
+        if ((value & LOWER_ENC_CTRL_CLEAR_CNT) != 0U) {
+            zeroAllPositions();
+        }
+        enc_ctrl_ = value & static_cast<uint8_t>(LOWER_ENC_CTRL_ENABLE |
+                                                 LOWER_ENC_CTRL_Z_CLEAR |
+                                                 LOWER_ENC_CTRL_INVERT);
+        cordic_.setInvertDirection((enc_ctrl_ & LOWER_ENC_CTRL_INVERT) != 0U);
+        enc_dirty_ = true;
+        break;
+    case LOWER_REG_HEAD_PWR:
+        head_pwr_ = value & LOWER_HEAD_PWR_ALL;
+        ocp_fault_cnt_ = 0U;
+        ocp_tripped_   = false;
+        pwr_dirty_ = true;
+        break;
+    case LOWER_REG_SRC_SEL:
+        if (((ctrl_ & LOWER_CTRL_RUN) == 0U) && (value <= LOWER_SRC_J1_ADC_CAL)) {
+            src_sel_ = value;
+            resetAccumulator();
+            serial_.cancelPending();
+        }
+        break;
+    case LOWER_REG_STC_POLL_MS:
+        serial_.setPollMs(value);
+        break;
+    case LOWER_REG_OUT_CFG:
+        out_cfg_ = value;
+        out_dirty_ = true;
+        break;
+    case LOWER_REG_SER_CFG:
+        serial_.setSerCfg(value);
+        break;
+    case LOWER_REG_WORK_MODE:
+        writeWorkMode(value);
+        break;
+    case LOWER_REG_INTERP_1VPP:
+        if ((ctrl_ & LOWER_CTRL_RUN) == 0U) {
+            interp_1vpp_staged_ = static_cast<uint16_t>((interp_1vpp_staged_ & 0xFF00U) | value);
+            cordic_.setInterpolation(interp_1vpp_staged_);
+        }
+        break;
+    case LOWER_REG_INTERP_1VPP + 1U:
+        if ((ctrl_ & LOWER_CTRL_RUN) == 0U) {
+            interp_1vpp_staged_ = static_cast<uint16_t>(
+                (interp_1vpp_staged_ & 0x00FFU) | (static_cast<uint32_t>(value) << 8U));
+            cordic_.setInterpolation(interp_1vpp_staged_);
+        }
+        break;
+    case LOWER_REG_INTERP_TTL:
+        if ((ctrl_ & LOWER_CTRL_RUN) == 0U) {
+            interp_ttl_staged_ = static_cast<uint16_t>((interp_ttl_staged_ & 0xFF00U) | value);
+            interp_ttl_ = (interp_ttl_staged_ < LOWER_INTERP_TTL_MIN) ? LOWER_INTERP_TTL_MIN
+                        : (interp_ttl_staged_ > LOWER_INTERP_TTL_MAX) ? LOWER_INTERP_TTL_MAX
+                        : interp_ttl_staged_;
+        }
+        break;
+    case LOWER_REG_INTERP_TTL + 1U:
+        if ((ctrl_ & LOWER_CTRL_RUN) == 0U) {
+            interp_ttl_staged_ = static_cast<uint16_t>(
+                (interp_ttl_staged_ & 0x00FFU) | (static_cast<uint32_t>(value) << 8U));
+            interp_ttl_ = (interp_ttl_staged_ < LOWER_INTERP_TTL_MIN) ? LOWER_INTERP_TTL_MIN
+                        : (interp_ttl_staged_ > LOWER_INTERP_TTL_MAX) ? LOWER_INTERP_TTL_MAX
+                        : interp_ttl_staged_;
+        }
+        break;
+    case LOWER_REG_PITCH_NM:
+        if ((ctrl_ & LOWER_CTRL_RUN) == 0U) {
+            pitch_nm_staged_ = static_cast<uint16_t>((pitch_nm_staged_ & 0xFF00U) | value);
+            pitch_nm_ = (pitch_nm_staged_ < LOWER_PITCH_NM_MIN) ? LOWER_PITCH_NM_MIN : pitch_nm_staged_;
+        }
+        break;
+    case LOWER_REG_PITCH_NM + 1U:
+        if ((ctrl_ & LOWER_CTRL_RUN) == 0U) {
+            pitch_nm_staged_ = static_cast<uint16_t>(
+                (pitch_nm_staged_ & 0x00FFU) | (static_cast<uint32_t>(value) << 8U));
+            pitch_nm_ = (pitch_nm_staged_ < LOWER_PITCH_NM_MIN) ? LOWER_PITCH_NM_MIN : pitch_nm_staged_;
+        }
+        break;
+    case LOWER_REG_FIFO_DATA:
+        burst_request_ = (value == 0U) ? 1U
+                       : (value > LOWER_FIFO_MAX_BURST) ? static_cast<uint8_t>(LOWER_FIFO_MAX_BURST)
+                       : value;
+        return;
+    default:
+        break;
+    }
+    reg_ptr_++;
+}
+
+void LowerBoardApp::commitPendingHwUpdates() {
+    if (reg_ptr_ == LOWER_REG_TUNNEL_TX) {
+        serial_.commitTunnelTx();
+    }
+    (void)calibrator_.commitStaged();
+    if (acq_dirty_) {
+        acq_dirty_ = false;
+        if (rate_div_ < kRateDivMin) {
+            rate_div_ = kRateDivMin;
+        }
+        hal_.setAcquisition((ctrl_ & LOWER_CTRL_RUN) != 0U, rate_div_);
+    }
+    if (enc_dirty_) {
+        const bool clear = enc_clear_req_;
+        enc_dirty_ = false;
+        enc_clear_req_ = false;
+        hal_.applyEncoderCtrl(enc_ctrl_, clear);
+    }
+    if (pwr_dirty_) {
+        pwr_dirty_ = false;
+        hal_.setHeadPower(head_pwr_);
+    }
+    if (out_dirty_) {
+        out_dirty_ = false;
+        updateJ3Limits();
+        if (!isCalOutputActive()) {
+            hal_.writeDac(HeydemannCalibrator::kDacMidCode, HeydemannCalibrator::kDacMidCode);
+        }
+    }
+    uint32_t baud = 0U;
+    bool swap = false;
+    if (serial_.consumeCfgDirty(baud, swap)) {
+        hal_.applySerialConfig(baud, swap);
+    }
+}
+
+void LowerBoardApp::onI2cRxByte(unsigned index, uint8_t value) {
+    if (index == 0U) {
+        if (value == LOWER_REG_SEC_HELLO) {
+            sec_hello_req_ = true;
+            sec_rx_active_ = false;
+            sec_rx_len_    = 0U;
+        } else if (value == LOWER_REG_SEC_FRAME) {
+            sec_hello_req_ = false;
+            sec_rx_active_ = true;
+            sec_rx_[0]     = value;
+            sec_rx_len_    = 1U;
+        } else {
+            /* Strict encrypted-only I2C: reject all plaintext register access. */
+            sec_hello_req_ = false;
+            sec_rx_active_ = false;
+            sec_rx_len_    = 0U;
+            sec_auth_errors_++;
+        }
+        return;
+    }
+
+    if (sec_rx_active_ && (sec_rx_len_ < kSecRxCapacity)) {
+        sec_rx_[sec_rx_len_++] = value;
+    }
+}
+
+void LowerBoardApp::onI2cCommit() {
+    if (!sec_rx_active_) {
+        return;
+    }
+    if ((sec_rx_len_ >= LOWER_SEC_OVERHEAD) && (sec_rx_[1] == LOWER_SEC_FLAG_WRITE)) {
+        uint8_t flags = 0U;
+        uint32_t seq = 0U;
+        size_t plain_len = 0U;
+        const bool ok = lower_sec_open_frame(&sec_session_,
+                                             LOWER_SEC_FLAG_WRITE,
+                                             LOWER_SEC_DIR_HOST_TO_LOWER,
+                                             sec_rx_, sec_rx_len_,
+                                             &flags, &seq,
+                                             sec_plain_, sizeof(sec_plain_), &plain_len);
+        if (!ok) {
+            sec_auth_errors_++;
+        } else if (seq <= sec_session_.seq) {
+            sec_replay_errors_++;
+        } else {
+            sec_session_.seq = seq;
+            for (unsigned i = 0U; i < plain_len; ++i) {
+                applyPlainWriteByte(i, sec_plain_[i]);
+            }
+            commitPendingHwUpdates();
+        }
+    } else if (sec_rx_len_ > 0U) {
+        sec_auth_errors_++;
+    }
+    sec_rx_active_ = false;
+    sec_rx_len_    = 0U;
+}
+
+void LowerBoardApp::onI2cAbort() {
+    sec_hello_req_ = false;
+    sec_rx_active_ = false;
+    sec_rx_len_    = 0U;
+}
+
+size_t LowerBoardApp::preparePlainRead(uint8_t *dst, size_t capacity) {
+    uint8_t image[LOWER_REG_LATEST]{};
+    const uint32_t count = fifo_.count();
+
+    image[LOWER_REG_WHO_AM_I]    = LOWER_WHO_AM_I_VALUE;
+    image[LOWER_REG_FW_VER]      = kFwVersion;
+    image[LOWER_REG_STATUS]      = status();
+    image[LOWER_REG_CTRL]        = ctrl_;
+    putU16Le(&image[LOWER_REG_RATE_DIV], rate_div_);
+    image[LOWER_REG_AVG_LOG2]    = avg_log2_;
+    image[LOWER_REG_DRDY_TH]     = drdy_th_;
+    putU16Le(&image[LOWER_REG_FIFO_COUNT],
+             static_cast<uint16_t>(count > 0xFFFFU ? 0xFFFFU : count));
+    image[LOWER_REG_ENC_CTRL]    = enc_ctrl_;
+    image[LOWER_REG_IO_STATUS]   = io_status_;
+    image[LOWER_REG_HEAD_PWR]    = head_pwr_;
+    image[LOWER_REG_SRC_SEL]     = src_sel_;
+    image[LOWER_REG_STC_POLL_MS] = serial_.pollMs();
+    image[LOWER_REG_OUT_CFG]     = out_cfg_;
+
+    const size_t n = (capacity < kPlainReadLen) ? capacity : kPlainReadLen;
+    for (unsigned i = 0U; i < n; ++i) {
+        const unsigned reg = static_cast<unsigned>(reg_ptr_) + i;
+        dst[i] = (reg < sizeof(image)) ? image[reg] : 0U;
+    }
+    return n;
+}
+
+size_t LowerBoardApp::prepareFifoRead(uint8_t *dst, size_t capacity) {
+    const unsigned requested = burst_request_;
+    unsigned n = 0U;
+    while ((n < requested) && (n < LOWER_FIFO_MAX_BURST) && fifo_.pop(fifo_burst_buf_[n])) {
+        n++;
+    }
+    updateDrdy();
+    return lower_encode_fifo_burst(fifo_burst_buf_, n, requested, dst, capacity);
+}
+
+size_t LowerBoardApp::prepareWorkModeRead(uint8_t *dst, size_t capacity) {
+    uint8_t block[7]{};
+    block[0] = work_mode_ & LOWER_MODE_PERSIST_MASK;
+    putU16Le(&block[1], cordic_.interpolation());
+    putU16Le(&block[3], interp_ttl_);
+    putU16Le(&block[5], pitch_nm_);
+
+    const unsigned offset = static_cast<unsigned>(reg_ptr_ - LOWER_REG_WORK_MODE);
+    size_t len = 0U;
+    for (unsigned i = offset; (i < sizeof(block)) && (len < capacity); ++i) {
+        dst[len++] = block[i];
+    }
+    return (len > 0U) ? len : 1U;
+}
+
+size_t LowerBoardApp::prepareInnerRead(uint8_t *dst, size_t max_len) {
+    switch (reg_ptr_) {
+    case LOWER_REG_LATEST:
+        return lower_encode_latest(&latest_, dst, max_len);
+    case LOWER_REG_FIFO_DATA:
+        return prepareFifoRead(dst, max_len);
+    case LOWER_REG_POWER:
+        return power_.encode(dst, max_len);
+    case LOWER_REG_ENCODER:
+        zero_event_ = false;
+        return lower_encode_encoder(&encoder_, dst, max_len);
+    case LOWER_REG_SER_STATS:
+        return serial_.encodeStats(dst, max_len);
+    case LOWER_REG_SER_CFG:
+        if (max_len > 0U) { dst[0] = serial_.serCfg(); }
+        return (max_len > 0U) ? 1U : 0U;
+    case LOWER_REG_WORK_MODE:
+    case LOWER_REG_INTERP_1VPP:
+    case LOWER_REG_INTERP_1VPP + 1U:
+    case LOWER_REG_INTERP_TTL:
+    case LOWER_REG_INTERP_TTL + 1U:
+    case LOWER_REG_PITCH_NM:
+    case LOWER_REG_PITCH_NM + 1U:
+        return prepareWorkModeRead(dst, max_len);
+    case LOWER_REG_CORDIC_TELEM: {
+        const lower_cordic_telem_t telem = cordicTelem();
+        return lower_encode_cordic_telem(&telem, dst, max_len);
+    }
+    case LOWER_REG_CAL_PARAMS:
+        return calibrator_.encode(dst, max_len);
+    case LOWER_REG_TUNNEL_RX:
+        return serial_.readTunnelRx(dst, max_len);
+    default:
+        return (reg_ptr_ < LOWER_REG_LATEST) ? preparePlainRead(dst, max_len) : 0U;
+    }
+}
+
+size_t LowerBoardApp::prepareI2cRead(const uint8_t *&data) {
+    /* 1. Authenticated HELLO handshake: issue fresh salt & derive session key */
+    if (sec_hello_req_) {
+        sec_hello_req_ = false;
+        const uint32_t salt = hal_.nextSessionSalt();
+        lower_sec_derive_session(&sec_session_, sec_master_key_, salt);
+        const size_t n = lower_sec_encode_hello(sec_master_key_, kFwVersion, salt, tx_);
+        std::memset(tx_ + n, 0, kReadPad);
+        data = tx_;
+        return n + kReadPad;
+    }
+
+    /* 2. Encrypted READ_REQ -> in-place encrypted READ_RESP */
+    if (sec_rx_active_ && (sec_rx_len_ >= LOWER_SEC_OVERHEAD) &&
+        (sec_rx_[1] == LOWER_SEC_FLAG_READ_REQ)) {
+        uint8_t flags = 0U;
+        uint32_t seq = 0U;
+        size_t plain_len = 0U;
+        const bool ok = lower_sec_open_frame(&sec_session_,
+                                             LOWER_SEC_FLAG_READ_REQ,
+                                             LOWER_SEC_DIR_HOST_TO_LOWER,
+                                             sec_rx_, sec_rx_len_,
+                                             &flags, &seq,
+                                             sec_plain_, sizeof(sec_plain_), &plain_len);
+        sec_rx_active_ = false;
+        sec_rx_len_    = 0U;
+
+        if (!ok || (plain_len < 3U)) {
+            sec_auth_errors_++;
+            std::memset(tx_, 0, LOWER_SEC_OVERHEAD + kReadPad);
+            tx_[0] = LOWER_REG_SEC_FRAME;
+            tx_[1] = LOWER_SEC_FLAG_ERR_AUTH;
+            data = tx_;
+            return LOWER_SEC_OVERHEAD + kReadPad;
+        }
+        if (seq <= sec_session_.seq) {
+            sec_replay_errors_++;
+            std::memset(tx_, 0, LOWER_SEC_OVERHEAD + kReadPad);
+            tx_[0] = LOWER_REG_SEC_FRAME;
+            tx_[1] = LOWER_SEC_FLAG_ERR_AUTH;
+            data = tx_;
+            return LOWER_SEC_OVERHEAD + kReadPad;
+        }
+
+        sec_session_.seq = seq;
+        reg_ptr_ = sec_plain_[0];
+        size_t resp_len = static_cast<size_t>(sec_plain_[1]) |
+                          (static_cast<size_t>(sec_plain_[2]) << 8U);
+        if (resp_len > kMaxInnerRead) {
+            resp_len = kMaxInnerRead;
+        }
+        if ((reg_ptr_ == LOWER_REG_FIFO_DATA) && (plain_len >= 4U)) {
+            const uint8_t req_n = sec_plain_[3];
+            burst_request_ = (req_n == 0U) ? 1U
+                           : (req_n > LOWER_FIFO_MAX_BURST)
+                                 ? static_cast<uint8_t>(LOWER_FIFO_MAX_BURST)
+                                 : req_n;
+        }
+
+        uint8_t *const plain_dst = tx_ + LOWER_SEC_HDR_LEN;
+        std::memset(plain_dst, 0, resp_len);
+        (void)prepareInnerRead(plain_dst, resp_len);
+        const size_t total = lower_sec_seal_frame(&sec_session_,
+                                                  LOWER_SEC_FLAG_READ_RESP,
+                                                  LOWER_SEC_DIR_LOWER_TO_HOST,
+                                                  seq,
+                                                  plain_dst, resp_len,
+                                                  tx_, sizeof(tx_));
+        std::memset(tx_ + total, 0, kReadPad);
+        data = tx_;
+        return total + kReadPad;
+    }
+
+    /* 3. Unencrypted read attempt -> reject with zero plaintext disclosure */
+    if (sec_rx_active_) {
+        sec_auth_errors_++;
+    }
+    sec_rx_active_ = false;
+    sec_rx_len_    = 0U;
+    std::memset(tx_, 0, LOWER_SEC_OVERHEAD + kReadPad);
+    tx_[0] = LOWER_REG_SEC_FRAME;
+    tx_[1] = LOWER_SEC_FLAG_ERR_AUTH;
+    data = tx_;
+    return LOWER_SEC_OVERHEAD + kReadPad;
+}
+
+}  // namespace grating::lower

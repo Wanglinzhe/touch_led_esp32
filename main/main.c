@@ -10,10 +10,12 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "hal/uart_ll.h"
 #include "sdkconfig.h"
 
 #include "lissajous_ui.h"
 #include "lower_i2c_link.h"
+#include "lower_link_crypto.h"
 #include "lower_link_protocol.h"
 #include "waveshare_rgb_lcd_port.h"
 
@@ -36,6 +38,7 @@
 
 /* Lower board register-mode polling. */
 #define LOWER_POLL_PERIOD_MS      20U
+#define LOWER_TELEM_PERIOD_MS     50U
 #define LOWER_POWER_PERIOD_MS     1000U
 #define LOWER_RETRY_PERIOD_MS     1000U
 #define LOWER_TUNNEL_POLL_MS      2U
@@ -280,22 +283,25 @@ static void stc_frame_task(void *arg)
 
 #if CONFIG_ADC_LINK_LOWER_I2C
 
-static lissajous_sample_t lower_to_ui_sample(const lower_sample_t *sample)
+static lissajous_sample_t lower_to_ui_sample(const lower_sample_t *sample, bool ttl_stc_mode)
 {
-#if (CONFIG_LOWER_SRC_SEL == 1) || (CONFIG_LOWER_SRC_SEL == 2)
-    /* STC32 serial source: ch0..3 = unsigned 12-bit A+, A-, B+, B- (3.3 V ref). */
-    const int32_t x_counts = (int32_t)(uint16_t)sample->ch[0] - (int32_t)(uint16_t)sample->ch[1];
-    const int32_t y_counts = (int32_t)(uint16_t)sample->ch[2] - (int32_t)(uint16_t)sample->ch[3];
-    lissajous_sample_t ui_sample = {
-        .sample_id = sample->seq,
-        .status = 0,
-        .x_uv = (int32_t)(((int64_t)x_counts * STC_ADC_REF_UV) / STC_ADC_FULL_SCALE_COUNTS),
-        .y_uv = (int32_t)(((int64_t)y_counts * STC_ADC_REF_UV) / STC_ADC_FULL_SCALE_COUNTS),
-        .raw = {(uint16_t)sample->ch[0], (uint16_t)sample->ch[1],
-                (uint16_t)sample->ch[2], (uint16_t)sample->ch[3]},
-    };
-#else
-    /* J1 differential ADC: ch0 = SIN, ch1 = COS, ch2/ch3 = J2 count lo/hi. */
+    if (ttl_stc_mode)
+    {
+        /* TTL mode: STM32 polls J2 STC32 -> ch0..3 = unsigned 12-bit A+, A-, B+, B- (3.3 V ref). */
+        const int32_t x_counts = (int32_t)(uint16_t)sample->ch[0] - (int32_t)(uint16_t)sample->ch[1];
+        const int32_t y_counts = (int32_t)(uint16_t)sample->ch[2] - (int32_t)(uint16_t)sample->ch[3];
+        lissajous_sample_t ui_sample = {
+            .sample_id = sample->seq,
+            .status = 0,
+            .x_uv = (int32_t)(((int64_t)x_counts * STC_ADC_REF_UV) / STC_ADC_FULL_SCALE_COUNTS),
+            .y_uv = (int32_t)(((int64_t)y_counts * STC_ADC_REF_UV) / STC_ADC_FULL_SCALE_COUNTS),
+            .raw = {(uint16_t)sample->ch[0], (uint16_t)sample->ch[1],
+                    (uint16_t)sample->ch[2], (uint16_t)sample->ch[3]},
+        };
+        return ui_sample;
+    }
+
+    /* 1Vpp mode: J1 differential ADC -> ch0 = SIN, ch1 = COS, ch2/ch3 = J2 count lo/hi. */
     lissajous_sample_t ui_sample = {
         .sample_id = sample->seq,
         .status = 0,
@@ -305,11 +311,29 @@ static lissajous_sample_t lower_to_ui_sample(const lower_sample_t *sample)
                                  CONFIG_LOWER_AFE_GAIN_MILLI),
         .raw = {sample->ch[0], sample->ch[1], sample->ch[2], sample->ch[3]},
     };
-#endif
     return ui_sample;
 }
 
-static bool lower_link_connect(void)
+static esp_err_t lower_apply_ui_settings(const lissajous_ui_cmd_t *cfg)
+{
+    esp_err_t ret;
+
+    ret = lower_i2c_link_set_interp(cfg->interp_1vpp, cfg->interp_ttl);
+    if (ret != ESP_OK)
+    {
+        return ret;
+    }
+    ret = lower_i2c_link_set_pitch_nm(cfg->pitch_nm);
+    if (ret != ESP_OK)
+    {
+        return ret;
+    }
+    return lower_i2c_link_set_work_mode(cfg->work_mode);
+}
+
+static bool lower_link_connect(uint8_t *out_fw_version,
+                               uint8_t *out_work_mode,
+                               bool *out_acquiring)
 {
     const lower_i2c_link_config_t config = {
         .drdy_gpio = CONFIG_LOWER_DRDY_GPIO,
@@ -320,6 +344,9 @@ static bool lower_link_connect(void)
     };
     static bool drdy_installed = false;
     lower_i2c_link_config_t effective = config;
+    lissajous_ui_cmd_t ui_cfg;
+    const bool should_run = lissajous_ui_is_acquiring();
+    uint8_t fw_ver = 0;
     esp_err_t ret;
 
     if (drdy_installed)
@@ -334,21 +361,107 @@ static bool lower_link_connect(void)
         return false;
     }
     drdy_installed = drdy_installed || (config.drdy_gpio >= 0);
-    ret = lower_i2c_link_start(true);
+
+    (void)lower_i2c_link_probe(&fw_ver);
+    /* Ensure lower board is stopped before writing locked mode/subdivision registers */
+    ret = lower_i2c_link_start(false);
     if (ret != ESP_OK)
     {
-        ESP_LOGW(TAG, "lower board start failed: %s", esp_err_to_name(ret));
+        ESP_LOGW(TAG, "lower board stop before config failed: %s", esp_err_to_name(ret));
         return false;
     }
-    ESP_LOGI(TAG, "lower board online, src=%d rate_div=%d avg=2^%d burst=%d",
-             CONFIG_LOWER_SRC_SEL, CONFIG_LOWER_RATE_DIV, CONFIG_LOWER_AVG_LOG2,
-             CONFIG_LOWER_FIFO_BURST);
+
+    lissajous_ui_get_settings(&ui_cfg);
+    if (fw_ver >= 0x22U)
+    {
+        ret = lower_apply_ui_settings(&ui_cfg);
+        if (ret != ESP_OK)
+        {
+            ESP_LOGW(TAG, "lower board apply settings failed: %s", esp_err_to_name(ret));
+            return false;
+        }
+    }
+    if (should_run)
+    {
+        ret = lower_i2c_link_start(true);
+        if (ret != ESP_OK)
+        {
+            ESP_LOGW(TAG, "lower board start failed: %s", esp_err_to_name(ret));
+            return false;
+        }
+    }
+    if (out_fw_version != NULL)
+    {
+        *out_fw_version = fw_ver;
+    }
+    if (out_work_mode != NULL)
+    {
+        *out_work_mode = ui_cfg.work_mode;
+    }
+    if (out_acquiring != NULL)
+    {
+        *out_acquiring = should_run;
+    }
+    ESP_LOGI(TAG, "lower board online fw=0x%02X state=%s mode=0x%02X N1=%u Nttl=%u pitch=%unm",
+             (unsigned)fw_ver, should_run ? "RUN" : "IDLE", (unsigned)ui_cfg.work_mode,
+             (unsigned)ui_cfg.interp_1vpp, (unsigned)ui_cfg.interp_ttl,
+             (unsigned)ui_cfg.pitch_nm);
     return true;
 }
+
+static void lower_log_status_line(bool acquiring, uint8_t fw_version,
+                                  const lower_power_t *power, bool power_valid,
+                                  const lower_cordic_telem_t *telem, bool telem_valid,
+                                  const lower_sample_t *last_sample, bool sample_valid,
+                                  uint32_t rx_cnt, uint32_t bus_err,
+                                  uint32_t crc_err, uint32_t gap_cnt)
+{
+    ESP_LOGI(TAG,
+             "STAT state=%s fw=0x%02X vbat=%umV pwr_fl=0x%02X "
+             "vpp=%umV(sin=%u,cos=%u) r=%u phase=%u pos=%" PRId64 "nm cyc=%" PRId32 " "
+             "dir=%d q=0x%02X raw=(%d,%d) rx=%" PRIu32 " bus_err=%" PRIu32 " "
+             "crc_err=%" PRIu32 " gap=%" PRIu32,
+             acquiring ? "RUN" : "IDLE",
+             (unsigned)fw_version,
+             power_valid ? (unsigned)power->vbat_mv : 0U,
+             power_valid ? (unsigned)power->flags : 0U,
+             telem_valid ? (unsigned)telem->vpp_avg_mv : 0U,
+             telem_valid ? (unsigned)telem->sin_vpp_mv : 0U,
+             telem_valid ? (unsigned)telem->cos_vpp_mv : 0U,
+             telem_valid ? (unsigned)telem->radius_counts : 0U,
+             telem_valid ? (unsigned)telem->phase_u16 : 0U,
+             telem_valid ? telem->pos_nm : 0LL,
+             telem_valid ? telem->cycles_1vpp : 0,
+             telem_valid ? (int)telem->dir_1vpp : 0,
+             telem_valid ? (unsigned)telem->signal_quality : 0U,
+             sample_valid ? (int)last_sample->ch[0] : 0,
+             sample_valid ? (int)last_sample->ch[1] : 0,
+             rx_cnt, bus_err, crc_err, gap_cnt);
+}
+
+#if !CONFIG_LOWER_LINK_UART_SIM
+static char poll_diag_console_cmd(void)
+{
+    uart_dev_t *const hw = UART_LL_GET_HW(UART_NUM_0);
+    if (uart_ll_get_rxfifo_len(hw) == 0U)
+    {
+        return '\0';
+    }
+    uint8_t ch = 0U;
+    uart_ll_read_rxfifo(hw, &ch, 1U);
+    return (char)ch;
+}
+#endif
 
 static void lower_register_task(void *arg)
 {
     static lower_sample_t samples[LOWER_FIFO_MAX_BURST];
+    lower_power_t last_power = {0};
+    lower_cordic_telem_t last_telem = {0};
+    lower_sample_t last_sample = {0};
+    bool power_valid = false;
+    bool telem_valid = false;
+    bool sample_valid = false;
     uint32_t response_count = 0;
     uint32_t bus_error_count = 0;
     uint32_t crc_error_count = 0;
@@ -356,14 +469,19 @@ static void lower_register_task(void *arg)
     uint32_t expected_seq = 0;
     bool have_expected = false;
     bool online = false;
-    bool was_paused = false;
+    bool acquiring = false;
+    uint8_t fw_version = 0;
+    uint8_t active_work_mode = LOWER_MODE_1VPP | LOWER_MODE_CAL_OUT_EN;
     TickType_t next_power_tick = 0;
+    TickType_t next_telem_tick = 0;
+    TickType_t next_stat_tick = 0;
 
     (void)arg;
 
     while (true)
     {
         lissajous_ui_counters_t counters;
+        lissajous_ui_cmd_t cmd;
         uint8_t status = 0;
         uint16_t fifo_count = 0;
         unsigned sample_count = 0;
@@ -373,29 +491,205 @@ static void lower_register_task(void *arg)
 
         if (!online)
         {
-            online = lower_link_connect();
+            online = lower_link_connect(&fw_version, &active_work_mode, &acquiring);
             have_expected = false;
+            lissajous_ui_submit_link_state(online, fw_version);
             if (!online)
             {
                 lissajous_ui_submit_power(NULL, false);
+                lissajous_ui_submit_telem(NULL, false);
                 vTaskDelay(pdMS_TO_TICKS(LOWER_RETRY_PERIOD_MS));
                 continue;
             }
             next_power_tick = xTaskGetTickCount();
+            next_telem_tick = xTaskGetTickCount();
+            next_stat_tick = xTaskGetTickCount() + pdMS_TO_TICKS(500U);
         }
 
-        if (lissajous_ui_is_paused())
+#if !CONFIG_LOWER_LINK_UART_SIM
         {
-            was_paused = true;
-            vTaskDelay(pdMS_TO_TICKS(LOWER_POLL_PERIOD_MS));
+            const char diag_ch = poll_diag_console_cmd();
+            if ((diag_ch == 's') || (diag_ch == 'S'))
+            {
+                ESP_LOGI(TAG, "CMD: START acquisition");
+                (void)lissajous_ui_request_start();
+            }
+            else if ((diag_ch == 'p') || (diag_ch == 'P'))
+            {
+                ESP_LOGI(TAG, "CMD: STOP acquisition");
+                (void)lissajous_ui_request_stop();
+            }
+            else if ((diag_ch == 'z') || (diag_ch == 'Z'))
+            {
+                ESP_LOGI(TAG, "CMD: ZERO position");
+                (void)lissajous_ui_request_zero();
+            }
+            else if ((diag_ch == 'r') || (diag_ch == 'R'))
+            {
+                ESP_LOGI(TAG, "CMD: RESET amp stats");
+                (void)lissajous_ui_request_reset_amp();
+            }
+            else if ((diag_ch == 'i') || (diag_ch == 'I'))
+            {
+                uint8_t io_st = 0U;
+                uint8_t wm = 0U;
+                uint16_t n1 = 0U, nttl = 0U, pitch = 0U;
+                if (lower_i2c_link_read_power(&last_power) == ESP_OK)
+                {
+                    power_valid = true;
+                }
+                if (fw_version >= 0x22U &&
+                    lower_i2c_link_read_cordic_telem(&last_telem) == ESP_OK)
+                {
+                    telem_valid = true;
+                }
+                (void)lower_i2c_link_read_io_status(&io_st);
+                (void)lower_i2c_link_read_work_mode(&wm, &n1, &nttl, &pitch);
+                ESP_LOGI(TAG, "INFO io=0x%02X mode=0x%02X N1=%u Nttl=%u pitch=%unm",
+                         (unsigned)io_st, (unsigned)wm, (unsigned)n1,
+                         (unsigned)nttl, (unsigned)pitch);
+                lower_log_status_line(acquiring, fw_version, &last_power, power_valid,
+                                      &last_telem, telem_valid, &last_sample, sample_valid,
+                                      response_count, bus_error_count, crc_error_count, gap_count);
+            }
+        }
+#endif
+
+        /* Handle touchscreen control commands immediately */
+        while (lissajous_ui_pop_command(&cmd))
+        {
+            if (fw_version < 0x22U)
+            {
+                continue;
+            }
+            switch (cmd.kind)
+            {
+            case UI_CMD_APPLY_CONFIG:
+                /* Type (1Vpp/TTL), CalOut & Subdivision N can ONLY be changed while stopped */
+                if (!acquiring)
+                {
+                    ret = lower_apply_ui_settings(&cmd);
+                    if (ret == ESP_OK)
+                    {
+                        active_work_mode = cmd.work_mode;
+                        next_telem_tick = 0;
+                    }
+                    else if (ret == ESP_ERR_INVALID_CRC)
+                    {
+                        online = false;
+                        lissajous_ui_submit_link_state(false, 0);
+                    }
+                }
+                break;
+            case UI_CMD_START_ACQ:
+                (void)lower_i2c_link_start(false);
+                ret = lower_apply_ui_settings(&cmd);
+                if (ret == ESP_OK)
+                {
+                    active_work_mode = cmd.work_mode;
+                    ret = lower_i2c_link_start(true);
+                }
+                if (ret == ESP_OK)
+                {
+                    acquiring = true;
+                    have_expected = false;
+                    next_telem_tick = 0;
+                }
+                else
+                {
+                    online = false;
+                    lissajous_ui_submit_link_state(false, 0);
+                }
+                break;
+            case UI_CMD_STOP_ACQ:
+                ret = lower_i2c_link_start(false);
+                acquiring = false;
+                have_expected = false;
+                next_telem_tick = 0;
+                if (ret == ESP_ERR_INVALID_CRC)
+                {
+                    online = false;
+                    lissajous_ui_submit_link_state(false, 0);
+                }
+                break;
+            case UI_CMD_ZERO_POSITION:
+                ret = lower_i2c_link_zero_position(active_work_mode);
+                if (ret == ESP_OK)
+                {
+                    next_telem_tick = 0;
+                }
+                break;
+            case UI_CMD_RESET_AMP_STATS:
+                ret = lower_i2c_link_reset_amp_stats(active_work_mode);
+                if (ret == ESP_OK)
+                {
+                    next_telem_tick = 0;
+                }
+                break;
+            default:
+                break;
+            }
+        }
+        if (!online)
+        {
             continue;
         }
-        if (was_paused)
+
+        /* Poll telemetry (50 ms when acquiring, 250 ms keepalive when idle) */
+        if ((fw_version >= 0x22U) && (xTaskGetTickCount() >= next_telem_tick))
         {
-            /* Discard samples captured while paused so the trace restarts cleanly. */
-            was_paused = false;
-            have_expected = false;
-            (void)lower_i2c_link_start(true);
+            lower_cordic_telem_t telem;
+            const uint32_t period_ms = acquiring ? LOWER_TELEM_PERIOD_MS : 250U;
+            next_telem_tick = xTaskGetTickCount() + pdMS_TO_TICKS(period_ms);
+            ret = lower_i2c_link_read_cordic_telem(&telem);
+            if (ret == ESP_OK)
+            {
+                last_telem = telem;
+                telem_valid = true;
+                lissajous_ui_submit_telem(&telem, true);
+            }
+            else if (ret == ESP_ERR_INVALID_CRC)
+            {
+                crc_error_count++;
+                online = false;  /* Session reset (e.g. lower board rebooted): re-handshake & re-apply UI config */
+                lissajous_ui_submit_link_state(false, 0);
+                continue;
+            }
+            else
+            {
+                bus_error_count++;
+                if ((bus_error_count % 10U) == 0U)
+                {
+                    online = false;
+                    lissajous_ui_submit_link_state(false, 0);
+                    continue;
+                }
+            }
+        }
+
+        if (!acquiring)
+        {
+            if (xTaskGetTickCount() >= next_power_tick)
+            {
+                lower_power_t power;
+                next_power_tick = xTaskGetTickCount() + pdMS_TO_TICKS(LOWER_POWER_PERIOD_MS);
+                ret = lower_i2c_link_read_power(&power);
+                if (ret == ESP_OK)
+                {
+                    last_power = power;
+                    power_valid = true;
+                }
+                lissajous_ui_submit_power(&power, ret == ESP_OK);
+            }
+            if (xTaskGetTickCount() >= next_stat_tick)
+            {
+                next_stat_tick = xTaskGetTickCount() + pdMS_TO_TICKS(2000U);
+                lower_log_status_line(acquiring, fw_version, &last_power, power_valid,
+                                      &last_telem, telem_valid, &last_sample, sample_valid,
+                                      response_count, bus_error_count, crc_error_count, gap_count);
+            }
+            vTaskDelay(pdMS_TO_TICKS(LOWER_POLL_PERIOD_MS));
+            continue;
         }
 
         (void)lower_i2c_link_wait_drdy(LOWER_POLL_PERIOD_MS);
@@ -403,14 +697,32 @@ static void lower_register_task(void *arg)
         ret = lower_i2c_link_read_status(&status, &fifo_count);
         if (ret != ESP_OK)
         {
-            bus_error_count++;
+            if (ret == ESP_ERR_INVALID_CRC)
+            {
+                crc_error_count++;
+                online = false;  /* Encrypted session invalidated: force full reconnect & config resync */
+                lissajous_ui_submit_link_state(false, 0);
+            }
+            else
+            {
+                bus_error_count++;
+                if ((bus_error_count % 10U) == 0U)
+                {
+                    online = false;  /* re-probe and re-configure */
+                    lissajous_ui_submit_link_state(false, 0);
+                }
+            }
             counters = make_counters(response_count, bus_error_count, crc_error_count,
                                      gap_count, false);
             lissajous_ui_submit_gap(&counters);
-            if ((bus_error_count % 10U) == 0U)
-            {
-                online = false;  /* re-probe and re-configure */
-            }
+            continue;
+        }
+
+        if ((status & LOWER_STATUS_RUNNING) == 0U)
+        {
+            ESP_LOGW(TAG, "lower board stopped unexpectedly (status=0x%02X), re-syncing", status);
+            online = false;
+            lissajous_ui_submit_link_state(false, 0);
             continue;
         }
 
@@ -428,6 +740,9 @@ static void lower_register_task(void *arg)
 
         while (fifo_count > 0U)
         {
+            const bool is_ttl_stc = ((active_work_mode & LOWER_MODE_TTL) != 0U) ||
+                                    ((fw_version < 0x22U) &&
+                                     ((CONFIG_LOWER_SRC_SEL == 1) || (CONFIG_LOWER_SRC_SEL == 2)));
             requested = (fifo_count > CONFIG_LOWER_FIFO_BURST) ?
                         CONFIG_LOWER_FIFO_BURST : fifo_count;
             ret = lower_i2c_link_read_fifo(requested, samples, &sample_count);
@@ -448,7 +763,7 @@ static void lower_register_task(void *arg)
             }
             for (index = 0; index < sample_count; index++)
             {
-                const lissajous_sample_t ui_sample = lower_to_ui_sample(&samples[index]);
+                const lissajous_sample_t ui_sample = lower_to_ui_sample(&samples[index], is_ttl_stc);
 
                 if (have_expected && (samples[index].seq != expected_seq))
                 {
@@ -459,6 +774,8 @@ static void lower_register_task(void *arg)
                 }
                 expected_seq = samples[index].seq + 1U;
                 have_expected = true;
+                last_sample = samples[index];
+                sample_valid = true;
                 response_count++;
                 counters = make_counters(response_count, bus_error_count, crc_error_count,
                                          gap_count, false);
@@ -477,7 +794,20 @@ static void lower_register_task(void *arg)
 
             next_power_tick = xTaskGetTickCount() + pdMS_TO_TICKS(LOWER_POWER_PERIOD_MS);
             ret = lower_i2c_link_read_power(&power);
+            if (ret == ESP_OK)
+            {
+                last_power = power;
+                power_valid = true;
+            }
             lissajous_ui_submit_power(&power, ret == ESP_OK);
+        }
+
+        if (xTaskGetTickCount() >= next_stat_tick)
+        {
+            next_stat_tick = xTaskGetTickCount() + pdMS_TO_TICKS(2000U);
+            lower_log_status_line(acquiring, fw_version, &last_power, power_valid,
+                                  &last_telem, telem_valid, &last_sample, sample_valid,
+                                  response_count, bus_error_count, crc_error_count, gap_count);
         }
 
         counters = make_counters(response_count, bus_error_count, crc_error_count,
@@ -495,24 +825,39 @@ void app_main(void)
         .title = "STC ADC  Lissajous 1:1",
         .raw_names = {"ADC11", "ADC10", "ADC9", "ADC8"},
         .show_power = false,
+        .enable_lower_controls = false,
+        .initial_work_mode = LOWER_MODE_TTL,
+        .initial_interp_1vpp = LOWER_INTERP_1VPP_DEFAULT,
+        .initial_interp_ttl = LOWER_INTERP_TTL_DEFAULT,
+        .pitch_nm = LOWER_PITCH_NM_DEFAULT,
     };
 #elif CONFIG_ADC_LINK_LOWER_I2C && ((CONFIG_LOWER_SRC_SEL == 1) || (CONFIG_LOWER_SRC_SEL == 2))
     static const lissajous_ui_config_t ui_config = {
-        .title = "G431 STC  Lissajous 1:1",
+        .title = "GRATING TESTER  [TTL]",
         .raw_names = {"A+", "A-", "B+", "B-"},
         .show_power = true,
+        .enable_lower_controls = true,
+        .initial_work_mode = LOWER_MODE_TTL,
+        .initial_interp_1vpp = LOWER_INTERP_1VPP_DEFAULT,
+        .initial_interp_ttl = LOWER_INTERP_TTL_DEFAULT,
+        .pitch_nm = LOWER_PITCH_NM_DEFAULT,
     };
 #else
     static const lissajous_ui_config_t ui_config = {
-        .title = "G431 ADC  Lissajous 1:1",
+        .title = "GRATING TESTER  [1Vpp]",
         .raw_names = {"SIN", "COS", "ENCL", "ENCH"},
         .show_power = true,
+        .enable_lower_controls = true,
+        .initial_work_mode = LOWER_MODE_1VPP | LOWER_MODE_CAL_OUT_EN,
+        .initial_interp_1vpp = LOWER_INTERP_1VPP_DEFAULT,
+        .initial_interp_ttl = LOWER_INTERP_TTL_DEFAULT,
+        .pitch_nm = LOWER_PITCH_NM_DEFAULT,
     };
 #endif
 
-    if (!adc_debug_protocol_self_test())
+    if (!adc_debug_protocol_self_test() || !lower_link_crypto_self_test())
     {
-        ESP_LOGE(TAG, "protocol self-test failed");
+        ESP_LOGE(TAG, "protocol/crypto self-test failed");
         return;
     }
 
@@ -526,13 +871,16 @@ void app_main(void)
     if (lcd_ret != ESP_OK) {
         ESP_LOGE(TAG, "LCD init failed: %s", esp_err_to_name(lcd_ret));
     } else {
-        lcd_ret = waveshare_rgb_lcd_backlight_on();
-        if (lcd_ret != ESP_OK) {
-            ESP_LOGW(TAG, "backlight failed: %s", esp_err_to_name(lcd_ret));
-        }
         lcd_ret = lissajous_ui_init(panel_handle, touch_handle, &ui_config);
         if (lcd_ret != ESP_OK) {
             ESP_LOGE(TAG, "UI init failed: %s", esp_err_to_name(lcd_ret));
+        }
+        /* Wait >1 VSYNC (~40 ms at ~38 Hz) so the RGB glass has latched frame 1
+         * of the dark #081020 boot splash before turning on the backlight. */
+        vTaskDelay(pdMS_TO_TICKS(50));
+        lcd_ret = waveshare_rgb_lcd_backlight_on();
+        if (lcd_ret != ESP_OK) {
+            ESP_LOGW(TAG, "backlight failed: %s", esp_err_to_name(lcd_ret));
         }
     }
 

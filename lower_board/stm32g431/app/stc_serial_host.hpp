@@ -1,0 +1,235 @@
+#ifndef GRATING_LOWER_STC_SERIAL_HOST_HPP
+#define GRATING_LOWER_STC_SERIAL_HOST_HPP
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+
+extern "C" {
+#include "adc_debug_protocol.h"
+#include "lower_link_protocol.h"
+}
+
+namespace grating::lower {
+
+/**
+ * Manages the STC32 serial encoder host poller (USART1 on J1 / USART3 on J2)
+ * and transparent I2C <-> UART tunnel mode.
+ *
+ * Thread/ISR safety: prepareTxFrame() extracts a ready TX packet in < 2 us
+ * inside a critical section so the caller can invoke UART TX with IRQs enabled.
+ */
+class StcSerialHost {
+public:
+    static constexpr uint8_t  kDefaultPollMs     = 2U;
+    static constexpr uint32_t kResponseTimeoutMs = 20U;
+    static constexpr uint8_t  kSerCfgSwapTxRx    = (1U << 5); /* Optional USART_CR2.SWAP */
+
+    struct TxFrame {
+        bool port_j1 = false;
+        uint8_t data[ADC_DEBUG_MAX_FRAME_LEN]{};
+        size_t len = 0U;
+    };
+
+    StcSerialHost() { reset(); }
+
+    void reset() {
+        adc_debug_parser_init(&parser_);
+        std::memset(&stats_, 0, sizeof(stats_));
+        poll_ms_       = kDefaultPollMs;
+        ser_cfg_       = 0U;
+        seq_           = 0U;
+        pending_seq_   = 0U;
+        pending_       = false;
+        deadline_ms_   = 0U;
+        next_poll_ms_  = 0U;
+        tunnel_tx_len_ = 0U;
+        tunnel_tx_rdy_ = false;
+        tunnel_rx_len_ = 0U;
+        cfg_dirty_     = false;
+    }
+
+    static uint32_t baudFromIndex(uint8_t ser_cfg) {
+        switch (ser_cfg & LOWER_SER_CFG_BAUD_MASK) {
+        case 1U: return 115200U;
+        case 2U: return 230400U;
+        case 3U: return 921600U;
+        case 4U: return 1000000U;
+        default: return 460800U;
+        }
+    }
+
+    static bool swapFromCfg(uint8_t ser_cfg) {
+        return (ser_cfg & kSerCfgSwapTxRx) != 0U;
+    }
+
+    void setPollMs(uint8_t ms) { poll_ms_ = ms; }
+    uint8_t pollMs() const { return poll_ms_; }
+
+    void setSerCfg(uint8_t cfg) {
+        if (ser_cfg_ != cfg) {
+            ser_cfg_ = cfg;
+            cfg_dirty_ = true;
+        }
+    }
+    uint8_t serCfg() const { return ser_cfg_; }
+
+    bool consumeCfgDirty(uint32_t &baudrate, bool &swap_txrx) {
+        if (!cfg_dirty_) {
+            return false;
+        }
+        cfg_dirty_ = false;
+        baudrate = baudFromIndex(ser_cfg_);
+        swap_txrx = swapFromCfg(ser_cfg_);
+        return true;
+    }
+
+    void markCfgDirty() { cfg_dirty_ = true; }
+    void cancelPending() { pending_ = false; }
+
+    bool activePortIsJ1(uint8_t ctrl, uint8_t src_sel) const {
+        if ((ctrl & LOWER_CTRL_TUNNEL) != 0U) {
+            return (ser_cfg_ & LOWER_SER_CFG_TUNNEL_J1) != 0U;
+        }
+        return src_sel == LOWER_SRC_J1_STC;
+    }
+
+    bool pollingEnabled(uint8_t ctrl, uint8_t src_sel) const {
+        return ((ctrl & LOWER_CTRL_RUN) != 0U) &&
+               ((ctrl & LOWER_CTRL_TUNNEL) == 0U) &&
+               (poll_ms_ > 0U) &&
+               ((src_sel == LOWER_SRC_J2_STC) || (src_sel == LOWER_SRC_J1_STC));
+    }
+
+    /* Tunnel TX staging from I2C writes */
+    void beginTunnelTx() { tunnel_tx_len_ = 0U; }
+    void pushTunnelTxByte(uint8_t value) {
+        if (tunnel_tx_len_ < sizeof(tunnel_tx_)) {
+            tunnel_tx_[tunnel_tx_len_++] = value;
+        }
+    }
+    void commitTunnelTx() {
+        if (tunnel_tx_len_ > 0U) {
+            tunnel_tx_rdy_ = true;
+        }
+    }
+
+    /* Read & clear tunnel RX response into I2C TX buffer: [len, data...] */
+    size_t readTunnelRx(uint8_t *dst, size_t capacity) {
+        if ((dst == nullptr) || (capacity == 0U)) {
+            return 0U;
+        }
+        const size_t n = (tunnel_rx_len_ < (capacity - 1U)) ? tunnel_rx_len_ : (capacity - 1U);
+        dst[0] = static_cast<uint8_t>(n);
+        if (n > 0U) {
+            std::memcpy(&dst[1], tunnel_rx_, n);
+            tunnel_rx_len_ = 0U;
+        }
+        return 1U + n;
+    }
+
+    /** Extract pending tunnel or poll TX frame for transmission outside IRQ-disable. */
+    bool prepareTxFrame(uint32_t now_ms, uint8_t ctrl, uint8_t src_sel, TxFrame &out) {
+        out.len = 0U;
+        if (tunnel_tx_rdy_) {
+            tunnel_tx_rdy_ = false;
+            tunnel_rx_len_ = 0U;
+            if (tunnel_tx_len_ > 0U) {
+                out.port_j1 = activePortIsJ1(ctrl, src_sel);
+                std::memcpy(out.data, tunnel_tx_, tunnel_tx_len_);
+                out.len = tunnel_tx_len_;
+                return true;
+            }
+            return false;
+        }
+
+        if (!pollingEnabled(ctrl, src_sel)) {
+            pending_ = false;
+            return false;
+        }
+
+        if (pending_ && (static_cast<int32_t>(now_ms - deadline_ms_) >= 0)) {
+            pending_ = false;
+            stats_.timeout_count++;
+        }
+
+        if (!pending_ && (static_cast<int32_t>(now_ms - next_poll_ms_) >= 0)) {
+            size_t len = 0U;
+            pending_seq_ = seq_++;
+            next_poll_ms_ = now_ms + poll_ms_;
+            if (adc_debug_encode_get_adc(pending_seq_, out.data, sizeof(out.data), &len)) {
+                out.port_j1 = activePortIsJ1(ctrl, src_sel);
+                out.len = len;
+                pending_ = true;
+                deadline_ms_ = now_ms + kResponseTimeoutMs;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Feed one received UART byte. Returns true and fills out_ch[4] if a valid
+     * matching STC32 ADC response frame completed.
+     */
+    bool onRxByte(bool port_j1, uint8_t byte, uint8_t ctrl, uint8_t src_sel,
+                  int16_t out_ch[LOWER_CHANNEL_COUNT]) {
+        if (port_j1 != activePortIsJ1(ctrl, src_sel)) {
+            return false;
+        }
+
+        if ((ctrl & LOWER_CTRL_TUNNEL) != 0U) {
+            if (tunnel_rx_len_ < sizeof(tunnel_rx_)) {
+                tunnel_rx_[tunnel_rx_len_++] = byte;
+            }
+            return false;
+        }
+
+        adc_debug_response_t resp{};
+        const bool got = adc_debug_parser_feed(&parser_, byte, &resp);
+        stats_.crc_error_count    = parser_.crc_error_count;
+        stats_.format_error_count = parser_.format_error_count;
+        if (!got || !pending_ || (resp.sequence != pending_seq_)) {
+            return false;
+        }
+
+        pending_ = false;
+        if (resp.status == ADC_DEBUG_STATUS_OK) {
+            out_ch[0] = static_cast<int16_t>(resp.adc11);
+            out_ch[1] = static_cast<int16_t>(resp.adc10);
+            out_ch[2] = static_cast<int16_t>(resp.adc9);
+            out_ch[3] = static_cast<int16_t>(resp.adc8);
+            stats_.ok_count++;
+            return true;
+        }
+        return false;
+    }
+
+    const lower_ser_stats_t &stats() const { return stats_; }
+
+    size_t encodeStats(uint8_t *buf, size_t capacity) const {
+        return lower_encode_ser_stats(&stats_, buf, capacity);
+    }
+
+private:
+    adc_debug_parser_t parser_{};
+    lower_ser_stats_t stats_{};
+    uint8_t poll_ms_       = kDefaultPollMs;
+    uint8_t ser_cfg_       = 0U;
+    uint8_t seq_           = 0U;
+    uint8_t pending_seq_   = 0U;
+    bool pending_          = false;
+    uint32_t deadline_ms_  = 0U;
+    uint32_t next_poll_ms_ = 0U;
+
+    uint8_t tunnel_tx_[ADC_DEBUG_MAX_FRAME_LEN]{};
+    uint8_t tunnel_tx_len_ = 0U;
+    bool tunnel_tx_rdy_    = false;
+    uint8_t tunnel_rx_[ADC_DEBUG_MAX_FRAME_LEN]{};
+    uint8_t tunnel_rx_len_ = 0U;
+    bool cfg_dirty_        = false;
+};
+
+}  // namespace grating::lower
+
+#endif

@@ -1,0 +1,131 @@
+#ifndef GRATING_LOWER_STM32_BOARD_HAL_HPP
+#define GRATING_LOWER_STM32_BOARD_HAL_HPP
+
+#include <cstddef>
+#include <cstdint>
+
+extern "C" {
+#include "board_pins.h"
+}
+
+#include "board_hal.hpp"
+
+namespace grating::lower {
+
+class LowerBoardApp;
+
+/**
+ * Concrete STM32G431CBT6 HAL driver class implementing IBoardHal.
+ *
+ * Owns all ST HAL peripheral handles, circular dual-ADC DMA buffer, and
+ * interrupt-routing callbacks in a single encapsulated singleton with zero
+ * dynamic allocation.
+ */
+class Stm32BoardHal final : public IBoardHal {
+public:
+    static constexpr size_t kAdcDmaHalfLen = 16U;
+    static constexpr size_t kUartTxBufLen  = 32U;
+
+    static Stm32BoardHal &instance();
+
+    /** Initialize clocks (24 MHz HSE -> 170 MHz + HSI16 fallback, VREFBUF 2.5V), GPIO, TIM, ADC/DAC. */
+    void initCorePeripherals();
+
+    /** Attach LowerBoardApp and start I2C2 slave, USART1/3 RX, and optional IWDG. */
+    void attachAndStartComm(LowerBoardApp &app);
+
+    /* Main-loop helpers */
+    uint8_t sampleIoStatus() const;
+    int32_t readTtlEncoderCount() const;
+    bool sample5vRail14Bit(int32_t &out_code14);
+    uint32_t nowMs() const;
+    void feedWatchdog();
+    void sleepUntilEvent();
+
+    /* Fail-safe emergency shutdown (called from fault vectors / init errors) */
+    [[noreturn]] void enterSafeFaultState();
+
+    /* IBoardHal overrides */
+    void setAcquisition(bool run, uint16_t rate_div) override;
+    void setDrdy(bool asserted) override;
+    void writeDac(uint16_t dac_sin, uint16_t dac_cos) override;
+    void setHeadPower(uint8_t mask) override;
+    void setJ3Limits(bool p_triggered, bool q_triggered) override;
+    void setJ3Zero(bool asserted) override;
+    void applyEncoderCtrl(uint8_t enc_ctrl, bool clear_cnt) override;
+    void applySerialConfig(uint32_t baudrate, bool swap_txrx) override;
+    void uartSend(bool port_j1, const uint8_t *data, size_t len) override;
+    void cordicPhaseModulus(int16_t cos_val, int16_t sin_val,
+                            int32_t &phase_q31, uint16_t &radius_counts) override;
+    uint32_t nextSessionSalt() override;
+
+    /* Interrupt & HAL callback dispatchers (invoked by extern "C" bridges) */
+    void irqDmaAdc();
+    void irqDmaI2cTx();
+    void irqI2cEv();
+    void irqI2cEr();
+    void irqUsart1();
+    void irqUsart3();
+
+    void onAdcHalfCplt(ADC_HandleTypeDef *hadc);
+    void onAdcFullCplt(ADC_HandleTypeDef *hadc);
+    void onAdcError(ADC_HandleTypeDef *hadc);
+    void onGpioExti(uint16_t pin);
+    void onUartRxCplt(UART_HandleTypeDef *huart);
+    void onUartError(UART_HandleTypeDef *huart);
+    void onI2cAddr(I2C_HandleTypeDef *hi2c, uint8_t direction);
+    void onI2cSlaveRxCplt(I2C_HandleTypeDef *hi2c);
+    void onI2cListenCplt(I2C_HandleTypeDef *hi2c);
+    void onI2cError(I2C_HandleTypeDef *hi2c);
+
+private:
+    Stm32BoardHal() = default;
+    Stm32BoardHal(const Stm32BoardHal &) = delete;
+    Stm32BoardHal &operator=(const Stm32BoardHal &) = delete;
+
+    void initClocksAndVref();
+    void initGpio();
+    void initTimers();
+    void initAnalog();
+    void initCordic();
+    void initRng();
+    void initComm();
+    void initWatchdog();
+    void processAdcBlock(const uint32_t *buf, unsigned count);
+    void reconfigOneUart(UART_HandleTypeDef &huart, uint8_t &rx_byte,
+                         uint32_t baudrate, bool swap_txrx);
+    static uint16_t applyBoardDacTrim(uint16_t code);
+
+    LowerBoardApp *app_ = nullptr;
+
+    ADC_HandleTypeDef hadc1_{};
+    ADC_HandleTypeDef hadc2_{};
+    DMA_HandleTypeDef hdma_adc1_{};
+    DAC_HandleTypeDef hdac1_{};
+    I2C_HandleTypeDef hi2c2_{};
+    DMA_HandleTypeDef hdma_i2c2_tx_{};
+    TIM_HandleTypeDef htim2_{};
+    TIM_HandleTypeDef htim6_{};
+    UART_HandleTypeDef huart1_{};
+    UART_HandleTypeDef huart3_{};
+#if defined(ENABLE_IWDG) && (ENABLE_IWDG != 0)
+    IWDG_HandleTypeDef hiwdg_{};
+#endif
+
+    uint32_t adc_cdr_[kAdcDmaHalfLen * 2U]{};
+    uint8_t i2c_rx_byte_  = 0U;
+    unsigned i2c_rx_idx_  = 0U;
+    uint8_t u1_rx_byte_   = 0U;
+    uint8_t u3_rx_byte_   = 0U;
+    uint8_t u1_tx_buf_[kUartTxBufLen]{};
+    uint8_t u3_tx_buf_[kUartTxBufLen]{};
+    uint32_t uart_baud_   = 460800U;
+    uint32_t salt_seq_    = 0U;
+    bool uart_swap_       = false;
+    bool uart_ready_      = false;
+    bool rng_ready_       = false;
+};
+
+}  // namespace grating::lower
+
+#endif

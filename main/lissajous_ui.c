@@ -1,8 +1,10 @@
 #include "lissajous_ui.h"
+#include "boot_splash.h"
 
 #include <assert.h>
 #include <inttypes.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "driver/gpio.h"
 #include "esp_check.h"
@@ -15,60 +17,164 @@
 
 #include "waveshare_rgb_lcd_port.h"
 
-#define UI_WIDTH                    800
-#define UI_HEIGHT                   480
-#define PLOT_X                      12
-#define PLOT_Y                      48
-#define PLOT_WIDTH                  410
-#define PLOT_HEIGHT                 410
-#define PLOT_CENTER_X               (PLOT_WIDTH / 2)
-#define PLOT_CENTER_Y               (PLOT_HEIGHT / 2)
-/*
- * Samples arrive as input-referred differential microvolts. A grating 1 Vpp
- * sin/cos pair measured differentially has about a 1000 mV Lissajous radius.
- * The plot edge is 1500 mV on both axes so that circle stays round, large,
- * and unclipped.
- */
-#define LISSAJOUS_EDGE_RADIUS_UV    1500000
-#define UI_REFRESH_PERIOD_MS        20U
-#define UI_EVENT_QUEUE_LENGTH       128U
-#define UI_COUNTER_QUEUE_RESERVE    8U
+#define UI_WIDTH                     800
+#define UI_HEIGHT                    480
+
+/* Left column: 1:1 Lissajous canvas + bottom amplitude / TTL density strip */
+#define PLOT_X                       12
+#define PLOT_Y                       42
+#define PLOT_WIDTH                   380
+#define PLOT_HEIGHT                  380
+#define PLOT_CENTER_X                (PLOT_WIDTH / 2)
+#define PLOT_CENTER_Y                (PLOT_HEIGHT / 2)
+#define PLOT_DRAW_RADIUS             176
+
+#define STRIP_X                      12
+#define STRIP_Y                      428
+#define STRIP_WIDTH                  380
+#define STRIP_HEIGHT                 44
+
+/* Right column cards (x = 404..788, width = 384) */
+#define RIGHT_X                      404
+#define RIGHT_W                      384
+
+/* Full-scale edge radii for 1Vpp (J1 +/-1.0V) vs TTL (STC32 +/-3.3V) */
+#define LISSAJOUS_EDGE_1VPP_UV       1000000
+#define LISSAJOUS_EDGE_TTL_UV        3300000
+
+/* Dot-mode sliding persistence: expire pixels older than 60 s (1 min) */
+#define PLOT_PERSIST_MS              60000U
+#define PLOT_FADE_MID_MS             20000U
+#define PLOT_FADE_OLD_MS             45000U
+#define PLOT_SWEEP_ROWS_PER_TICK     38U
+
+#define UI_REFRESH_PERIOD_MS         20U
+#define UI_EVENT_QUEUE_LENGTH        128U
+#define UI_COUNTER_QUEUE_RESERVE     8U
+#define UI_CMD_QUEUE_LENGTH          16U
 
 static const char *TAG = "lissajous_ui";
+
+/* Presets for 1Vpp (res = pitch / N) and TTL (res = pitch / N / 4) */
+static const uint16_t k_interp_1vpp_presets[] = {
+    4U, 10U, 20U, 40U, 100U, 200U, 256U, 400U, 1000U, 1024U, 2000U, 4096U
+};
+static const uint16_t k_interp_ttl_presets[] = {
+    1U, 2U, 5U, 10U, 20U, 25U, 50U, 100U, 200U, 500U, 1000U
+};
+
+#define ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))
 
 typedef enum
 {
     UI_EVENT_COUNTERS = 0,
     UI_EVENT_SAMPLE,
     UI_EVENT_POWER,
+    UI_EVENT_TELEM,
+    UI_EVENT_LINK,
 } ui_event_kind_t;
 
 typedef struct
 {
     ui_event_kind_t kind;
     bool break_trace;
-    bool power_valid;
+    bool valid;
+    bool online;
+    uint8_t fw_version;
     lissajous_sample_t sample;
     lower_power_t power;
+    lower_cordic_telem_t telem;
     lissajous_ui_counters_t counters;
 } ui_event_t;
 
+typedef enum
+{
+    ACT_CLEAR = 1U,
+    ACT_START,
+    ACT_STOP,
+    ACT_ZERO,
+    ACT_RST_AMP,
+    ACT_OPEN_SETUP,
+    ACT_SETUP_MODE_1VPP,
+    ACT_SETUP_MODE_TTL,
+    ACT_SETUP_CAL_OUT,
+    ACT_SETUP_ENTER,
+    ACT_SETUP_PRESET_BASE = 100U,
+} ui_button_action_t;
+
+#define SETUP_PRESET_BTN_COUNT       12U
+
 static QueueHandle_t s_event_queue;
-static volatile bool s_paused = false;
+static QueueHandle_t s_cmd_queue;
+static volatile bool s_acquiring = false;
 static bool s_trace_gap_pending = false;
 static lissajous_ui_config_t s_config;
 
-static lv_obj_t *s_canvas;
-static lv_obj_t *s_raw_label;
-static lv_obj_t *s_sample_label;
-static lv_obj_t *s_status_label;
-static lv_obj_t *s_counter_label;
-static lv_obj_t *s_metrics_label;
-static lv_obj_t *s_power_label;
-static lv_obj_t *s_pause_button_label;
+/* Active user-selected control settings (synchronized with STM32G431) */
+static uint8_t  s_work_mode    = LOWER_MODE_1VPP | LOWER_MODE_CAL_OUT_EN;
+static size_t   s_1vpp_idx     = 6U; /* 256 */
+static size_t   s_ttl_idx      = 2U; /* 5 -> 20um / 5 / 4 = 1.000 um */
+static uint16_t s_pitch_nm     = LOWER_PITCH_NM_DEFAULT;
+static bool     s_telem_valid  = false;
+static lower_cordic_telem_t s_last_telem;
+
+/* LVGL widgets */
 static lv_display_t *s_display;
-static uint8_t *s_canvas_buffer;
-static bool s_has_previous_point;
+static lv_obj_t *s_title_label;
+static lv_obj_t *s_link_label;
+static lv_obj_t *s_power_label;
+
+static lv_obj_t *s_canvas;
+static uint8_t  *s_canvas_buffer;
+static lv_color_t *s_plot_bg_buf;
+static uint32_t   *s_plot_ts_ms;
+static uint32_t    s_sweep_row;
+static bool        s_has_live_cursor;
+static lv_point_t  s_live_cursor_pt;
+static lv_obj_t *s_strip_canvas;
+static uint8_t  *s_strip_buffer;
+static lv_obj_t *s_strip_label;
+
+static lv_obj_t *s_pos_title_label;
+static lv_obj_t *s_dir_badge;
+static lv_obj_t *s_dir_badge_label;
+static lv_obj_t *s_pos_val_label;
+static lv_obj_t *s_pos_sub_label;
+
+static lv_obj_t *s_amp_title_label;
+static lv_obj_t *s_qual_badge;
+static lv_obj_t *s_qual_badge_label;
+static lv_obj_t *s_amp_main_label;
+static lv_obj_t *s_amp_sub1_label;
+static lv_obj_t *s_amp_sub2_label;
+
+static lv_obj_t *s_cfg_readonly_label;
+static lv_obj_t *s_btn_start;
+static lv_obj_t *s_btn_stop;
+
+static lv_obj_t *s_footer_raw_label;
+static lv_obj_t *s_footer_cnt_label;
+
+/* Startup readhead configuration page (shown after splash, re-openable via '< Setup') */
+static lv_obj_t *s_setup_page;
+static lv_obj_t *s_setup_link_lbl;
+static lv_obj_t *s_setup_card_1vpp;
+static lv_obj_t *s_setup_badge_1vpp;
+static lv_obj_t *s_setup_badge_1vpp_lbl;
+static lv_obj_t *s_setup_card_ttl;
+static lv_obj_t *s_setup_badge_ttl;
+static lv_obj_t *s_setup_badge_ttl_lbl;
+static lv_obj_t *s_setup_param_title;
+static lv_obj_t *s_setup_cal_btn;
+static lv_obj_t *s_setup_cal_lbl;
+static lv_obj_t *s_setup_preset_btns[SETUP_PRESET_BTN_COUNT];
+static lv_obj_t *s_setup_preset_lbls[SETUP_PRESET_BTN_COUNT];
+static lv_obj_t *s_setup_summary_lbl;
+static lv_obj_t *s_setup_enter_btn;
+
+static void refresh_setup_page(void);
+
+static bool       s_has_previous_point;
 static lv_point_t s_previous_point;
 
 typedef struct
@@ -82,6 +188,39 @@ typedef struct
 
 static shape_metrics_t s_shape_metrics;
 
+static uint16_t current_interp_1vpp(void)
+{
+    return k_interp_1vpp_presets[s_1vpp_idx];
+}
+
+static uint16_t current_interp_ttl(void)
+{
+    return k_interp_ttl_presets[s_ttl_idx];
+}
+
+static bool is_ttl_mode(void)
+{
+    return (s_work_mode & LOWER_MODE_TTL) != 0U;
+}
+
+static size_t find_nearest_preset(const uint16_t *table, size_t count, uint16_t target)
+{
+    size_t best = 0U;
+    uint32_t best_diff = 0xFFFFFFFFU;
+    size_t i;
+
+    for (i = 0U; i < count; ++i) {
+        const uint32_t diff = (table[i] >= target)
+            ? (uint32_t)(table[i] - target)
+            : (uint32_t)(target - table[i]);
+        if (diff < best_diff) {
+            best_diff = diff;
+            best = i;
+        }
+    }
+    return best;
+}
+
 static void reset_shape_metrics(void)
 {
     s_shape_metrics.valid = false;
@@ -93,222 +232,746 @@ static void reset_shape_metrics(void)
 
 static void update_shape_metrics(const lissajous_sample_t *sample)
 {
-    const int32_t x_difference = sample->x_uv;
-    const int32_t y_difference = sample->y_uv;
+    const int32_t x = sample->x_uv;
+    const int32_t y = sample->y_uv;
 
     if (!s_shape_metrics.valid) {
-        s_shape_metrics.min_x = x_difference;
-        s_shape_metrics.max_x = x_difference;
-        s_shape_metrics.min_y = y_difference;
-        s_shape_metrics.max_y = y_difference;
+        s_shape_metrics.min_x = x;
+        s_shape_metrics.max_x = x;
+        s_shape_metrics.min_y = y;
+        s_shape_metrics.max_y = y;
         s_shape_metrics.valid = true;
         return;
     }
-
-    if (x_difference < s_shape_metrics.min_x) {
-        s_shape_metrics.min_x = x_difference;
-    }
-    if (x_difference > s_shape_metrics.max_x) {
-        s_shape_metrics.max_x = x_difference;
-    }
-    if (y_difference < s_shape_metrics.min_y) {
-        s_shape_metrics.min_y = y_difference;
-    }
-    if (y_difference > s_shape_metrics.max_y) {
-        s_shape_metrics.max_y = y_difference;
-    }
+    if (x < s_shape_metrics.min_x) { s_shape_metrics.min_x = x; }
+    if (x > s_shape_metrics.max_x) { s_shape_metrics.max_x = x; }
+    if (y < s_shape_metrics.min_y) { s_shape_metrics.min_y = y; }
+    if (y > s_shape_metrics.max_y) { s_shape_metrics.max_y = y; }
 }
 
-static uint32_t integer_sqrt_u64(uint64_t value)
+static void draw_canvas_line(lv_obj_t *canvas, lv_color_t color, uint8_t width,
+                             const lv_point_t *points, uint32_t count)
 {
-    uint64_t bit = 1ULL << 62;
-    uint64_t result = 0;
-
-    while (bit > value) {
-        bit >>= 2;
-    }
-    while (bit != 0U) {
-        if (value >= result + bit) {
-            value -= result + bit;
-            result = (result >> 1) + bit;
-        } else {
-            result >>= 1;
-        }
-        bit >>= 2;
-    }
-    return (uint32_t)result;
+    lv_draw_line_dsc_t dsc;
+    lv_draw_line_dsc_init(&dsc);
+    dsc.color = color;
+    dsc.width = width;
+    dsc.round_start = 1;
+    dsc.round_end = 1;
+    lv_canvas_draw_line(canvas, points, count, &dsc);
 }
 
-static void update_metrics_label(void)
+static uint32_t plot_now_ms(void)
 {
-    uint32_t x_peak_to_peak;
-    uint32_t y_peak_to_peak;
-    uint32_t major_axis;
-    uint32_t minor_axis;
-    uint32_t ratio_scaled;
-    uint32_t eccentricity_scaled;
-    uint64_t major_squared;
-    uint64_t minor_squared;
-    uint64_t eccentricity_numerator;
-
-    if (s_metrics_label == NULL) {
-        return;
-    }
-    if (!s_shape_metrics.valid) {
-        lv_label_set_text(s_metrics_label,
-                          "Xpp     ----\nYpp     ----\nX/Y      --\necc      --");
-        return;
-    }
-
-    x_peak_to_peak = (uint32_t)(s_shape_metrics.max_x - s_shape_metrics.min_x);
-    y_peak_to_peak = (uint32_t)(s_shape_metrics.max_y - s_shape_metrics.min_y);
-    if ((x_peak_to_peak == 0U) || (y_peak_to_peak == 0U)) {
-        lv_label_set_text_fmt(s_metrics_label,
-                              "Xpp %5" PRIu32 " mV\nYpp %5" PRIu32 " mV"
-                              "\nX/Y      --\necc      --",
-                              x_peak_to_peak / 1000U, y_peak_to_peak / 1000U);
-        return;
-    }
-
-    ratio_scaled = (uint32_t)(((uint64_t)x_peak_to_peak * 1000U +
-                               (y_peak_to_peak / 2U)) / y_peak_to_peak);
-    /* 0.1 mV units keep (major^2 * 1e6) inside 64 bits for any ADC range. */
-    major_axis = ((x_peak_to_peak > y_peak_to_peak) ?
-                  x_peak_to_peak : y_peak_to_peak) / 100U;
-    minor_axis = ((x_peak_to_peak > y_peak_to_peak) ?
-                  y_peak_to_peak : x_peak_to_peak) / 100U;
-    if (major_axis == 0U) {
-        major_axis = 1U;
-    }
-    major_squared = (uint64_t)major_axis * major_axis;
-    minor_squared = (uint64_t)minor_axis * minor_axis;
-    eccentricity_numerator = (major_squared - minor_squared) * 1000000U;
-    eccentricity_scaled = integer_sqrt_u64(eccentricity_numerator /
-                                           major_squared);
-
-    lv_label_set_text_fmt(s_metrics_label,
-                          "Xpp %5" PRIu32 " mV\nYpp %5" PRIu32 " mV"
-                          "\nX/Y %3" PRIu32 ".%03" PRIu32
-                          "\necc %3" PRIu32 ".%03" PRIu32,
-                          x_peak_to_peak / 1000U, y_peak_to_peak / 1000U,
-                          ratio_scaled / 1000U, ratio_scaled % 1000U,
-                          eccentricity_scaled / 1000U,
-                          eccentricity_scaled % 1000U);
+    const uint32_t ms = lv_tick_get();
+    return (ms == 0U) ? 1U : ms;
 }
 
-static void draw_line(lv_color_t color, uint8_t width,
-                      const lv_point_t *points, uint32_t count)
+static lv_color_t dot_color_for_age(uint32_t age_ms, bool ttl)
 {
-    lv_draw_line_dsc_t line_dsc;
-    lv_draw_line_dsc_init(&line_dsc);
-    line_dsc.color = color;
-    line_dsc.width = width;
-    line_dsc.round_start = 1;
-    line_dsc.round_end = 1;
-    lv_canvas_draw_line(s_canvas, points, count, &line_dsc);
+    if (ttl) {
+        if (age_ms < PLOT_FADE_MID_MS) { return lv_color_hex(0x3CF29C); }
+        if (age_ms < PLOT_FADE_OLD_MS) { return lv_color_hex(0x219C64); }
+        return lv_color_hex(0x115236);
+    }
+    if (age_ms < PLOT_FADE_MID_MS) { return lv_color_hex(0x28D7FE); }
+    if (age_ms < PLOT_FADE_OLD_MS) { return lv_color_hex(0x1687A8); }
+    return lv_color_hex(0x0B485E);
 }
 
 static void draw_plot_background(void)
 {
     lv_canvas_fill_bg(s_canvas, lv_color_hex(0x08111F), LV_OPA_COVER);
 
-    lv_point_t horizontal[] = {{0, PLOT_CENTER_Y}, {PLOT_WIDTH - 1, PLOT_CENTER_Y}};
-    lv_point_t vertical[] = {{PLOT_CENTER_X, 0}, {PLOT_CENTER_X, PLOT_HEIGHT - 1}};
-    draw_line(lv_color_hex(0x53657A), 1, horizontal, 2);
-    draw_line(lv_color_hex(0x53657A), 1, vertical, 2);
+    /* Crosshair axes */
+    lv_point_t h_axis[] = {{0, PLOT_CENTER_Y}, {PLOT_WIDTH - 1, PLOT_CENTER_Y}};
+    lv_point_t v_axis[] = {{PLOT_CENTER_X, 0}, {PLOT_CENTER_X, PLOT_HEIGHT - 1}};
+    draw_canvas_line(s_canvas, lv_color_hex(0x364B63), 1, h_axis, 2);
+    draw_canvas_line(s_canvas, lv_color_hex(0x364B63), 1, v_axis, 2);
 
-    lv_point_t border_top[] = {{0, 0}, {PLOT_WIDTH - 1, 0}};
-    lv_point_t border_bottom[] = {{0, PLOT_HEIGHT - 1}, {PLOT_WIDTH - 1, PLOT_HEIGHT - 1}};
-    lv_point_t border_left[] = {{0, 0}, {0, PLOT_HEIGHT - 1}};
-    lv_point_t border_right[] = {{PLOT_WIDTH - 1, 0}, {PLOT_WIDTH - 1, PLOT_HEIGHT - 1}};
-    draw_line(lv_color_hex(0x20334B), 2, border_top, 2);
-    draw_line(lv_color_hex(0x20334B), 2, border_bottom, 2);
-    draw_line(lv_color_hex(0x20334B), 2, border_left, 2);
-    draw_line(lv_color_hex(0x20334B), 2, border_right, 2);
+    /* Reference alignment rings (weak / ideal / clip) for both 1Vpp and TTL (STC32) */
+    {
+        lv_draw_arc_dsc_t arc;
+        lv_draw_arc_dsc_init(&arc);
+        arc.width = 1;
+        arc.opa = LV_OPA_COVER;
+        if (!is_ttl_mode()) {
+            const lv_coord_t r_ideal = (lv_coord_t)((500000LL * PLOT_DRAW_RADIUS) / LISSAJOUS_EDGE_1VPP_UV);
+            const lv_coord_t r_weak  = (lv_coord_t)((300000LL * PLOT_DRAW_RADIUS) / LISSAJOUS_EDGE_1VPP_UV);
+            const lv_coord_t r_clip  = (lv_coord_t)((675000LL * PLOT_DRAW_RADIUS) / LISSAJOUS_EDGE_1VPP_UV);
+            arc.color = lv_color_hex(0x285A3C);
+            lv_canvas_draw_arc(s_canvas, PLOT_CENTER_X, PLOT_CENTER_Y, r_ideal, 0, 360, &arc);
+            arc.color = lv_color_hex(0x3A3520);
+            lv_canvas_draw_arc(s_canvas, PLOT_CENTER_X, PLOT_CENTER_Y, r_weak, 0, 360, &arc);
+            arc.color = lv_color_hex(0x4A2226);
+            lv_canvas_draw_arc(s_canvas, PLOT_CENTER_X, PLOT_CENTER_Y, r_clip, 0, 360, &arc);
+        } else {
+            const lv_coord_t r_weak  = (lv_coord_t)((250000LL * PLOT_DRAW_RADIUS) / LISSAJOUS_EDGE_TTL_UV);
+            const lv_coord_t r_mid   = (lv_coord_t)(PLOT_DRAW_RADIUS / 2);
+            const lv_coord_t r_clip  = (lv_coord_t)((3100000LL * PLOT_DRAW_RADIUS) / LISSAJOUS_EDGE_TTL_UV);
+            arc.color = lv_color_hex(0x3A3520);
+            lv_canvas_draw_arc(s_canvas, PLOT_CENTER_X, PLOT_CENTER_Y, r_weak, 0, 360, &arc);
+            arc.color = lv_color_hex(0x24584C);
+            lv_canvas_draw_arc(s_canvas, PLOT_CENTER_X, PLOT_CENTER_Y, r_mid, 0, 360, &arc);
+            arc.color = lv_color_hex(0x4A2226);
+            lv_canvas_draw_arc(s_canvas, PLOT_CENTER_X, PLOT_CENTER_Y, r_clip, 0, 360, &arc);
+        }
+    }
+
+    /* Border frame */
+    lv_point_t b_top[]   = {{0, 0}, {PLOT_WIDTH - 1, 0}};
+    lv_point_t b_bot[]   = {{0, PLOT_HEIGHT - 1}, {PLOT_WIDTH - 1, PLOT_HEIGHT - 1}};
+    lv_point_t b_left[]  = {{0, 0}, {0, PLOT_HEIGHT - 1}};
+    lv_point_t b_right[] = {{PLOT_WIDTH - 1, 0}, {PLOT_WIDTH - 1, PLOT_HEIGHT - 1}};
+    draw_canvas_line(s_canvas, lv_color_hex(0x203854), 2, b_top, 2);
+    draw_canvas_line(s_canvas, lv_color_hex(0x203854), 2, b_bot, 2);
+    draw_canvas_line(s_canvas, lv_color_hex(0x203854), 2, b_left, 2);
+    draw_canvas_line(s_canvas, lv_color_hex(0x203854), 2, b_right, 2);
+
+    /* Snapshot clean background so expired (>60s) dots restore axes & rings cleanly */
+    if (s_plot_bg_buf != NULL) {
+        memcpy(s_plot_bg_buf, s_canvas_buffer, PLOT_WIDTH * PLOT_HEIGHT * sizeof(lv_color_t));
+    }
+    if (s_plot_ts_ms != NULL) {
+        memset(s_plot_ts_ms, 0, PLOT_WIDTH * PLOT_HEIGHT * sizeof(uint32_t));
+    }
+    s_sweep_row = 0U;
+    s_has_live_cursor = false;
     s_has_previous_point = false;
+    lv_obj_invalidate(s_canvas);
 }
 
 static void clear_plot(void)
 {
     draw_plot_background();
     reset_shape_metrics();
-    update_metrics_label();
 }
 
 static lv_point_t map_sample(const lissajous_sample_t *sample)
 {
-    const int64_t radius =
-        ((PLOT_WIDTH < PLOT_HEIGHT ? PLOT_WIDTH : PLOT_HEIGHT) / 2) - 12;
-    int64_t x;
-    int64_t y;
-    lv_point_t point;
+    const int64_t edge_uv = is_ttl_mode() ? LISSAJOUS_EDGE_TTL_UV : LISSAJOUS_EDGE_1VPP_UV;
+    int64_t x = PLOT_CENTER_X + ((int64_t)sample->x_uv * PLOT_DRAW_RADIUS) / edge_uv;
+    int64_t y = PLOT_CENTER_Y - ((int64_t)sample->y_uv * PLOT_DRAW_RADIUS) / edge_uv;
+    lv_point_t pt;
 
-    x = PLOT_CENTER_X + ((int64_t)sample->x_uv * radius) / LISSAJOUS_EDGE_RADIUS_UV;
-    y = PLOT_CENTER_Y - ((int64_t)sample->y_uv * radius) / LISSAJOUS_EDGE_RADIUS_UV;
+    if (x < 3) { x = 3; }
+    else if (x >= PLOT_WIDTH - 3) { x = PLOT_WIDTH - 4; }
+    if (y < 3) { y = 3; }
+    else if (y >= PLOT_HEIGHT - 3) { y = PLOT_HEIGHT - 4; }
 
-    if (x < 1) {
-        x = 1;
-    } else if (x >= PLOT_WIDTH - 1) {
-        x = PLOT_WIDTH - 2;
-    }
-    if (y < 1) {
-        y = 1;
-    } else if (y >= PLOT_HEIGHT - 1) {
-        y = PLOT_HEIGHT - 2;
-    }
-    point.x = (lv_coord_t)x;
-    point.y = (lv_coord_t)y;
-    return point;
+    pt.x = (lv_coord_t)x;
+    pt.y = (lv_coord_t)y;
+    return pt;
 }
 
-static void draw_sample(const lissajous_sample_t *sample)
+static void restore_pixel(int x, int y, uint32_t now_ms, bool ttl)
 {
-    const lv_point_t point = map_sample(sample);
-    if (s_has_previous_point) {
-        lv_point_t segment[] = {s_previous_point, point};
-        draw_line(lv_color_hex(0x28D7FE), 2, segment, 2);
+    if ((x < 0) || (x >= PLOT_WIDTH) || (y < 0) || (y >= PLOT_HEIGHT)) {
+        return;
     }
+    const size_t idx = (size_t)y * PLOT_WIDTH + (size_t)x;
+    lv_color_t *const fb = (lv_color_t *)s_canvas_buffer;
+    const uint32_t ts = (s_plot_ts_ms != NULL) ? s_plot_ts_ms[idx] : 0U;
+    if (ts != 0U) {
+        const uint32_t age = now_ms - ts;
+        if (age < PLOT_PERSIST_MS) {
+            fb[idx] = dot_color_for_age(age, ttl);
+            return;
+        }
+        s_plot_ts_ms[idx] = 0U;
+    }
+    if (s_plot_bg_buf != NULL) {
+        fb[idx] = s_plot_bg_buf[idx];
+    }
+}
+
+static void erase_live_cursor(uint32_t now_ms)
+{
+    if (!s_has_live_cursor) {
+        return;
+    }
+    const bool ttl = is_ttl_mode();
+    const int cx = (int)s_live_cursor_pt.x;
+    const int cy = (int)s_live_cursor_pt.y;
+    int dy, dx;
+    for (dy = -2; dy <= 2; ++dy) {
+        for (dx = -2; dx <= 2; ++dx) {
+            restore_pixel(cx + dx, cy + dy, now_ms, ttl);
+        }
+    }
+}
+
+static void draw_live_cursor(lv_point_t pt)
+{
+    static const int8_t k_offsets[9][2] = {
+        {0, 0}, {-1, 0}, {1, 0}, {0, -1}, {0, 1},
+        {-2, 0}, {2, 0}, {0, -2}, {0, 2}
+    };
+    lv_color_t *const fb = (lv_color_t *)s_canvas_buffer;
+    const lv_color_t core = lv_color_hex(0xFFFFFF);
+    const lv_color_t rim  = lv_color_hex(0xFFE066);
+    size_t i;
+
+    for (i = 0U; i < 9U; ++i) {
+        const int px = (int)pt.x + k_offsets[i][0];
+        const int py = (int)pt.y + k_offsets[i][1];
+        if ((px >= 0) && (px < PLOT_WIDTH) && (py >= 0) && (py < PLOT_HEIGHT)) {
+            fb[(size_t)py * PLOT_WIDTH + (size_t)px] = (i < 5U) ? core : rim;
+        }
+    }
+    s_live_cursor_pt = pt;
+    s_has_live_cursor = true;
+}
+
+/* Dot-mode Lissajous plotting: stamps a crisp 5-pixel dot with 60 s expiry timestamp. */
+static void draw_sample(const lissajous_sample_t *sample, uint32_t now_ms)
+{
+    static const int8_t k_dot[5][2] = {
+        {0, 0}, {-1, 0}, {1, 0}, {0, -1}, {0, 1}
+    };
+    const lv_point_t point = map_sample(sample);
+    const bool ttl = is_ttl_mode();
+    const lv_color_t fresh = dot_color_for_age(0U, ttl);
+    lv_color_t *const fb = (lv_color_t *)s_canvas_buffer;
+    size_t i;
+
+    erase_live_cursor(now_ms);
+    for (i = 0U; i < 5U; ++i) {
+        const int px = (int)point.x + k_dot[i][0];
+        const int py = (int)point.y + k_dot[i][1];
+        if ((px >= 0) && (px < PLOT_WIDTH) && (py >= 0) && (py < PLOT_HEIGHT)) {
+            const size_t idx = (size_t)py * PLOT_WIDTH + (size_t)px;
+            if (s_plot_ts_ms != NULL) {
+                s_plot_ts_ms[idx] = now_ms;
+            }
+            fb[idx] = fresh;
+        }
+    }
+    draw_live_cursor(point);
     s_previous_point = point;
     s_has_previous_point = true;
 }
 
-static void update_labels(const ui_event_t *event)
+/* Incremental background sweep: expires dots > 60 s and applies gentle persistence fade. */
+static bool sweep_expired_dots(uint32_t now_ms)
 {
-    const lissajous_sample_t *sample = &event->sample;
-    const lissajous_ui_counters_t *counters = &event->counters;
-    const char *state = counters->request_pending ? "REQUESTING" : "ONLINE";
+    if ((s_plot_ts_ms == NULL) || (s_plot_bg_buf == NULL)) {
+        return false;
+    }
+    const bool ttl = is_ttl_mode();
+    lv_color_t *const fb = (lv_color_t *)s_canvas_buffer;
+    bool dirty = false;
+    uint32_t r;
 
-    lv_label_set_text_fmt(s_raw_label,
-                          "%-6s %6" PRId32 "\n%-6s %6" PRId32
-                          "\n%-6s %6" PRId32 "\n%-6s %6" PRId32,
-                          s_config.raw_names[0], sample->raw[0],
-                          s_config.raw_names[1], sample->raw[1],
-                          s_config.raw_names[2], sample->raw[2],
-                          s_config.raw_names[3], sample->raw[3]);
-    lv_label_set_text_fmt(s_sample_label, "sample_id  %8" PRIu32, sample->sample_id);
-    lv_label_set_text_fmt(s_status_label, "%s   status=%u",
-                          state, (unsigned)sample->status);
-    lv_label_set_text_fmt(s_counter_label,
-                          "responses %" PRIu32 "\ntimeouts  %" PRIu32
-                          "\nCRC       %" PRIu32 "\nformat    %" PRIu32,
-                          counters->response_count,
-                          counters->timeout_count,
-                          counters->crc_error_count,
-                          counters->format_error_count);
+    for (r = 0U; r < PLOT_SWEEP_ROWS_PER_TICK; ++r) {
+        const uint32_t y = s_sweep_row;
+        const size_t row_off = (size_t)y * PLOT_WIDTH;
+        uint32_t x;
+
+        s_sweep_row = (y + 1U >= PLOT_HEIGHT) ? 0U : (y + 1U);
+        for (x = 0U; x < PLOT_WIDTH; ++x) {
+            const size_t idx = row_off + x;
+            const uint32_t ts = s_plot_ts_ms[idx];
+            if (ts == 0U) {
+                continue;
+            }
+            const uint32_t age = now_ms - ts;
+            if (age >= PLOT_PERSIST_MS) {
+                s_plot_ts_ms[idx] = 0U;
+                fb[idx] = s_plot_bg_buf[idx];
+                dirty = true;
+            } else {
+                const lv_color_t target = dot_color_for_age(age, ttl);
+                if (fb[idx].full != target.full) {
+                    fb[idx] = target;
+                    dirty = true;
+                }
+            }
+        }
+    }
+
+    if (dirty && s_has_live_cursor) {
+        draw_live_cursor(s_live_cursor_pt);
+    }
+    return dirty;
 }
 
-static const char *charge_state_name(uint8_t state)
+/*
+ * Bottom 380x44 visual strip:
+ *   - 1Vpp mode: Lissajous Vpp alignment gauge (0..1500 mVpp, green 600..1350 mVpp band)
+ *   - TTL  mode: TTL quadrature A/B square-wave density preview scaled by N & edge rate,
+ *                tinted by STC32 internal Lissajous signal quality.
+ */
+static void redraw_bottom_strip(void)
 {
-    switch (state) {
-    case LOWER_CHG_CHARGING:
-        return "CHG";
-    case LOWER_CHG_FULL:
-        return "FULL";
-    case LOWER_CHG_FAULT:
-        return "FAULT";
-    default:
-        return "BAT";
+    lv_draw_rect_dsc_t rect;
+    lv_canvas_fill_bg(s_strip_canvas, lv_color_hex(0x0B1626), LV_OPA_COVER);
+
+    lv_draw_rect_dsc_init(&rect);
+    rect.bg_opa = LV_OPA_COVER;
+    rect.border_width = 0;
+
+    if (!is_ttl_mode()) {
+        /* 1Vpp Amplitude Alignment Gauge (0..1500 mVpp) */
+        const uint16_t vpp = s_telem_valid ? s_last_telem.vpp_avg_mv : 0U;
+        const lv_coord_t x_weak = (lv_coord_t)((600U * (STRIP_WIDTH - 4U)) / 1500U + 2U);
+        const lv_coord_t x_clip = (lv_coord_t)((1350U * (STRIP_WIDTH - 4U)) / 1500U + 2U);
+        const lv_coord_t x_nom  = (lv_coord_t)((1000U * (STRIP_WIDTH - 4U)) / 1500U + 2U);
+        uint32_t clamped = (vpp > 1500U) ? 1500U : vpp;
+        lv_coord_t fill_w = (lv_coord_t)((clamped * (STRIP_WIDTH - 4U)) / 1500U);
+
+        /* Highlight ideal 600..1350 mVpp zone */
+        rect.bg_color = lv_color_hex(0x112B20);
+        lv_canvas_draw_rect(s_strip_canvas, x_weak, 2, (lv_coord_t)(x_clip - x_weak), STRIP_HEIGHT - 4, &rect);
+
+        /* Live amplitude fill bar */
+        if (fill_w > 0) {
+            if (s_telem_valid && (s_last_telem.signal_quality & LOWER_SIG_CLIP)) {
+                rect.bg_color = lv_color_hex(0xB83232);
+            } else if (s_telem_valid && (s_last_telem.signal_quality & LOWER_SIG_OK)) {
+                rect.bg_color = lv_color_hex(0x1E8E5A);
+            } else {
+                rect.bg_color = lv_color_hex(0xA67518);
+            }
+            lv_canvas_draw_rect(s_strip_canvas, 2, 22, fill_w, 18, &rect);
+        }
+
+        /* 1000 mVpp ideal centerline tick */
+        lv_point_t tick[] = {{x_nom, 2}, {x_nom, STRIP_HEIGHT - 3}};
+        draw_canvas_line(s_strip_canvas, lv_color_hex(0x7CF5B5), 1, tick, 2);
+
+        if (s_telem_valid) {
+            lv_label_set_text_fmt(s_strip_label,
+                                  "1Vpp Amp: %u mVpp (600-1350 OK)   Ph:%u.%u deg",
+                                  (unsigned)vpp,
+                                  (unsigned)((uint32_t)s_last_telem.phase_u16 * 3600U / 65536U) / 10U,
+                                  (unsigned)((uint32_t)s_last_telem.phase_u16 * 3600U / 65536U) % 10U);
+        } else {
+            lv_label_set_text(s_strip_label, "1Vpp Amp: ---- mVpp (waiting STM32)");
+        }
+    } else {
+        /* TTL Signal Density Oscilloscope Strip:
+         * Number of cycles drawn across the strip reflects subdivision N and live rate,
+         * while waveform color & height reflect STC32 Lissajous amplitude quality. */
+        const uint16_t n_sub   = current_interp_ttl();
+        const uint32_t rate_hz = s_telem_valid ? s_last_telem.ttl_edge_rate_hz : 0U;
+        const uint8_t  qual    = s_telem_valid ? s_last_telem.signal_quality : 0U;
+        lv_color_t wave_a_col  = lv_color_hex(0x3CF29C);
+        lv_color_t wave_b_col  = lv_color_hex(0x28D7FE);
+
+        if (qual & LOWER_SIG_LOST) {
+            wave_a_col = lv_color_hex(0x556475);
+            wave_b_col = lv_color_hex(0x445261);
+        } else if (qual & LOWER_SIG_CLIP) {
+            wave_a_col = lv_color_hex(0xFF5A5A);
+            wave_b_col = lv_color_hex(0xFF9C40);
+        } else if (qual & LOWER_SIG_WEAK) {
+            wave_a_col = lv_color_hex(0xF5C242);
+            wave_b_col = lv_color_hex(0xD69E2E);
+        }
+
+        /* Visual cycle count across 376 px: scales smoothly from 4 cycles (N=1) up to 48 cycles */
+        uint32_t vis_cycles = 4U;
+        if (n_sub >= 500U) { vis_cycles = 44U; }
+        else if (n_sub >= 100U) { vis_cycles = 32U; }
+        else if (n_sub >= 50U)  { vis_cycles = 24U; }
+        else if (n_sub >= 20U)  { vis_cycles = 16U; }
+        else if (n_sub >= 5U)   { vis_cycles = 10U; }
+        else if (n_sub >= 2U)   { vis_cycles = 6U; }
+
+        if (rate_hz >= 50000U && vis_cycles < 48U) { vis_cycles += 8U; }
+        else if (rate_hz >= 5000U && vis_cycles < 44U) { vis_cycles += 4U; }
+
+        const lv_coord_t y_a_hi = 20, y_a_lo = 29;
+        const lv_coord_t y_b_hi = 32, y_b_lo = 40;
+        const uint32_t span_px = STRIP_WIDTH - 8U;
+        uint32_t c;
+        for (c = 0U; c < vis_cycles; ++c) {
+            const lv_coord_t x0 = (lv_coord_t)(4U + (c * span_px) / vis_cycles);
+            const lv_coord_t x1 = (lv_coord_t)(4U + ((c * 4U + 1U) * span_px) / (vis_cycles * 4U));
+            const lv_coord_t x2 = (lv_coord_t)(4U + ((c * 4U + 2U) * span_px) / (vis_cycles * 4U));
+            const lv_coord_t x3 = (lv_coord_t)(4U + ((c * 4U + 3U) * span_px) / (vis_cycles * 4U));
+            const lv_coord_t x4 = (lv_coord_t)(4U + ((c + 1U) * span_px) / vis_cycles);
+
+            /* Channel A square wave */
+            lv_point_t pa[] = {{x0, y_a_lo}, {x0, y_a_hi}, {x2, y_a_hi}, {x2, y_a_lo}, {x4, y_a_lo}};
+            draw_canvas_line(s_strip_canvas, wave_a_col, 1, pa, 5);
+
+            /* Channel B (90-deg quadrature shifted) */
+            lv_point_t pb[] = {{x0, y_b_lo}, {x1, y_b_lo}, {x1, y_b_hi}, {x3, y_b_hi}, {x3, y_b_lo}, {x4, y_b_lo}};
+            draw_canvas_line(s_strip_canvas, wave_b_col, 1, pb, 6);
+        }
+
+        if (rate_hz >= 1000U) {
+            lv_label_set_text_fmt(s_strip_label,
+                                  "TTL Density: %u.%02ukHz | 4N=%u/20um | STC %umV",
+                                  (unsigned)(rate_hz / 1000U),
+                                  (unsigned)((rate_hz % 1000U) / 10U),
+                                  (unsigned)((uint32_t)n_sub * LOWER_TTL_QUAD_FACTOR),
+                                  (unsigned)(s_telem_valid ? s_last_telem.vpp_avg_mv : 0U));
+        } else {
+            lv_label_set_text_fmt(s_strip_label,
+                                  "TTL Density: %" PRIu32 "Hz | 4N=%u/20um | STC %umV",
+                                  rate_hz,
+                                  (unsigned)((uint32_t)n_sub * LOWER_TTL_QUAD_FACTOR),
+                                  (unsigned)(s_telem_valid ? s_last_telem.vpp_avg_mv : 0U));
+        }
     }
+
+    /* Strip border */
+    lv_point_t s_top[] = {{0, 0}, {STRIP_WIDTH - 1, 0}};
+    lv_point_t s_bot[] = {{0, STRIP_HEIGHT - 1}, {STRIP_WIDTH - 1, STRIP_HEIGHT - 1}};
+    draw_canvas_line(s_strip_canvas, lv_color_hex(0x203854), 1, s_top, 2);
+    draw_canvas_line(s_strip_canvas, lv_color_hex(0x203854), 1, s_bot, 2);
+}
+
+static void enqueue_command(lissajous_ui_cmd_kind_t kind)
+{
+    if (s_cmd_queue == NULL) {
+        return;
+    }
+    lissajous_ui_cmd_t cmd = {
+        .kind        = kind,
+        .work_mode   = s_work_mode,
+        .interp_1vpp = current_interp_1vpp(),
+        .interp_ttl  = current_interp_ttl(),
+        .pitch_nm    = s_pitch_nm,
+    };
+    if (xQueueSend(s_cmd_queue, &cmd, 0) != pdTRUE) {
+        lissajous_ui_cmd_t dropped;
+        (void)xQueueReceive(s_cmd_queue, &dropped, 0);
+        (void)xQueueSend(s_cmd_queue, &cmd, 0);
+    }
+}
+
+static void set_btn_enabled(lv_obj_t *btn, bool enabled)
+{
+    if (btn == NULL) {
+        return;
+    }
+    if (enabled) {
+        lv_obj_clear_state(btn, LV_STATE_DISABLED);
+        lv_obj_set_style_opa(btn, LV_OPA_COVER, LV_PART_MAIN);
+    } else {
+        lv_obj_add_state(btn, LV_STATE_DISABLED);
+        lv_obj_set_style_opa(btn, LV_OPA_40, LV_PART_MAIN);
+    }
+}
+
+static void refresh_control_styles(void)
+{
+    const bool ttl = is_ttl_mode();
+    const bool acq = s_acquiring;
+    const bool cal_on = (s_work_mode & LOWER_MODE_CAL_OUT_EN) != 0U;
+    const uint16_t n = ttl ? current_interp_ttl() : current_interp_1vpp();
+    const uint32_t eff_div = ttl ? ((uint32_t)n * LOWER_TTL_QUAD_FACTOR) : (uint32_t)n;
+    const uint32_t res_nm  = (eff_div > 0U) ? (((uint32_t)s_pitch_nm + (eff_div / 2U)) / eff_div) : 0U;
+
+    if (ttl) {
+        lv_label_set_text(s_title_label, acq ? "GRATING [TTL] RUN" : "GRATING [TTL] IDLE");
+    } else {
+        lv_label_set_text(s_title_label, acq ? "GRATING [1Vpp] RUN" : "GRATING [1Vpp] IDLE");
+    }
+    lv_label_set_text(s_pos_title_label, ttl ? "TTL POS (20um/N/4)" : "1Vpp CORDIC (20um/N)");
+    lv_label_set_text(s_amp_title_label, ttl ? "LISSAJOUS (J2 STC32)" : "LISSAJOUS (J1 ADC)");
+
+    /* Read-only active config banner (changes are only allowed on Level-1 Setup page) */
+    if (ttl) {
+        lv_obj_set_style_text_color(s_cfg_readonly_label, lv_color_hex(0x52E5A0), LV_PART_MAIN);
+        if (res_nm >= 1000U) {
+            lv_label_set_text_fmt(s_cfg_readonly_label, "TTL  |  N=%ux (%u.%02uum)  |  Locked",
+                                  (unsigned)n,
+                                  (unsigned)(res_nm / 1000U),
+                                  (unsigned)((res_nm % 1000U) / 10U));
+        } else {
+            lv_label_set_text_fmt(s_cfg_readonly_label, "TTL  |  N=%ux (%unm)  |  Locked",
+                                  (unsigned)n, (unsigned)res_nm);
+        }
+    } else {
+        lv_obj_set_style_text_color(s_cfg_readonly_label, lv_color_hex(0x8DE8FF), LV_PART_MAIN);
+        if (res_nm >= 1000U) {
+            lv_label_set_text_fmt(s_cfg_readonly_label, "1Vpp | N=%ux (%u.%02uum) | Cal:%s",
+                                  (unsigned)n,
+                                  (unsigned)(res_nm / 1000U),
+                                  (unsigned)((res_nm % 1000U) / 10U),
+                                  cal_on ? "ON" : "OFF");
+        } else {
+            lv_label_set_text_fmt(s_cfg_readonly_label, "1Vpp | N=%ux (%unm) | Cal:%s",
+                                  (unsigned)n, (unsigned)res_nm,
+                                  cal_on ? "ON" : "OFF");
+        }
+    }
+
+    set_btn_enabled(s_btn_start, !acq);
+    set_btn_enabled(s_btn_stop, acq);
+
+    redraw_bottom_strip();
+    refresh_setup_page();
+}
+
+static void refresh_setup_page(void)
+{
+    if (s_setup_page == NULL) {
+        return;
+    }
+
+    const bool ttl = is_ttl_mode();
+    const bool cal_on = (s_work_mode & LOWER_MODE_CAL_OUT_EN) != 0U;
+    const uint16_t *table = ttl ? k_interp_ttl_presets : k_interp_1vpp_presets;
+    const size_t count = ttl ? ARRAY_LEN(k_interp_ttl_presets) : ARRAY_LEN(k_interp_1vpp_presets);
+    const size_t active_idx = ttl ? s_ttl_idx : s_1vpp_idx;
+    const uint16_t n = ttl ? current_interp_ttl() : current_interp_1vpp();
+    const uint32_t eff_div = ttl ? ((uint32_t)n * LOWER_TTL_QUAD_FACTOR) : (uint32_t)n;
+    /* Compute resolution in 0.1 nm units for clean rounding */
+    const uint32_t res_tenth_nm = (eff_div > 0U)
+        ? (uint32_t)((((uint64_t)s_pitch_nm * 10ULL) + (eff_div / 2U)) / eff_div)
+        : 0U;
+
+    /* Highlight active readhead card */
+    if (!ttl) {
+        lv_obj_set_style_bg_color(s_setup_card_1vpp, lv_color_hex(0x0E3558), LV_PART_MAIN);
+        lv_obj_set_style_border_color(s_setup_card_1vpp, lv_color_hex(0x28D7FE), LV_PART_MAIN);
+        lv_obj_set_style_border_width(s_setup_card_1vpp, 2, LV_PART_MAIN);
+        lv_obj_set_style_bg_color(s_setup_badge_1vpp, lv_color_hex(0x0B84C6), LV_PART_MAIN);
+        lv_label_set_text(s_setup_badge_1vpp_lbl, "ACTIVE");
+
+        lv_obj_set_style_bg_color(s_setup_card_ttl, lv_color_hex(0x0D1B2A), LV_PART_MAIN);
+        lv_obj_set_style_border_color(s_setup_card_ttl, lv_color_hex(0x1E3A5F), LV_PART_MAIN);
+        lv_obj_set_style_border_width(s_setup_card_ttl, 1, LV_PART_MAIN);
+        lv_obj_set_style_bg_color(s_setup_badge_ttl, lv_color_hex(0x223244), LV_PART_MAIN);
+        lv_label_set_text(s_setup_badge_ttl_lbl, "SELECT");
+
+        lv_label_set_text(s_setup_param_title, "1Vpp CORDIC Subdivision (N) - Select Factor");
+        lv_obj_set_style_text_color(s_setup_param_title, lv_color_hex(0x28D7FE), LV_PART_MAIN);
+
+        lv_obj_clear_flag(s_setup_cal_btn, LV_OBJ_FLAG_HIDDEN);
+        if (cal_on) {
+            lv_obj_set_style_bg_color(s_setup_cal_btn, lv_color_hex(0x1E7E4E), LV_PART_MAIN);
+            lv_label_set_text(s_setup_cal_lbl, "CalOut: ON");
+        } else {
+            lv_obj_set_style_bg_color(s_setup_cal_btn, lv_color_hex(0x3B4654), LV_PART_MAIN);
+            lv_label_set_text(s_setup_cal_lbl, "CalOut: OFF");
+        }
+        lv_obj_set_style_bg_color(s_setup_enter_btn, lv_color_hex(0x0B84C6), LV_PART_MAIN);
+        lv_obj_set_style_border_color(s_setup_enter_btn, lv_color_hex(0x4EE6FF), LV_PART_MAIN);
+    } else {
+        lv_obj_set_style_bg_color(s_setup_card_1vpp, lv_color_hex(0x0D1B2A), LV_PART_MAIN);
+        lv_obj_set_style_border_color(s_setup_card_1vpp, lv_color_hex(0x1E3A5F), LV_PART_MAIN);
+        lv_obj_set_style_border_width(s_setup_card_1vpp, 1, LV_PART_MAIN);
+        lv_obj_set_style_bg_color(s_setup_badge_1vpp, lv_color_hex(0x223244), LV_PART_MAIN);
+        lv_label_set_text(s_setup_badge_1vpp_lbl, "SELECT");
+
+        lv_obj_set_style_bg_color(s_setup_card_ttl, lv_color_hex(0x0F3A2E), LV_PART_MAIN);
+        lv_obj_set_style_border_color(s_setup_card_ttl, lv_color_hex(0x3CF29C), LV_PART_MAIN);
+        lv_obj_set_style_border_width(s_setup_card_ttl, 2, LV_PART_MAIN);
+        lv_obj_set_style_bg_color(s_setup_badge_ttl, lv_color_hex(0x188C57), LV_PART_MAIN);
+        lv_label_set_text(s_setup_badge_ttl_lbl, "ACTIVE");
+
+        lv_label_set_text(s_setup_param_title, "TTL Interpolation Factor (N) - Select Multiplier");
+        lv_obj_set_style_text_color(s_setup_param_title, lv_color_hex(0x3CF29C), LV_PART_MAIN);
+
+        lv_obj_add_flag(s_setup_cal_btn, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_bg_color(s_setup_enter_btn, lv_color_hex(0x168A4E), LV_PART_MAIN);
+        lv_obj_set_style_border_color(s_setup_enter_btn, lv_color_hex(0x52E5A0), LV_PART_MAIN);
+    }
+
+    /* Update 12 quick-select multiplier buttons */
+    for (size_t i = 0U; i < SETUP_PRESET_BTN_COUNT; ++i) {
+        if (i < count) {
+            lv_obj_clear_flag(s_setup_preset_btns[i], LV_OBJ_FLAG_HIDDEN);
+            lv_label_set_text_fmt(s_setup_preset_lbls[i], "%ux", (unsigned)table[i]);
+            if (i == active_idx) {
+                lv_obj_set_style_bg_color(s_setup_preset_btns[i],
+                                          ttl ? lv_color_hex(0x188C57) : lv_color_hex(0x0B84C6),
+                                          LV_PART_MAIN);
+                lv_obj_set_style_border_color(s_setup_preset_btns[i],
+                                              ttl ? lv_color_hex(0x52E5A0) : lv_color_hex(0x4EE6FF),
+                                              LV_PART_MAIN);
+                lv_obj_set_style_border_width(s_setup_preset_btns[i], 2, LV_PART_MAIN);
+                lv_obj_set_style_text_color(s_setup_preset_lbls[i], lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+            } else {
+                lv_obj_set_style_bg_color(s_setup_preset_btns[i], lv_color_hex(0x15273A), LV_PART_MAIN);
+                lv_obj_set_style_border_color(s_setup_preset_btns[i], lv_color_hex(0x284360), LV_PART_MAIN);
+                lv_obj_set_style_border_width(s_setup_preset_btns[i], 1, LV_PART_MAIN);
+                lv_obj_set_style_text_color(s_setup_preset_lbls[i], lv_color_hex(0xB8D0E6), LV_PART_MAIN);
+            }
+        } else {
+            lv_obj_add_flag(s_setup_preset_btns[i], LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
+    /* Update live computed resolution summary bar */
+    if (ttl) {
+        if (res_tenth_nm >= 10000U) {
+            const uint32_t res_um_x1000 = (uint32_t)((((uint64_t)s_pitch_nm) + (eff_div / 2U)) / eff_div);
+            lv_label_set_text_fmt(s_setup_summary_lbl,
+                                  "TTL  N=%ux   |   Pitch=20um   |   Res = 20um / %u / 4 = %u.%03u um",
+                                  (unsigned)n, (unsigned)n,
+                                  (unsigned)(res_um_x1000 / 1000U),
+                                  (unsigned)(res_um_x1000 % 1000U));
+        } else {
+            lv_label_set_text_fmt(s_setup_summary_lbl,
+                                  "TTL  N=%ux   |   Pitch=20um   |   Res = 20um / %u / 4 = %u.%u nm",
+                                  (unsigned)n, (unsigned)n,
+                                  (unsigned)(res_tenth_nm / 10U),
+                                  (unsigned)(res_tenth_nm % 10U));
+        }
+    } else {
+        if (res_tenth_nm >= 10000U) {
+            const uint32_t res_um_x1000 = (uint32_t)((((uint64_t)s_pitch_nm) + (eff_div / 2U)) / eff_div);
+            lv_label_set_text_fmt(s_setup_summary_lbl,
+                                  "1Vpp  N=%ux   |   Res = %u.%03u um   |   CalOut: %s",
+                                  (unsigned)n,
+                                  (unsigned)(res_um_x1000 / 1000U),
+                                  (unsigned)(res_um_x1000 % 1000U),
+                                  cal_on ? "ON" : "OFF");
+        } else {
+            lv_label_set_text_fmt(s_setup_summary_lbl,
+                                  "1Vpp  N=%ux   |   Res = %u.%u nm   |   CalOut: %s",
+                                  (unsigned)n,
+                                  (unsigned)(res_tenth_nm / 10U),
+                                  (unsigned)(res_tenth_nm % 10U),
+                                  cal_on ? "ON" : "OFF");
+        }
+    }
+}
+
+static void update_telem_widgets(void)
+{
+    if (!s_telem_valid) {
+        lv_label_set_text(s_pos_val_label, "----.--- um");
+        lv_label_set_text(s_pos_sub_label, "Cnt: ----   Rate: ----");
+        lv_label_set_text(s_dir_badge_label, "WAIT");
+        lv_obj_set_style_bg_color(s_dir_badge, lv_color_hex(0x364556), LV_PART_MAIN);
+        lv_label_set_text(s_amp_main_label, "Vpp: ---- mV   Ph: ---.- deg");
+        lv_label_set_text(s_amp_sub1_label, "SINpp: ---- mV   COSpp: ---- mV");
+        lv_label_set_text(s_amp_sub2_label, "Rmin..max: ----..---- mV");
+        lv_label_set_text(s_qual_badge_label, "---");
+        lv_obj_set_style_bg_color(s_qual_badge, lv_color_hex(0x364556), LV_PART_MAIN);
+        redraw_bottom_strip();
+        return;
+    }
+
+    const lower_cordic_telem_t *t = &s_last_telem;
+    const bool ttl = is_ttl_mode();
+
+    /* Format exact physical displacement from pos_nm */
+    const bool neg = (t->pos_nm < 0);
+    const uint64_t abs_nm = neg ? (uint64_t)(-t->pos_nm) : (uint64_t)t->pos_nm;
+    const char sign_ch = neg ? '-' : '+';
+
+    if (abs_nm >= 1000000ULL) {
+        /* >= 1.000 mm -> show mm with 0.1 um precision (4 decimals) */
+        const uint64_t mm_int = abs_nm / 1000000ULL;
+        const uint32_t mm_dec4 = (uint32_t)((abs_nm % 1000000ULL) / 100ULL);
+        lv_label_set_text_fmt(s_pos_val_label, "%c%" PRIu64 ".%04" PRIu32 " mm",
+                              sign_ch, mm_int, mm_dec4);
+    } else {
+        /* < 1 mm -> show um with 1 nm precision (3 decimals) */
+        const uint32_t um_int = (uint32_t)(abs_nm / 1000ULL);
+        const uint32_t um_dec3 = (uint32_t)(abs_nm % 1000ULL);
+        lv_label_set_text_fmt(s_pos_val_label, "%c%" PRIu32 ".%03" PRIu32 " um",
+                              sign_ch, um_int, um_dec3);
+    }
+
+    if (!ttl) {
+        lv_label_set_text_fmt(s_pos_sub_label, "Cnt:%+" PRId32 "  Cyc:%+" PRId32 "  N=%u",
+                              t->pos_1vpp, t->cycles_1vpp, (unsigned)current_interp_1vpp());
+    } else {
+        const uint32_t eff_div = (uint32_t)current_interp_ttl() * LOWER_TTL_QUAD_FACTOR;
+        const uint32_t speed_um_s = (eff_div > 0U)
+            ? (uint32_t)(((uint64_t)t->ttl_edge_rate_hz * s_pitch_nm) / ((uint64_t)eff_div * 1000ULL))
+            : 0U;
+        lv_label_set_text_fmt(s_pos_sub_label, "Cnt:%+" PRId32 "  %" PRIu32 "Hz  %u.%02umm/s",
+                              t->pos_ttl, t->ttl_edge_rate_hz,
+                              (unsigned)(speed_um_s / 1000U),
+                              (unsigned)((speed_um_s % 1000U) / 10U));
+    }
+
+    /* Direction badge: +1 = FWD (正相), -1 = REV (反相), 0 = STOP */
+    const int8_t dir = ttl ? t->dir_ttl : t->dir_1vpp;
+    if (dir > 0) {
+        lv_label_set_text(s_dir_badge_label, "FWD (+)");
+        lv_obj_set_style_bg_color(s_dir_badge, lv_color_hex(0x168A4E), LV_PART_MAIN);
+    } else if (dir < 0) {
+        lv_label_set_text(s_dir_badge_label, "REV (-)");
+        lv_obj_set_style_bg_color(s_dir_badge, lv_color_hex(0xC6452B), LV_PART_MAIN);
+    } else {
+        lv_label_set_text(s_dir_badge_label, "STOP");
+        lv_obj_set_style_bg_color(s_dir_badge, lv_color_hex(0x364556), LV_PART_MAIN);
+    }
+
+    /* Lissajous amplitude & phase card (from STM32 hardware CORDIC) */
+    const uint32_t deg_x10 = ((uint32_t)t->phase_u16 * 3600U) / 65536U;
+    lv_label_set_text_fmt(s_amp_main_label, "Vpp:%4u mV   Ph:%3u.%u deg",
+                          (unsigned)t->vpp_avg_mv,
+                          (unsigned)(deg_x10 / 10U),
+                          (unsigned)(deg_x10 % 10U));
+    lv_label_set_text_fmt(s_amp_sub1_label, "SINpp:%4u mV  COSpp:%4u mV",
+                          (unsigned)t->sin_vpp_mv, (unsigned)t->cos_vpp_mv);
+
+    /* Include X/Y balance ratio if plot has samples */
+    if (s_shape_metrics.valid &&
+        (s_shape_metrics.max_y > s_shape_metrics.min_y) &&
+        (s_shape_metrics.max_x > s_shape_metrics.min_x)) {
+        const uint32_t xpp = (uint32_t)(s_shape_metrics.max_x - s_shape_metrics.min_x);
+        const uint32_t ypp = (uint32_t)(s_shape_metrics.max_y - s_shape_metrics.min_y);
+        const uint32_t ratio = (uint32_t)(((uint64_t)xpp * 1000U + (ypp / 2U)) / ypp);
+        lv_label_set_text_fmt(s_amp_sub2_label, "R:%u..%u mV  X/Y:%u.%02u",
+                              (unsigned)t->radius_min_mv, (unsigned)t->radius_max_mv,
+                              (unsigned)(ratio / 1000U), (unsigned)((ratio % 1000U) / 10U));
+    } else {
+        lv_label_set_text_fmt(s_amp_sub2_label, "Rmin..max: %u..%u mV  Rad:%u",
+                              (unsigned)t->radius_min_mv, (unsigned)t->radius_max_mv,
+                              (unsigned)t->radius_counts);
+    }
+
+    /* Signal quality badge */
+    if (t->signal_quality & LOWER_SIG_LOST) {
+        lv_label_set_text(s_qual_badge_label, "LOST");
+        lv_obj_set_style_bg_color(s_qual_badge, lv_color_hex(0x4E5966), LV_PART_MAIN);
+    } else if (t->signal_quality & LOWER_SIG_CLIP) {
+        lv_label_set_text(s_qual_badge_label, "CLIP");
+        lv_obj_set_style_bg_color(s_qual_badge, lv_color_hex(0xC93636), LV_PART_MAIN);
+    } else if (t->signal_quality & LOWER_SIG_WEAK) {
+        lv_label_set_text(s_qual_badge_label, "WEAK");
+        lv_obj_set_style_bg_color(s_qual_badge, lv_color_hex(0xB88214), LV_PART_MAIN);
+    } else {
+        lv_label_set_text(s_qual_badge_label, "OK");
+        lv_obj_set_style_bg_color(s_qual_badge, lv_color_hex(0x168A4E), LV_PART_MAIN);
+    }
+
+    redraw_bottom_strip();
+}
+
+static void update_sample_footer(const ui_event_t *event)
+{
+    const lissajous_sample_t *s = &event->sample;
+    const lissajous_ui_counters_t *c = &event->counters;
+
+    if (is_ttl_mode()) {
+        lv_label_set_text_fmt(s_footer_raw_label,
+                              "A+:%" PRId32 " A-:%" PRId32 " B+:%" PRId32 " B-:%" PRId32,
+                              s->raw[0], s->raw[1], s->raw[2], s->raw[3]);
+    } else {
+        const int32_t j2 = (int32_t)((uint32_t)(uint16_t)s->raw[2] |
+                                     ((uint32_t)(uint16_t)s->raw[3] << 16));
+        lv_label_set_text_fmt(s_footer_raw_label,
+                              "SIN:%+" PRId32 "  COS:%+" PRId32 "  J2:%+" PRId32,
+                              s->raw[0], s->raw[1], j2);
+    }
+    lv_label_set_text_fmt(s_footer_cnt_label,
+                          "pkt:%" PRIu32 " err:%" PRIu32 " crc:%" PRIu32 " gap:%" PRIu32,
+                          c->response_count, c->timeout_count,
+                          c->crc_error_count, c->format_error_count);
+}
+
+static void update_counter_footer(const lissajous_ui_counters_t *c)
+{
+    lv_label_set_text_fmt(s_footer_cnt_label,
+                          "pkt:%" PRIu32 " err:%" PRIu32 " crc:%" PRIu32 " gap:%" PRIu32,
+                          c->response_count, c->timeout_count,
+                          c->crc_error_count, c->format_error_count);
 }
 
 static void update_power_label(const ui_event_t *event)
@@ -316,37 +979,21 @@ static void update_power_label(const ui_event_t *event)
     if (s_power_label == NULL) {
         return;
     }
-    if (!event->power_valid) {
-        lv_label_set_text(s_power_label, "BAT  ----");
+    if (!event->valid) {
+        lv_label_set_text(s_power_label, "5V ----");
         return;
     }
     if (event->power.soc_percent == LOWER_SOC_UNKNOWN) {
-        /* Sealed 5 V battery pack: only the supply rail is measurable. */
         lv_label_set_text_fmt(s_power_label, "5V %u.%02uV %s",
                               (unsigned)(event->power.vbat_mv / 1000U),
                               (unsigned)((event->power.vbat_mv % 1000U) / 10U),
                               (event->power.flags & LOWER_POWER_FLAG_LOW_BATT) ? "LOW" : "OK");
         return;
     }
-    lv_label_set_text_fmt(s_power_label, "%s %u.%02uV %u%% %dC",
-                          charge_state_name(event->power.charge_state),
+    lv_label_set_text_fmt(s_power_label, "BAT %u.%02uV %u%%",
                           (unsigned)(event->power.vbat_mv / 1000U),
                           (unsigned)((event->power.vbat_mv % 1000U) / 10U),
-                          (unsigned)event->power.soc_percent,
-                          (int)event->power.temperature_c);
-}
-
-static void update_counter_labels(const lissajous_ui_counters_t *counters)
-{
-    lv_label_set_text_fmt(s_status_label, "%s",
-                          counters->request_pending ? "REQUESTING" : "ONLINE");
-    lv_label_set_text_fmt(s_counter_label,
-                          "responses %" PRIu32 "\ntimeouts  %" PRIu32
-                          "\nCRC       %" PRIu32 "\nformat    %" PRIu32,
-                          counters->response_count,
-                          counters->timeout_count,
-                          counters->crc_error_count,
-                          counters->format_error_count);
+                          (unsigned)event->power.soc_percent);
 }
 
 static void button_event_cb(lv_event_t *event)
@@ -356,116 +1003,534 @@ static void button_event_cb(lv_event_t *event)
         return;
     }
 
-    if (action == 1U) {
+    switch (action) {
+    case ACT_CLEAR:
         clear_plot();
-    } else if (action == 2U) {
-        s_paused = !s_paused;
-        s_has_previous_point = false;
-        lv_label_set_text(s_pause_button_label, s_paused ? "Resume" : "Pause");
-        lv_label_set_text(s_status_label, s_paused ? "PAUSED" : "ONLINE");
+        break;
+    case ACT_START:
+        if (!s_acquiring) {
+            s_acquiring = true;
+            clear_plot();
+            refresh_control_styles();
+            enqueue_command(UI_CMD_START_ACQ);
+        }
+        break;
+    case ACT_STOP:
+        if (s_acquiring) {
+            s_acquiring = false;
+            s_has_previous_point = false;
+            refresh_control_styles();
+            enqueue_command(UI_CMD_STOP_ACQ);
+        }
+        break;
+    case ACT_ZERO:
+        if (s_telem_valid) {
+            s_last_telem.pos_nm = 0;
+            s_last_telem.pos_active = 0;
+            s_last_telem.pos_1vpp = 0;
+            s_last_telem.pos_ttl = 0;
+            s_last_telem.cycles_1vpp = 0;
+            s_last_telem.ttl_edge_rate_hz = 0U;
+            s_last_telem.dir_1vpp = LOWER_DIR_STOPPED;
+            s_last_telem.dir_ttl = LOWER_DIR_STOPPED;
+            update_telem_widgets();
+        }
+        enqueue_command(UI_CMD_ZERO_POSITION);
+        break;
+    case ACT_RST_AMP:
+        clear_plot();
+        enqueue_command(UI_CMD_RESET_AMP_STATS);
+        break;
+    case ACT_OPEN_SETUP:
+        /* Stop active acquisition cleanly before returning to setup page */
+        if (s_acquiring) {
+            s_acquiring = false;
+            s_has_previous_point = false;
+            enqueue_command(UI_CMD_STOP_ACQ);
+        }
+        refresh_control_styles();
+        if (s_setup_page != NULL) {
+            lv_obj_clear_flag(s_setup_page, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_move_foreground(s_setup_page);
+        }
+        break;
+    case ACT_SETUP_MODE_1VPP:
+        if (is_ttl_mode()) {
+            s_work_mode &= (uint8_t)~LOWER_MODE_TTL;
+            refresh_setup_page();
+        }
+        break;
+    case ACT_SETUP_MODE_TTL:
+        if (!is_ttl_mode()) {
+            s_work_mode |= LOWER_MODE_TTL;
+            refresh_setup_page();
+        }
+        break;
+    case ACT_SETUP_CAL_OUT:
+        if (!is_ttl_mode()) {
+            if ((s_work_mode & LOWER_MODE_CAL_OUT_EN) != 0U) {
+                s_work_mode &= (uint8_t)~(LOWER_MODE_CAL_OUT_EN | LOWER_MODE_CORDIC_USE_CAL);
+            } else {
+                s_work_mode |= LOWER_MODE_CAL_OUT_EN;
+            }
+            refresh_setup_page();
+        }
+        break;
+    case ACT_SETUP_ENTER:
+        clear_plot();
+        refresh_control_styles();
+        update_telem_widgets();
+        enqueue_command(UI_CMD_APPLY_CONFIG);
+        if (s_setup_page != NULL) {
+            lv_obj_add_flag(s_setup_page, LV_OBJ_FLAG_HIDDEN);
+        }
+        break;
+    default:
+        if ((action >= ACT_SETUP_PRESET_BASE) &&
+            (action < (ACT_SETUP_PRESET_BASE + SETUP_PRESET_BTN_COUNT))) {
+            const size_t idx = (size_t)(action - ACT_SETUP_PRESET_BASE);
+            if (is_ttl_mode()) {
+                if (idx < ARRAY_LEN(k_interp_ttl_presets)) {
+                    s_ttl_idx = idx;
+                }
+            } else {
+                if (idx < ARRAY_LEN(k_interp_1vpp_presets)) {
+                    s_1vpp_idx = idx;
+                }
+            }
+            refresh_setup_page();
+        }
+        break;
     }
 }
 
-static lv_obj_t *create_button(lv_obj_t *parent, const char *text,
-                               lv_coord_t x, uintptr_t action)
+static lv_obj_t *create_card(lv_obj_t *parent, lv_coord_t x, lv_coord_t y,
+                             lv_coord_t w, lv_coord_t h)
 {
-    lv_obj_t *button = lv_btn_create(parent);
-    lv_obj_set_size(button, 88, 42);
-    lv_obj_set_pos(button, x, 424);
-    lv_obj_set_style_bg_color(button, lv_color_hex(0x1B6B8A), LV_PART_MAIN);
-    lv_obj_add_event_cb(button, button_event_cb, LV_EVENT_CLICKED, (void *)action);
+    lv_obj_t *card = lv_obj_create(parent);
+    lv_obj_set_pos(card, x, y);
+    lv_obj_set_size(card, w, h);
+    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_color(card, lv_color_hex(0x0D1B2A), LV_PART_MAIN);
+    lv_obj_set_style_border_color(card, lv_color_hex(0x1E3A5F), LV_PART_MAIN);
+    lv_obj_set_style_border_width(card, 1, LV_PART_MAIN);
+    lv_obj_set_style_radius(card, 8, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(card, 0, LV_PART_MAIN);
+    return card;
+}
 
-    lv_obj_t *label = lv_label_create(button);
-    lv_label_set_text(label, text);
-    lv_obj_center(label);
-    if (action == 2U) {
-        s_pause_button_label = label;
+static lv_obj_t *create_ctrl_button(lv_obj_t *parent, const char *text,
+                                    lv_coord_t x, lv_coord_t y,
+                                    lv_coord_t w, lv_coord_t h,
+                                    uint32_t bg_hex, uintptr_t action,
+                                    lv_obj_t **out_label)
+{
+    lv_obj_t *btn = lv_btn_create(parent);
+    lv_obj_set_pos(btn, x, y);
+    lv_obj_set_size(btn, w, h);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(bg_hex), LV_PART_MAIN);
+    lv_obj_set_style_radius(btn, 6, LV_PART_MAIN);
+    lv_obj_set_style_shadow_width(btn, 0, LV_PART_MAIN);
+    lv_obj_add_event_cb(btn, button_event_cb, LV_EVENT_CLICKED, (void *)action);
+
+    lv_obj_t *lbl = lv_label_create(btn);
+    lv_label_set_text(lbl, text);
+    lv_obj_set_style_text_font(lbl, &lv_font_montserrat_14, LV_PART_MAIN);
+    lv_obj_set_style_text_color(lbl, lv_color_hex(0xF0F7FF), LV_PART_MAIN);
+    lv_obj_center(lbl);
+    if (out_label != NULL) {
+        *out_label = lbl;
     }
-    return button;
+    return btn;
+}
+
+static lv_obj_t *create_badge(lv_obj_t *parent, const char *text,
+                              lv_coord_t x, lv_coord_t y,
+                              lv_coord_t w, lv_coord_t h,
+                              lv_obj_t **out_label)
+{
+    lv_obj_t *pill = lv_obj_create(parent);
+    lv_obj_set_pos(pill, x, y);
+    lv_obj_set_size(pill, w, h);
+    lv_obj_clear_flag(pill, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_color(pill, lv_color_hex(0x364556), LV_PART_MAIN);
+    lv_obj_set_style_border_width(pill, 0, LV_PART_MAIN);
+    lv_obj_set_style_radius(pill, 6, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(pill, 0, LV_PART_MAIN);
+
+    lv_obj_t *lbl = lv_label_create(pill);
+    lv_label_set_text(lbl, text);
+    lv_obj_set_style_text_font(lbl, &lv_font_montserrat_14, LV_PART_MAIN);
+    lv_obj_set_style_text_color(lbl, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_center(lbl);
+    if (out_label != NULL) {
+        *out_label = lbl;
+    }
+    return pill;
 }
 
 static void create_ui(void)
 {
     lv_obj_t *screen = lv_scr_act();
-    lv_obj_set_style_bg_color(screen, lv_color_hex(0x02060C), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(screen, lv_color_hex(0x040A12), LV_PART_MAIN);
+    lv_obj_clear_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
 
-    lv_obj_t *title = lv_label_create(screen);
-    lv_label_set_text(title, s_config.title);
-    lv_obj_set_style_text_color(title, lv_color_hex(0xE9F5FF), LV_PART_MAIN);
-    lv_obj_set_style_text_font(title, &lv_font_montserrat_20, LV_PART_MAIN);
-    lv_obj_set_pos(title, 16, 10);
+    /* --- Header bar (with '< Setup' back navigation button) --- */
+    {
+        lv_obj_t *back_btn = create_ctrl_button(screen, "< Setup", 12, 5, 88, 30,
+                                                0x1B3654, ACT_OPEN_SETUP, NULL);
+        lv_obj_set_style_border_color(back_btn, lv_color_hex(0x2E5D8C), LV_PART_MAIN);
+        lv_obj_set_style_border_width(back_btn, 1, LV_PART_MAIN);
+    }
+
+    s_title_label = lv_label_create(screen);
+    lv_label_set_text(s_title_label, s_config.title);
+    lv_obj_set_style_text_color(s_title_label, lv_color_hex(0xE9F5FF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(s_title_label, &lv_font_montserrat_20, LV_PART_MAIN);
+    lv_obj_set_pos(s_title_label, 108, 8);
+
+    s_link_label = lv_label_create(screen);
+    lv_label_set_text(s_link_label, "LINK: WAITING");
+    lv_obj_set_style_text_color(s_link_label, lv_color_hex(0xFFC857), LV_PART_MAIN);
+    lv_obj_set_style_text_font(s_link_label, &lv_font_montserrat_14, LV_PART_MAIN);
+    lv_obj_set_pos(s_link_label, 404, 12);
 
     if (s_config.show_power) {
         s_power_label = lv_label_create(screen);
-        lv_label_set_text(s_power_label, "BAT  ----");
+        lv_label_set_text(s_power_label, "5V ----");
         lv_obj_set_style_text_color(s_power_label, lv_color_hex(0x9BE59B), LV_PART_MAIN);
-        lv_obj_set_pos(s_power_label, 560, 14);
+        lv_obj_set_style_text_font(s_power_label, &lv_font_montserrat_14, LV_PART_MAIN);
+        lv_obj_set_pos(s_power_label, 650, 12);
     }
 
+    /* --- Left Column: 1:1 Lissajous Canvas (380x380) --- */
     s_canvas = lv_canvas_create(screen);
-    s_canvas_buffer = heap_caps_calloc(1,
-                                       PLOT_WIDTH * PLOT_HEIGHT * sizeof(lv_color_t),
+    s_canvas_buffer = heap_caps_calloc(1, PLOT_WIDTH * PLOT_HEIGHT * sizeof(lv_color_t),
                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (s_canvas_buffer == NULL) {
-        s_canvas_buffer = heap_caps_calloc(1,
-                                           PLOT_WIDTH * PLOT_HEIGHT * sizeof(lv_color_t),
+        s_canvas_buffer = heap_caps_calloc(1, PLOT_WIDTH * PLOT_HEIGHT * sizeof(lv_color_t),
                                            MALLOC_CAP_8BIT);
     }
     assert(s_canvas_buffer != NULL);
-    lv_canvas_set_buffer(s_canvas, s_canvas_buffer, PLOT_WIDTH, PLOT_HEIGHT,
-                         LV_IMG_CF_TRUE_COLOR);
+    s_plot_bg_buf = heap_caps_calloc(PLOT_WIDTH * PLOT_HEIGHT, sizeof(lv_color_t),
+                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_plot_ts_ms  = heap_caps_calloc(PLOT_WIDTH * PLOT_HEIGHT, sizeof(uint32_t),
+                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    lv_canvas_set_buffer(s_canvas, s_canvas_buffer, PLOT_WIDTH, PLOT_HEIGHT, LV_IMG_CF_TRUE_COLOR);
     lv_obj_set_pos(s_canvas, PLOT_X, PLOT_Y);
+
+    /* --- Left Bottom Strip: 1Vpp Amp Bar / TTL Density Oscilloscope (380x44) --- */
+    s_strip_canvas = lv_canvas_create(screen);
+    s_strip_buffer = heap_caps_calloc(1, STRIP_WIDTH * STRIP_HEIGHT * sizeof(lv_color_t),
+                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (s_strip_buffer == NULL) {
+        s_strip_buffer = heap_caps_calloc(1, STRIP_WIDTH * STRIP_HEIGHT * sizeof(lv_color_t),
+                                          MALLOC_CAP_8BIT);
+    }
+    assert(s_strip_buffer != NULL);
+    lv_canvas_set_buffer(s_strip_canvas, s_strip_buffer, STRIP_WIDTH, STRIP_HEIGHT, LV_IMG_CF_TRUE_COLOR);
+    lv_obj_set_pos(s_strip_canvas, STRIP_X, STRIP_Y);
+
+    s_strip_label = lv_label_create(screen);
+    lv_label_set_text(s_strip_label, "Amp / TTL Density");
+    lv_obj_set_style_text_color(s_strip_label, lv_color_hex(0xE0F2FF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(s_strip_label, &lv_font_montserrat_14, LV_PART_MAIN);
+    lv_obj_set_pos(s_strip_label, STRIP_X + 6, STRIP_Y + 3);
+
+    /* --- Right Card 1: Position, Subdivision Count & Direction (y=42, h=106) --- */
+    lv_obj_t *pos_card = create_card(screen, RIGHT_X, 42, RIGHT_W, 106);
+
+    s_pos_title_label = lv_label_create(pos_card);
+    lv_label_set_text(s_pos_title_label, "1Vpp CORDIC (20um/N)");
+    lv_obj_set_style_text_color(s_pos_title_label, lv_color_hex(0x8DE8FF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(s_pos_title_label, &lv_font_montserrat_14, LV_PART_MAIN);
+    lv_obj_set_pos(s_pos_title_label, 12, 8);
+
+    s_dir_badge = create_badge(pos_card, "STOP", RIGHT_W - 96, 5, 86, 24, &s_dir_badge_label);
+
+    s_pos_val_label = lv_label_create(pos_card);
+    lv_label_set_text(s_pos_val_label, "+0.000 um");
+    lv_obj_set_style_text_color(s_pos_val_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(s_pos_val_label, &lv_font_montserrat_20, LV_PART_MAIN);
+    lv_obj_set_pos(s_pos_val_label, 12, 36);
+
+    s_pos_sub_label = lv_label_create(pos_card);
+    lv_label_set_text(s_pos_sub_label, "Cnt: 0   Cyc: 0   N=256");
+    lv_obj_set_style_text_color(s_pos_sub_label, lv_color_hex(0xB6C8D8), LV_PART_MAIN);
+    lv_obj_set_style_text_font(s_pos_sub_label, &lv_font_montserrat_14, LV_PART_MAIN);
+    lv_obj_set_pos(s_pos_sub_label, 12, 76);
+
+    /* --- Right Card 2: Lissajous Amplitude & Phase Card (y=154, h=96) --- */
+    lv_obj_t *amp_card = create_card(screen, RIGHT_X, 154, RIGHT_W, 96);
+
+    s_amp_title_label = lv_label_create(amp_card);
+    lv_label_set_text(s_amp_title_label, "LISSAJOUS (J1 ADC)");
+    lv_obj_set_style_text_color(s_amp_title_label, lv_color_hex(0x8DE8FF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(s_amp_title_label, &lv_font_montserrat_14, LV_PART_MAIN);
+    lv_obj_set_pos(s_amp_title_label, 12, 6);
+
+    s_qual_badge = create_badge(amp_card, "---", RIGHT_W - 76, 4, 66, 22, &s_qual_badge_label);
+
+    s_amp_main_label = lv_label_create(amp_card);
+    lv_label_set_text(s_amp_main_label, "Vpp: ---- mV   Ph: ---.- deg");
+    lv_obj_set_style_text_color(s_amp_main_label, lv_color_hex(0xF5FAFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(s_amp_main_label, &lv_font_montserrat_16, LV_PART_MAIN);
+    lv_obj_set_pos(s_amp_main_label, 12, 29);
+
+    s_amp_sub1_label = lv_label_create(amp_card);
+    lv_label_set_text(s_amp_sub1_label, "SINpp: ---- mV  COSpp: ---- mV");
+    lv_obj_set_style_text_color(s_amp_sub1_label, lv_color_hex(0xB6C8D8), LV_PART_MAIN);
+    lv_obj_set_style_text_font(s_amp_sub1_label, &lv_font_montserrat_14, LV_PART_MAIN);
+    lv_obj_set_pos(s_amp_sub1_label, 12, 52);
+
+    s_amp_sub2_label = lv_label_create(amp_card);
+    lv_label_set_text(s_amp_sub2_label, "Rmin..max: ----..---- mV");
+    lv_obj_set_style_text_color(s_amp_sub2_label, lv_color_hex(0x98B0C6), LV_PART_MAIN);
+    lv_obj_set_style_text_font(s_amp_sub2_label, &lv_font_montserrat_14, LV_PART_MAIN);
+    lv_obj_set_pos(s_amp_sub2_label, 12, 72);
+
+    /* --- Right Card 3: Read-Only Config Summary + Debug Controls (y=256, h=164) --- */
+    lv_obj_t *ctrl_card = create_card(screen, RIGHT_X, 256, RIGHT_W, 164);
+
+    /* Row 3A: Read-only active readhead configuration banner (editable ONLY on Level-1 Setup page) */
+    {
+        lv_obj_t *cfg_bar = lv_obj_create(ctrl_card);
+        lv_obj_set_pos(cfg_bar, 10, 10);
+        lv_obj_set_size(cfg_bar, 364, 34);
+        lv_obj_clear_flag(cfg_bar, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_style_bg_color(cfg_bar, lv_color_hex(0x08111F), LV_PART_MAIN);
+        lv_obj_set_style_border_color(cfg_bar, lv_color_hex(0x1C3552), LV_PART_MAIN);
+        lv_obj_set_style_border_width(cfg_bar, 1, LV_PART_MAIN);
+        lv_obj_set_style_radius(cfg_bar, 6, LV_PART_MAIN);
+        lv_obj_set_style_pad_all(cfg_bar, 0, LV_PART_MAIN);
+
+        s_cfg_readonly_label = lv_label_create(cfg_bar);
+        lv_label_set_text(s_cfg_readonly_label, "1Vpp | N=256x (78nm) | Cal:ON");
+        lv_obj_set_style_text_font(s_cfg_readonly_label, &lv_font_montserrat_14, LV_PART_MAIN);
+        lv_obj_set_style_text_color(s_cfg_readonly_label, lv_color_hex(0x8DE8FF), LV_PART_MAIN);
+        lv_obj_center(s_cfg_readonly_label);
+    }
+
+    /* Row 3B: Explicit Start Acquisition / Stop Acquisition (large touch buttons) */
+    {
+        lv_obj_t *lbl_start = NULL;
+        lv_obj_t *lbl_stop  = NULL;
+        s_btn_start = create_ctrl_button(ctrl_card, "Start Acq", 10,  54, 178, 46, 0x168A4E, ACT_START, &lbl_start);
+        s_btn_stop  = create_ctrl_button(ctrl_card, "Stop Acq",  196, 54, 178, 46, 0xC6362B, ACT_STOP,  &lbl_stop);
+        lv_obj_set_style_text_font(lbl_start, &lv_font_montserrat_16, LV_PART_MAIN);
+        lv_obj_set_style_text_font(lbl_stop,  &lv_font_montserrat_16, LV_PART_MAIN);
+    }
+
+    /* Row 3C: ZERO / Clear / RstAmp (always available) */
+    create_ctrl_button(ctrl_card, "ZERO",   10,  110, 118, 44, 0xC96A00, ACT_ZERO, NULL);
+    create_ctrl_button(ctrl_card, "Clear",  134, 110, 118, 44, 0x1B6B8A, ACT_CLEAR, NULL);
+    create_ctrl_button(ctrl_card, "RstAmp", 258, 110, 116, 44, 0x2F5266, ACT_RST_AMP, NULL);
+
+    /* --- Right Card 4: Raw Channels & Link Stats Footer (y=426, h=46) --- */
+    lv_obj_t *foot_card = create_card(screen, RIGHT_X, 426, RIGHT_W, 46);
+
+    s_footer_raw_label = lv_label_create(foot_card);
+    lv_label_set_text(s_footer_raw_label, "SIN: ----  COS: ----  J2: ----");
+    lv_obj_set_style_text_color(s_footer_raw_label, lv_color_hex(0xD8E8F5), LV_PART_MAIN);
+    lv_obj_set_style_text_font(s_footer_raw_label, &lv_font_montserrat_14, LV_PART_MAIN);
+    lv_obj_set_pos(s_footer_raw_label, 10, 4);
+
+    s_footer_cnt_label = lv_label_create(foot_card);
+    lv_label_set_text(s_footer_cnt_label, "pkt:0 err:0 crc:0 gap:0");
+    lv_obj_set_style_text_color(s_footer_cnt_label, lv_color_hex(0x8FA6BC), LV_PART_MAIN);
+    lv_obj_set_style_text_font(s_footer_cnt_label, &lv_font_montserrat_14, LV_PART_MAIN);
+    lv_obj_set_pos(s_footer_cnt_label, 10, 24);
+
     clear_plot();
+    refresh_control_styles();
+    update_telem_widgets();
 
-    lv_obj_t *raw_title = lv_label_create(screen);
-    lv_label_set_text(raw_title, "RAW ADC");
-    lv_obj_set_style_text_color(raw_title, lv_color_hex(0x8DE8FF), LV_PART_MAIN);
-    lv_obj_set_pos(raw_title, 450, 58);
+    /* --- Page 1: Startup Readhead Configuration Page (800x480 overlay) --- */
+    s_setup_page = lv_obj_create(screen);
+    lv_obj_remove_style_all(s_setup_page);
+    lv_obj_set_pos(s_setup_page, 0, 0);
+    lv_obj_set_size(s_setup_page, UI_WIDTH, UI_HEIGHT);
+    lv_obj_set_style_bg_color(s_setup_page, lv_color_hex(0x081020), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_setup_page, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_clear_flag(s_setup_page, LV_OBJ_FLAG_SCROLLABLE);
 
-    s_raw_label = lv_label_create(screen);
-    lv_label_set_text_fmt(s_raw_label, "%-6s   ----\n%-6s   ----\n%-6s   ----\n%-6s   ----",
-                          s_config.raw_names[0], s_config.raw_names[1],
-                          s_config.raw_names[2], s_config.raw_names[3]);
-    lv_obj_set_style_text_color(s_raw_label, lv_color_hex(0xE9F5FF), LV_PART_MAIN);
-    lv_obj_set_pos(s_raw_label, 450, 84);
+    /* Setup Header */
+    {
+        lv_obj_t *hdr = lv_label_create(s_setup_page);
+        lv_label_set_text(hdr, "READHEAD CONFIGURATION");
+        lv_obj_set_style_text_font(hdr, &lv_font_montserrat_20, LV_PART_MAIN);
+        lv_obj_set_style_text_color(hdr, lv_color_hex(0xE9F5FF), LV_PART_MAIN);
+        lv_obj_set_pos(hdr, 28, 10);
 
-    s_sample_label = lv_label_create(screen);
-    lv_label_set_text(s_sample_label, "sample_id  -----");
-    lv_obj_set_style_text_color(s_sample_label, lv_color_hex(0xB6C8D8), LV_PART_MAIN);
-    lv_obj_set_pos(s_sample_label, 450, 180);
+        lv_obj_t *sub = lv_label_create(s_setup_page);
+        lv_label_set_text(sub, "Step 1: Choose 1Vpp or TTL head   |   Step 2: Select interpolation factor");
+        lv_obj_set_style_text_font(sub, &lv_font_montserrat_14, LV_PART_MAIN);
+        lv_obj_set_style_text_color(sub, lv_color_hex(0x7FA6CC), LV_PART_MAIN);
+        lv_obj_set_pos(sub, 28, 35);
 
-    s_status_label = lv_label_create(screen);
-    lv_label_set_text(s_status_label, "WAITING");
-    lv_obj_set_style_text_color(s_status_label, lv_color_hex(0xFFC857), LV_PART_MAIN);
-    lv_obj_set_pos(s_status_label, 450, 214);
+        lv_obj_t *link_pill = lv_obj_create(s_setup_page);
+        lv_obj_set_pos(link_pill, 588, 14);
+        lv_obj_set_size(link_pill, 184, 28);
+        lv_obj_clear_flag(link_pill, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_style_bg_color(link_pill, lv_color_hex(0x102238), LV_PART_MAIN);
+        lv_obj_set_style_border_color(link_pill, lv_color_hex(0x24486B), LV_PART_MAIN);
+        lv_obj_set_style_border_width(link_pill, 1, LV_PART_MAIN);
+        lv_obj_set_style_radius(link_pill, 6, LV_PART_MAIN);
+        lv_obj_set_style_pad_all(link_pill, 0, LV_PART_MAIN);
 
-    s_counter_label = lv_label_create(screen);
-    lv_label_set_text(s_counter_label, "responses 0\ntimeouts  0\nCRC       0\nformat    0");
-    lv_obj_set_style_text_color(s_counter_label, lv_color_hex(0xB6C8D8), LV_PART_MAIN);
-    lv_obj_set_pos(s_counter_label, 450, 248);
+        s_setup_link_lbl = lv_label_create(link_pill);
+        lv_label_set_text(s_setup_link_lbl, "LINK: WAITING");
+        lv_obj_set_style_text_font(s_setup_link_lbl, &lv_font_montserrat_14, LV_PART_MAIN);
+        lv_obj_set_style_text_color(s_setup_link_lbl, lv_color_hex(0xFFC857), LV_PART_MAIN);
+        lv_obj_center(s_setup_link_lbl);
 
-    s_metrics_label = lv_label_create(screen);
-    lv_label_set_text(s_metrics_label,
-                      "Xpp     ----\nYpp     ----\nX/Y      --\necc      --");
-    lv_obj_set_style_text_color(s_metrics_label, lv_color_hex(0xB6C8D8), LV_PART_MAIN);
-    lv_obj_set_pos(s_metrics_label, 450, 316);
+        lv_obj_t *div_line = lv_obj_create(s_setup_page);
+        lv_obj_remove_style_all(div_line);
+        lv_obj_set_pos(div_line, 28, 56);
+        lv_obj_set_size(div_line, 744, 1);
+        lv_obj_set_style_bg_color(div_line, lv_color_hex(0x1E3A5F), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(div_line, LV_OPA_COVER, LV_PART_MAIN);
+    }
 
-    create_button(screen, "Clear", 450, 1U);
-    create_button(screen, "Pause", 550, 2U);
+    /* Step 1: 1Vpp Readhead Selection Card */
+    s_setup_card_1vpp = lv_btn_create(s_setup_page);
+    lv_obj_set_pos(s_setup_card_1vpp, 28, 68);
+    lv_obj_set_size(s_setup_card_1vpp, 360, 120);
+    lv_obj_set_style_radius(s_setup_card_1vpp, 10, LV_PART_MAIN);
+    lv_obj_set_style_shadow_width(s_setup_card_1vpp, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(s_setup_card_1vpp, 0, LV_PART_MAIN);
+    lv_obj_add_event_cb(s_setup_card_1vpp, button_event_cb, LV_EVENT_CLICKED,
+                        (void *)(uintptr_t)ACT_SETUP_MODE_1VPP);
+    {
+        lv_obj_t *t = lv_label_create(s_setup_card_1vpp);
+        lv_label_set_text(t, "1Vpp Readhead");
+        lv_obj_set_style_text_font(t, &lv_font_montserrat_20, LV_PART_MAIN);
+        lv_obj_set_style_text_color(t, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+        lv_obj_set_pos(t, 18, 16);
+
+        s_setup_badge_1vpp = create_badge(s_setup_card_1vpp, "ACTIVE", 258, 14, 86, 24,
+                                          &s_setup_badge_1vpp_lbl);
+
+        lv_obj_t *d1 = lv_label_create(s_setup_card_1vpp);
+        lv_label_set_text(d1, "Analog Sin / Cos 1Vpp Diff (J1)");
+        lv_obj_set_style_text_font(d1, &lv_font_montserrat_14, LV_PART_MAIN);
+        lv_obj_set_style_text_color(d1, lv_color_hex(0xB6D4F0), LV_PART_MAIN);
+        lv_obj_set_pos(d1, 18, 54);
+
+        lv_obj_t *d2 = lv_label_create(s_setup_card_1vpp);
+        lv_label_set_text(d2, "CORDIC Subdiv (20um / N) + CalOut");
+        lv_obj_set_style_text_font(d2, &lv_font_montserrat_14, LV_PART_MAIN);
+        lv_obj_set_style_text_color(d2, lv_color_hex(0x7FA6CC), LV_PART_MAIN);
+        lv_obj_set_pos(d2, 18, 80);
+    }
+
+    /* Step 1: TTL Readhead Selection Card */
+    s_setup_card_ttl = lv_btn_create(s_setup_page);
+    lv_obj_set_pos(s_setup_card_ttl, 412, 68);
+    lv_obj_set_size(s_setup_card_ttl, 360, 120);
+    lv_obj_set_style_radius(s_setup_card_ttl, 10, LV_PART_MAIN);
+    lv_obj_set_style_shadow_width(s_setup_card_ttl, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(s_setup_card_ttl, 0, LV_PART_MAIN);
+    lv_obj_add_event_cb(s_setup_card_ttl, button_event_cb, LV_EVENT_CLICKED,
+                        (void *)(uintptr_t)ACT_SETUP_MODE_TTL);
+    {
+        lv_obj_t *t = lv_label_create(s_setup_card_ttl);
+        lv_label_set_text(t, "TTL Readhead");
+        lv_obj_set_style_text_font(t, &lv_font_montserrat_20, LV_PART_MAIN);
+        lv_obj_set_style_text_color(t, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+        lv_obj_set_pos(t, 18, 16);
+
+        s_setup_badge_ttl = create_badge(s_setup_card_ttl, "SELECT", 258, 14, 86, 24,
+                                         &s_setup_badge_ttl_lbl);
+
+        lv_obj_t *d1 = lv_label_create(s_setup_card_ttl);
+        lv_label_set_text(d1, "Digital RS422 + STC32 ADC (J2)");
+        lv_obj_set_style_text_font(d1, &lv_font_montserrat_14, LV_PART_MAIN);
+        lv_obj_set_style_text_color(d1, lv_color_hex(0xB6EBD4), LV_PART_MAIN);
+        lv_obj_set_pos(d1, 18, 54);
+
+        lv_obj_t *d2 = lv_label_create(s_setup_card_ttl);
+        lv_label_set_text(d2, "Quadrature x4 (Res = 20um / N / 4)");
+        lv_obj_set_style_text_font(d2, &lv_font_montserrat_14, LV_PART_MAIN);
+        lv_obj_set_style_text_color(d2, lv_color_hex(0x7FC4A6), LV_PART_MAIN);
+        lv_obj_set_pos(d2, 18, 80);
+    }
+
+    /* Step 2: Interpolation / Subdivision Quick-Select Card */
+    {
+        lv_obj_t *param_card = create_card(s_setup_page, 28, 200, 744, 192);
+        lv_obj_set_style_radius(param_card, 10, LV_PART_MAIN);
+
+        s_setup_param_title = lv_label_create(param_card);
+        lv_label_set_text(s_setup_param_title, "TTL Interpolation Factor (N)");
+        lv_obj_set_style_text_font(s_setup_param_title, &lv_font_montserrat_16, LV_PART_MAIN);
+        lv_obj_set_pos(s_setup_param_title, 18, 13);
+
+        s_setup_cal_btn = create_ctrl_button(param_card, "CalOut: ON", 576, 8, 150, 32,
+                                             0x1E7E4E, ACT_SETUP_CAL_OUT, &s_setup_cal_lbl);
+
+        /* 2 rows x 6 columns of tactile multiplier buttons */
+        for (size_t i = 0U; i < SETUP_PRESET_BTN_COUNT; ++i) {
+            const lv_coord_t col = (lv_coord_t)(i % 6U);
+            const lv_coord_t row = (lv_coord_t)(i / 6U);
+            const lv_coord_t bx = (lv_coord_t)(18 + col * 119);
+            const lv_coord_t by = (lv_coord_t)(48 + row * 49);
+            lv_obj_t *b = create_ctrl_button(param_card, "1x", bx, by, 110, 41,
+                                             0x15273A,
+                                             (uintptr_t)(ACT_SETUP_PRESET_BASE + i),
+                                             &s_setup_preset_lbls[i]);
+            lv_obj_set_style_text_font(s_setup_preset_lbls[i], &lv_font_montserrat_16, LV_PART_MAIN);
+            s_setup_preset_btns[i] = b;
+        }
+
+        /* Live resolution summary bar */
+        lv_obj_t *sum_bar = lv_obj_create(param_card);
+        lv_obj_set_pos(sum_bar, 18, 148);
+        lv_obj_set_size(sum_bar, 708, 32);
+        lv_obj_clear_flag(sum_bar, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_style_bg_color(sum_bar, lv_color_hex(0x08111F), LV_PART_MAIN);
+        lv_obj_set_style_border_color(sum_bar, lv_color_hex(0x1C3552), LV_PART_MAIN);
+        lv_obj_set_style_border_width(sum_bar, 1, LV_PART_MAIN);
+        lv_obj_set_style_radius(sum_bar, 6, LV_PART_MAIN);
+        lv_obj_set_style_pad_all(sum_bar, 0, LV_PART_MAIN);
+
+        s_setup_summary_lbl = lv_label_create(sum_bar);
+        lv_label_set_text(s_setup_summary_lbl, "");
+        lv_obj_set_style_text_font(s_setup_summary_lbl, &lv_font_montserrat_14, LV_PART_MAIN);
+        lv_obj_set_style_text_color(s_setup_summary_lbl, lv_color_hex(0xE9F5FF), LV_PART_MAIN);
+        lv_obj_center(s_setup_summary_lbl);
+    }
+
+    /* Bottom Action Bar */
+    {
+        lv_obj_t *hint = lv_label_create(s_setup_page);
+        lv_label_set_text(hint, "Tap '< Setup' in Debug View anytime to return here");
+        lv_obj_set_style_text_font(hint, &lv_font_montserrat_14, LV_PART_MAIN);
+        lv_obj_set_style_text_color(hint, lv_color_hex(0x7FA6CC), LV_PART_MAIN);
+        lv_obj_set_pos(hint, 28, 424);
+
+        lv_obj_t *enter_lbl = NULL;
+        s_setup_enter_btn = create_ctrl_button(s_setup_page, "Confirm & Enter Debug  >",
+                                               492, 406, 280, 56,
+                                               0x0B84C6, ACT_SETUP_ENTER, &enter_lbl);
+        lv_obj_set_style_radius(s_setup_enter_btn, 10, LV_PART_MAIN);
+        lv_obj_set_style_border_width(s_setup_enter_btn, 1, LV_PART_MAIN);
+        lv_obj_set_style_text_font(enter_lbl, &lv_font_montserrat_16, LV_PART_MAIN);
+    }
+
+    refresh_setup_page();
 }
 
 static void ui_timer_cb(lv_timer_t *timer)
 {
     ui_event_t event;
     ui_event_t last_sample_event;
+    const uint32_t now_ms = plot_now_ms();
     bool have_sample = false;
-    bool metrics_dirty = false;
+    bool canvas_dirty = false;
+    bool telem_dirty = false;
 
     (void)timer;
-    /*
-     * Draw every queued sample, but refresh text labels once per tick. At
-     * FIFO rates of a few kS/s per-sample label updates would starve LVGL.
-     */
     while (xQueueReceive(s_event_queue, &event, 0) == pdTRUE) {
         if (event.break_trace) {
             s_has_previous_point = false;
@@ -473,9 +1538,9 @@ static void ui_timer_cb(lv_timer_t *timer)
         switch (event.kind) {
         case UI_EVENT_SAMPLE:
             if (event.sample.status == 0U) {
-                draw_sample(&event.sample);
+                draw_sample(&event.sample, now_ms);
                 update_shape_metrics(&event.sample);
-                metrics_dirty = true;
+                canvas_dirty = true;
             } else {
                 s_has_previous_point = false;
             }
@@ -485,16 +1550,56 @@ static void ui_timer_cb(lv_timer_t *timer)
         case UI_EVENT_POWER:
             update_power_label(&event);
             break;
+        case UI_EVENT_TELEM:
+            s_telem_valid = event.valid;
+            if (event.valid) {
+                s_last_telem = event.telem;
+            }
+            telem_dirty = true;
+            break;
+        case UI_EVENT_LINK:
+            if (event.online) {
+                if (event.fw_version >= 0x23U) {
+                    lv_label_set_text_fmt(s_link_label, "SEC ONLINE  FW 0x%02X", (unsigned)event.fw_version);
+                    if (s_setup_link_lbl != NULL) {
+                        lv_label_set_text_fmt(s_setup_link_lbl, "SEC ONLINE FW 0x%02X", (unsigned)event.fw_version);
+                    }
+                } else {
+                    lv_label_set_text_fmt(s_link_label, "ONLINE  FW 0x%02X", (unsigned)event.fw_version);
+                    if (s_setup_link_lbl != NULL) {
+                        lv_label_set_text_fmt(s_setup_link_lbl, "ONLINE FW 0x%02X", (unsigned)event.fw_version);
+                    }
+                }
+                lv_obj_set_style_text_color(s_link_label, lv_color_hex(0x52E5A0), LV_PART_MAIN);
+                if (s_setup_link_lbl != NULL) {
+                    lv_obj_set_style_text_color(s_setup_link_lbl, lv_color_hex(0x52E5A0), LV_PART_MAIN);
+                }
+            } else {
+                lv_label_set_text(s_link_label, "LINK: OFFLINE");
+                lv_obj_set_style_text_color(s_link_label, lv_color_hex(0xFF7070), LV_PART_MAIN);
+                if (s_setup_link_lbl != NULL) {
+                    lv_label_set_text(s_setup_link_lbl, "LINK: OFFLINE");
+                    lv_obj_set_style_text_color(s_setup_link_lbl, lv_color_hex(0xFF7070), LV_PART_MAIN);
+                }
+            }
+            break;
         default:
-            update_counter_labels(&event.counters);
+            update_counter_footer(&event.counters);
             break;
         }
     }
-    if (metrics_dirty) {
-        update_metrics_label();
+
+    if (s_acquiring && sweep_expired_dots(now_ms)) {
+        canvas_dirty = true;
+    }
+    if (canvas_dirty) {
+        lv_obj_invalidate(s_canvas);
     }
     if (have_sample) {
-        update_labels(&last_sample_event);
+        update_sample_footer(&last_sample_event);
+    }
+    if (telem_dirty) {
+        update_telem_widgets();
     }
 }
 
@@ -503,18 +1608,36 @@ esp_err_t lissajous_ui_init(esp_lcd_panel_handle_t panel_handle,
                             const lissajous_ui_config_t *config)
 {
     static const lissajous_ui_config_t default_config = {
-        .title = "ADC  Lissajous 1:1",
-        .raw_names = {"CH1", "CH2", "CH3", "CH4"},
-        .show_power = false,
+        .title = "GRATING TESTER  [1Vpp]",
+        .raw_names = {"SIN", "COS", "ENCL", "ENCH"},
+        .show_power = true,
+        .enable_lower_controls = true,
+        .initial_work_mode = LOWER_MODE_1VPP | LOWER_MODE_CAL_OUT_EN,
+        .initial_interp_1vpp = LOWER_INTERP_1VPP_DEFAULT,
+        .initial_interp_ttl = LOWER_INTERP_TTL_DEFAULT,
+        .pitch_nm = LOWER_PITCH_NM_DEFAULT,
     };
 
     if (panel_handle == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
     s_config = (config != NULL) ? *config : default_config;
+    s_work_mode = s_config.initial_work_mode & LOWER_MODE_PERSIST_MASK;
+    s_1vpp_idx  = find_nearest_preset(k_interp_1vpp_presets, ARRAY_LEN(k_interp_1vpp_presets),
+                                      (s_config.initial_interp_1vpp > 0U)
+                                          ? s_config.initial_interp_1vpp
+                                          : LOWER_INTERP_1VPP_DEFAULT);
+    s_ttl_idx   = find_nearest_preset(k_interp_ttl_presets, ARRAY_LEN(k_interp_ttl_presets),
+                                      (s_config.initial_interp_ttl > 0U)
+                                          ? s_config.initial_interp_ttl
+                                          : LOWER_INTERP_TTL_DEFAULT);
+    s_pitch_nm  = (s_config.pitch_nm >= LOWER_PITCH_NM_MIN)
+                      ? s_config.pitch_nm
+                      : LOWER_PITCH_NM_DEFAULT;
 
     s_event_queue = xQueueCreate(UI_EVENT_QUEUE_LENGTH, sizeof(ui_event_t));
-    if (s_event_queue == NULL) {
+    s_cmd_queue   = xQueueCreate(UI_CMD_QUEUE_LENGTH, sizeof(lissajous_ui_cmd_t));
+    if ((s_event_queue == NULL) || (s_cmd_queue == NULL)) {
         return ESP_ERR_NO_MEM;
     }
 
@@ -527,8 +1650,6 @@ esp_err_t lissajous_ui_init(esp_lcd_panel_handle_t panel_handle,
         ESP_LV_ADAPTER_DISPLAY_RGB_DEFAULT_CONFIG(panel_handle, NULL,
                                                   UI_WIDTH, UI_HEIGHT,
                                                   ESP_LV_ADAPTER_ROTATE_0);
-    /* Copy dirty rectangles into a PSRAM back buffer, then switch a complete
-     * RGB frame at VSYNC so a scan never mixes old and new pixels. */
     display_config.tear_avoid_mode = ESP_LV_ADAPTER_TEAR_AVOID_MODE_TRIPLE_PARTIAL;
     display_config.profile.use_psram = true;
     s_display = esp_lv_adapter_register_display(&display_config);
@@ -544,11 +1665,17 @@ esp_err_t lissajous_ui_init(esp_lcd_panel_handle_t panel_handle,
         }
     }
 
-    ESP_RETURN_ON_ERROR(esp_lv_adapter_start(), TAG, "adapter start failed");
+    /* Build the dark UI and opaque #081020 boot splash BEFORE starting the LVGL
+     * worker task so LVGL never flushes a default white screen first. Then
+     * synchronously flush frame 1 to the RGB framebuffer before backlight on. */
     ESP_RETURN_ON_ERROR(esp_lv_adapter_lock(-1), TAG, "adapter lock failed");
     create_ui();
+    boot_splash_show(lv_scr_act());
     lv_timer_create(ui_timer_cb, UI_REFRESH_PERIOD_MS, NULL);
+    lv_refr_now(s_display);
     esp_lv_adapter_unlock();
+
+    ESP_RETURN_ON_ERROR(esp_lv_adapter_start(), TAG, "adapter start failed");
     return ESP_OK;
 }
 
@@ -563,10 +1690,6 @@ static void enqueue_event(ui_event_t event)
         return;
     }
 
-    /*
-     * Drop the oldest queued event and keep this one. The lost sample is a
-     * real gap, so the next segment must not be drawn back to the old point.
-     */
     ui_event_t discarded;
     (void)xQueueReceive(s_event_queue, &discarded, 0);
     event.break_trace = true;
@@ -584,7 +1707,6 @@ static void submit_event(ui_event_kind_t kind,
     if (s_event_queue == NULL || counters == NULL) {
         return;
     }
-
     ui_event_t event = {
         .kind = kind,
         .break_trace = break_trace,
@@ -653,7 +1775,7 @@ void lissajous_ui_submit_power(const lower_power_t *power, bool valid)
     }
     ui_event_t event = {
         .kind = UI_EVENT_POWER,
-        .power_valid = valid && (power != NULL),
+        .valid = valid && (power != NULL),
     };
     if (power != NULL) {
         event.power = *power;
@@ -661,7 +1783,137 @@ void lissajous_ui_submit_power(const lower_power_t *power, bool valid)
     (void)xQueueSend(s_event_queue, &event, 0);
 }
 
+void lissajous_ui_submit_telem(const lower_cordic_telem_t *telem, bool valid)
+{
+    if (s_event_queue == NULL) {
+        return;
+    }
+    if (uxQueueSpacesAvailable(s_event_queue) < UI_COUNTER_QUEUE_RESERVE) {
+        return;
+    }
+    ui_event_t event = {
+        .kind = UI_EVENT_TELEM,
+        .valid = valid && (telem != NULL),
+    };
+    if (telem != NULL) {
+        event.telem = *telem;
+    }
+    (void)xQueueSend(s_event_queue, &event, 0);
+}
+
+void lissajous_ui_submit_link_state(bool online, uint8_t fw_version)
+{
+    if (s_event_queue == NULL) {
+        return;
+    }
+    ui_event_t event = {
+        .kind = UI_EVENT_LINK,
+        .online = online,
+        .fw_version = fw_version,
+    };
+    (void)xQueueSend(s_event_queue, &event, 0);
+}
+
+bool lissajous_ui_pop_command(lissajous_ui_cmd_t *cmd)
+{
+    if ((s_cmd_queue == NULL) || (cmd == NULL)) {
+        return false;
+    }
+    return xQueueReceive(s_cmd_queue, cmd, 0) == pdTRUE;
+}
+
+void lissajous_ui_get_settings(lissajous_ui_cmd_t *out)
+{
+    if (out == NULL) {
+        return;
+    }
+    out->kind        = UI_CMD_APPLY_CONFIG;
+    out->work_mode   = s_work_mode;
+    out->interp_1vpp = current_interp_1vpp();
+    out->interp_ttl  = current_interp_ttl();
+    out->pitch_nm    = s_pitch_nm;
+}
+
+bool lissajous_ui_is_acquiring(void)
+{
+    return s_acquiring;
+}
+
 bool lissajous_ui_is_paused(void)
 {
-    return s_paused;
+    return !s_acquiring;
+}
+
+bool lissajous_ui_request_start(void)
+{
+    if (s_cmd_queue == NULL) {
+        return false;
+    }
+    if (esp_lv_adapter_lock(-1) != ESP_OK) {
+        return false;
+    }
+    if (!s_acquiring) {
+        s_acquiring = true;
+        clear_plot();
+        refresh_control_styles();
+        enqueue_command(UI_CMD_START_ACQ);
+    }
+    esp_lv_adapter_unlock();
+    return true;
+}
+
+bool lissajous_ui_request_stop(void)
+{
+    if (s_cmd_queue == NULL) {
+        return false;
+    }
+    if (esp_lv_adapter_lock(-1) != ESP_OK) {
+        return false;
+    }
+    if (s_acquiring) {
+        s_acquiring = false;
+        s_has_previous_point = false;
+        refresh_control_styles();
+        enqueue_command(UI_CMD_STOP_ACQ);
+    }
+    esp_lv_adapter_unlock();
+    return true;
+}
+
+bool lissajous_ui_request_zero(void)
+{
+    if (s_cmd_queue == NULL) {
+        return false;
+    }
+    if (esp_lv_adapter_lock(-1) != ESP_OK) {
+        return false;
+    }
+    if (s_telem_valid) {
+        s_last_telem.pos_nm = 0;
+        s_last_telem.pos_active = 0;
+        s_last_telem.pos_1vpp = 0;
+        s_last_telem.pos_ttl = 0;
+        s_last_telem.cycles_1vpp = 0;
+        s_last_telem.ttl_edge_rate_hz = 0U;
+        s_last_telem.dir_1vpp = LOWER_DIR_STOPPED;
+        s_last_telem.dir_ttl = LOWER_DIR_STOPPED;
+        update_telem_widgets();
+    }
+    enqueue_command(UI_CMD_ZERO_POSITION);
+    esp_lv_adapter_unlock();
+    return true;
+}
+
+bool lissajous_ui_request_reset_amp(void)
+{
+    if (s_cmd_queue == NULL) {
+        return false;
+    }
+    if (esp_lv_adapter_lock(-1) != ESP_OK) {
+        return false;
+    }
+    clear_plot();
+    enqueue_command(UI_CMD_RESET_AMP_STATS);
+    esp_lv_adapter_unlock();
+    return true;
 }

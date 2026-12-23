@@ -1,0 +1,869 @@
+#include "stm32_board_hal.hpp"
+
+#include <cstring>
+#include <new>
+
+#include "lower_board_app.hpp"
+
+namespace grating::lower {
+
+Stm32BoardHal &Stm32BoardHal::instance() {
+    alignas(Stm32BoardHal) static unsigned char s_storage[sizeof(Stm32BoardHal)];
+    static Stm32BoardHal *const s_instance = new (s_storage) Stm32BoardHal();
+    return *s_instance;
+}
+
+uint16_t Stm32BoardHal::applyBoardDacTrim(uint16_t code) {
+#if defined(BOARD_J3_AUTO_ZERO_COMP) && (BOARD_J3_AUTO_ZERO_COMP != 0)
+    int32_t v = static_cast<int32_t>(code) + BOARD_J3_DAC_ZERO_OFFSET_COUNTS;
+    if (v < 0) { v = 0; }
+    if (v > 4095) { v = 4095; }
+    return static_cast<uint16_t>(v);
+#else
+    return code;
+#endif
+}
+
+[[noreturn]] void Stm32BoardHal::enterSafeFaultState() {
+    __disable_irq();
+    HAL_GPIO_WritePin(PIN_PWR_J1_PORT, PIN_PWR_J1_EN, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(PIN_PWR_J2_PORT, PIN_PWR_J2_EN, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(PIN_PWR_J3_PORT, PIN_PWR_J3_EN, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(PIN_J3_Z_PORT, PIN_J3_Z, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(PIN_J3_P_PORT, PIN_J3_P, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(PIN_J3_Q_PORT, PIN_J3_Q, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(PIN_HOST_DRDY_PORT, PIN_HOST_DRDY, GPIO_PIN_SET);
+    while (true) {
+        /* Halt safely (or reset via IWDG if ENABLE_IWDG=1). */
+    }
+}
+
+/* ---------------------------------------------------------------------------
+ * Initialization sequence
+ * ------------------------------------------------------------------------ */
+
+void Stm32BoardHal::initCorePeripherals() {
+    HAL_Init();
+    initClocksAndVref();
+    initGpio();
+    initTimers();
+    initAnalog();
+    initCordic();
+    initRng();
+}
+
+void Stm32BoardHal::attachAndStartComm(LowerBoardApp &app) {
+    app_ = &app;
+    initComm();
+    initWatchdog();
+}
+
+void Stm32BoardHal::initClocksAndVref() {
+    RCC_OscInitTypeDef osc{};
+    RCC_ClkInitTypeDef clk{};
+
+    HAL_PWREx_ControlVoltageScaling(PWR_REGULATOR_VOLTAGE_SCALE1_BOOST);
+
+    osc.OscillatorType = RCC_OSCILLATORTYPE_HSE;
+    osc.HSEState       = RCC_HSE_ON;
+    osc.PLL.PLLState   = RCC_PLL_ON;
+    osc.PLL.PLLSource  = RCC_PLLSOURCE_HSE;
+    osc.PLL.PLLM       = RCC_PLLM_DIV6; /* 24 MHz / 6 = 4 MHz PFD */
+    osc.PLL.PLLN       = 85U;           /* 340 MHz VCO */
+    osc.PLL.PLLP       = RCC_PLLP_DIV6; /* 56.67 MHz */
+    osc.PLL.PLLQ       = RCC_PLLQ_DIV2;
+    osc.PLL.PLLR       = RCC_PLLR_DIV2; /* 170 MHz SYSCLK */
+
+    if (HAL_RCC_OscConfig(&osc) != HAL_OK) {
+        /* Automatic fallback to 16 MHz internal HSI -> 170 MHz PLL. */
+        std::memset(&osc, 0, sizeof(osc));
+        osc.OscillatorType      = RCC_OSCILLATORTYPE_HSI;
+        osc.HSIState            = RCC_HSI_ON;
+        osc.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+        osc.PLL.PLLState        = RCC_PLL_ON;
+        osc.PLL.PLLSource       = RCC_PLLSOURCE_HSI;
+        osc.PLL.PLLM            = RCC_PLLM_DIV4; /* 16 MHz / 4 = 4 MHz PFD */
+        osc.PLL.PLLN            = 85U;           /* 340 MHz VCO */
+        osc.PLL.PLLP            = RCC_PLLP_DIV6;
+        osc.PLL.PLLQ            = RCC_PLLQ_DIV2;
+        osc.PLL.PLLR            = RCC_PLLR_DIV2; /* 170 MHz SYSCLK */
+        if (HAL_RCC_OscConfig(&osc) != HAL_OK) {
+            enterSafeFaultState();
+        }
+    }
+
+    clk.ClockType      = RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK |
+                         RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2;
+    clk.SYSCLKSource   = RCC_SYSCLKSOURCE_PLLCLK;
+    clk.AHBCLKDivider  = RCC_SYSCLK_DIV1;
+    clk.APB1CLKDivider = RCC_HCLK_DIV1;
+    clk.APB2CLKDivider = RCC_HCLK_DIV1;
+    if (HAL_RCC_ClockConfig(&clk, FLASH_LATENCY_4) != HAL_OK) {
+        enterSafeFaultState();
+    }
+
+    /* Internal 2.500 V reference on VREF+ (C18=1uF + C19=100nF, VDDA=3.3V). */
+    __HAL_RCC_SYSCFG_CLK_ENABLE();
+    HAL_SYSCFG_VREFBUF_VoltageScalingConfig(SYSCFG_VREFBUF_VOLTAGE_SCALE1);
+    HAL_SYSCFG_VREFBUF_HighImpedanceConfig(SYSCFG_VREFBUF_HIGH_IMPEDANCE_DISABLE);
+    if (HAL_SYSCFG_EnableVREFBUF() != HAL_OK) {
+        enterSafeFaultState();
+    }
+}
+
+void Stm32BoardHal::initGpio() {
+    GPIO_InitTypeDef g{};
+
+    __HAL_RCC_GPIOA_CLK_ENABLE();
+    __HAL_RCC_GPIOB_CLK_ENABLE();
+    __HAL_RCC_GPIOC_CLK_ENABLE();
+    __HAL_RCC_GPIOF_CLK_ENABLE();
+
+    /* Safe pre-loaded output states before driving pins */
+    HAL_GPIO_WritePin(PIN_HOST_DRDY_PORT, PIN_HOST_DRDY, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(PIN_PWR_J1_PORT, PIN_PWR_J1_EN, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(PIN_PWR_J2_PORT, PIN_PWR_J2_EN, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(PIN_PWR_J3_PORT, PIN_PWR_J3_EN, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(PIN_J3_Z_PORT, PIN_J3_Z, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(PIN_J3_P_PORT, PIN_J3_P, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(PIN_J3_Q_PORT, PIN_J3_Q, GPIO_PIN_SET);
+
+    /* Analog inputs/outputs: ADC1/2 (PA0,1,6,7), DAC1 (PA4,5), 5V rail (PB1) */
+    g.Mode = GPIO_MODE_ANALOG;
+    g.Pull = GPIO_NOPULL;
+    g.Pin  = PIN_J1_SIN_P | PIN_J1_SIN_N | PIN_J1_COS_P | PIN_J1_COS_N |
+             PIN_J3_DAC_SIN | PIN_J3_DAC_COS;
+    HAL_GPIO_Init(GPIOA, &g);
+    g.Pin  = PIN_RAIL_5V;
+    HAL_GPIO_Init(GPIOB, &g);
+
+    /* DRDY open-drain */
+    g.Mode  = GPIO_MODE_OUTPUT_OD;
+    g.Pull  = GPIO_NOPULL;
+    g.Speed = GPIO_SPEED_FREQ_MEDIUM;
+    g.Pin   = PIN_HOST_DRDY;
+    HAL_GPIO_Init(PIN_HOST_DRDY_PORT, &g);
+
+    /* Push-pull outputs: head 5V enables, J3 Z, J3 P/Q gates */
+    g.Mode = GPIO_MODE_OUTPUT_PP;
+    g.Pin  = PIN_PWR_J3_EN | PIN_J3_Z;
+    HAL_GPIO_Init(GPIOA, &g);
+    g.Pin  = PIN_PWR_J1_EN | PIN_PWR_J2_EN;
+    HAL_GPIO_Init(GPIOB, &g);
+    g.Pin  = PIN_J3_P | PIN_J3_Q;
+    HAL_GPIO_Init(GPIOC, &g);
+
+    /* Digital inputs: P/Q limits, overcurrent FLT, J2 mode DIP4 (PB2) */
+    g.Mode = GPIO_MODE_INPUT;
+    g.Pull = GPIO_PULLUP;
+    g.Pin  = PIN_PWR_FLT;
+    HAL_GPIO_Init(PIN_PWR_FLT_PORT, &g);
+    g.Pull = GPIO_NOPULL;
+    g.Pin  = PIN_J1_P | PIN_J1_Q | PIN_J2_P | PIN_J2_MODE;
+    HAL_GPIO_Init(GPIOB, &g);
+    g.Pin  = PIN_J2_Q;
+    HAL_GPIO_Init(PIN_J2_Q_PORT, &g);
+
+    /* J1 Z (PB0 EXTI0) & J2 Z (PB9 EXTI9_5) from AM26LV32E */
+    g.Mode = GPIO_MODE_IT_RISING_FALLING;
+    g.Pull = GPIO_NOPULL;
+    g.Pin  = PIN_J1_Z | PIN_J2_Z;
+    HAL_GPIO_Init(GPIOB, &g);
+    HAL_NVIC_SetPriority(EXTI0_IRQn, 2, 0);
+    HAL_NVIC_EnableIRQ(EXTI0_IRQn);
+    HAL_NVIC_SetPriority(EXTI9_5_IRQn, 2, 0);
+    HAL_NVIC_EnableIRQ(EXTI9_5_IRQn);
+
+    /* TIM2 quadrature encoder A (PA15 AF1) / B (PB3 AF1) */
+    g.Mode      = GPIO_MODE_AF_PP;
+    g.Pull      = GPIO_NOPULL;
+    g.Speed     = GPIO_SPEED_FREQ_HIGH;
+    g.Alternate = GPIO_AF1_TIM2;
+    g.Pin       = PIN_J2_A;
+    HAL_GPIO_Init(PIN_J2_A_PORT, &g);
+    g.Pin       = PIN_J2_B;
+    HAL_GPIO_Init(PIN_J2_B_PORT, &g);
+
+    /* I2C2 slave (PA8 SDA, PA9 SCL, AF4) */
+    g.Mode      = GPIO_MODE_AF_OD;
+    g.Pull      = GPIO_NOPULL;
+    g.Alternate = GPIO_AF4_I2C2;
+    g.Pin       = PIN_HOST_I2C_SDA | PIN_HOST_I2C_SCL;
+    HAL_GPIO_Init(PIN_HOST_I2C_PORT, &g);
+
+    /* USART1 (PB6/PB7 AF7 -> J1) & USART3 (PB10/PB11 AF7 -> J2) */
+    g.Mode      = GPIO_MODE_AF_PP;
+    g.Pull      = GPIO_PULLUP;
+    g.Alternate = GPIO_AF7_USART1;
+    g.Pin       = PIN_J1_UART_TX | PIN_J1_UART_RX;
+    HAL_GPIO_Init(PIN_J1_UART_PORT, &g);
+    g.Alternate = GPIO_AF7_USART3;
+    g.Pin       = PIN_J2_UART_TX | PIN_J2_UART_RX;
+    HAL_GPIO_Init(PIN_J2_UART_PORT, &g);
+}
+
+void Stm32BoardHal::initTimers() {
+    TIM_Encoder_InitTypeDef enc{};
+    TIM_MasterConfigTypeDef master{};
+
+    __HAL_RCC_TIM2_CLK_ENABLE();
+    __HAL_RCC_TIM6_CLK_ENABLE();
+
+    /* TIM2: 32-bit x4 quadrature encoder for J2 */
+    htim2_.Instance               = TIM2;
+    htim2_.Init.Prescaler         = 0U;
+    htim2_.Init.CounterMode       = TIM_COUNTERMODE_UP;
+    htim2_.Init.Period            = 0xFFFFFFFFU;
+    htim2_.Init.ClockDivision     = TIM_CLOCKDIVISION_DIV1;
+    enc.EncoderMode               = TIM_ENCODERMODE_TI12;
+    enc.IC1Polarity               = TIM_ICPOLARITY_RISING;
+    enc.IC1Selection              = TIM_ICSELECTION_DIRECTTI;
+    enc.IC1Prescaler              = TIM_ICPSC_DIV1;
+    enc.IC1Filter                 = 4U;
+    enc.IC2Polarity               = TIM_ICPOLARITY_RISING;
+    enc.IC2Selection              = TIM_ICSELECTION_DIRECTTI;
+    enc.IC2Prescaler              = TIM_ICPSC_DIV1;
+    enc.IC2Filter                 = 4U;
+    if (HAL_TIM_Encoder_Init(&htim2_, &enc) != HAL_OK) {
+        enterSafeFaultState();
+    }
+
+    /* TIM6: 1 MHz tick -> TRGO every (RATE_DIV + 1) us */
+    htim6_.Instance         = TIM6;
+    htim6_.Init.Prescaler   = 169U;
+    htim6_.Init.CounterMode = TIM_COUNTERMODE_UP;
+    htim6_.Init.Period      = LowerBoardApp::kRateDivDefault;
+    if (HAL_TIM_Base_Init(&htim6_) != HAL_OK) {
+        enterSafeFaultState();
+    }
+    master.MasterOutputTrigger = TIM_TRGO_UPDATE;
+    master.MasterSlaveMode     = TIM_MASTERSLAVEMODE_DISABLE;
+    if (HAL_TIMEx_MasterConfigSynchronization(&htim6_, &master) != HAL_OK) {
+        enterSafeFaultState();
+    }
+}
+
+void Stm32BoardHal::initAnalog() {
+    ADC_ChannelConfTypeDef ch{};
+    ADC_InjectionConfTypeDef inj{};
+    ADC_MultiModeTypeDef multi{};
+    DAC_ChannelConfTypeDef dch{};
+
+    __HAL_RCC_ADC12_CLK_ENABLE();
+    __HAL_RCC_DAC1_CLK_ENABLE();
+    __HAL_RCC_DMA1_CLK_ENABLE();
+    __HAL_RCC_DMAMUX1_CLK_ENABLE();
+
+    /* DMA1 Ch1: dual ADC CDR -> circular buffer */
+    hdma_adc1_.Instance                 = DMA1_Channel1;
+    hdma_adc1_.Init.Request             = DMA_REQUEST_ADC1;
+    hdma_adc1_.Init.Direction           = DMA_PERIPH_TO_MEMORY;
+    hdma_adc1_.Init.PeriphInc           = DMA_PINC_DISABLE;
+    hdma_adc1_.Init.MemInc              = DMA_MINC_ENABLE;
+    hdma_adc1_.Init.PeriphDataAlignment = DMA_PDATAALIGN_WORD;
+    hdma_adc1_.Init.MemDataAlignment    = DMA_MDATAALIGN_WORD;
+    hdma_adc1_.Init.Mode                = DMA_CIRCULAR;
+    hdma_adc1_.Init.Priority            = DMA_PRIORITY_HIGH;
+    if (HAL_DMA_Init(&hdma_adc1_) != HAL_OK) {
+        enterSafeFaultState();
+    }
+    __HAL_LINKDMA(&hadc1_, DMA_Handle, hdma_adc1_);
+    HAL_NVIC_SetPriority(DMA1_Channel1_IRQn, 2, 0);
+    HAL_NVIC_EnableIRQ(DMA1_Channel1_IRQn);
+
+    /* ADC1 (master): 42.5 MHz sync clock, 16x >> 2 (14-bit), TIM6 TRGO */
+    hadc1_.Instance                             = ADC1;
+    hadc1_.Init.ClockPrescaler                  = ADC_CLOCK_SYNC_PCLK_DIV4;
+    hadc1_.Init.Resolution                      = ADC_RESOLUTION_12B;
+    hadc1_.Init.DataAlign                       = ADC_DATAALIGN_RIGHT;
+    hadc1_.Init.ScanConvMode                    = ADC_SCAN_DISABLE;
+    hadc1_.Init.EOCSelection                    = ADC_EOC_SINGLE_CONV;
+    hadc1_.Init.ContinuousConvMode              = DISABLE;
+    hadc1_.Init.NbrOfConversion                 = 1U;
+    hadc1_.Init.ExternalTrigConv                = ADC_EXTERNALTRIG_T6_TRGO;
+    hadc1_.Init.ExternalTrigConvEdge            = ADC_EXTERNALTRIGCONVEDGE_RISING;
+    hadc1_.Init.DMAContinuousRequests           = ENABLE;
+    hadc1_.Init.Overrun                         = ADC_OVR_DATA_OVERWRITTEN;
+    hadc1_.Init.OversamplingMode                = ENABLE;
+    hadc1_.Init.Oversampling.Ratio              = ADC_OVERSAMPLING_RATIO_16;
+    hadc1_.Init.Oversampling.RightBitShift      = ADC_RIGHTBITSHIFT_2;
+    hadc1_.Init.Oversampling.TriggeredMode      = ADC_TRIGGEREDMODE_SINGLE_TRIGGER;
+    hadc1_.Init.Oversampling.OversamplingStopReset = ADC_REGOVERSAMPLING_CONTINUED_MODE;
+    if (HAL_ADC_Init(&hadc1_) != HAL_OK) {
+        enterSafeFaultState();
+    }
+
+    /* ADC2 (slave) */
+    hadc2_.Instance                   = ADC2;
+    hadc2_.Init                       = hadc1_.Init;
+    hadc2_.Init.ExternalTrigConv      = ADC_SOFTWARE_START;
+    hadc2_.Init.ExternalTrigConvEdge  = ADC_EXTERNALTRIGCONVEDGE_NONE;
+    hadc2_.Init.DMAContinuousRequests = DISABLE;
+    if (HAL_ADC_Init(&hadc2_) != HAL_OK) {
+        enterSafeFaultState();
+    }
+
+    multi.Mode             = ADC_DUALMODE_REGSIMULT;
+    multi.DMAAccessMode    = ADC_DMAACCESSMODE_12_10_BITS;
+    multi.TwoSamplingDelay = ADC_TWOSAMPLINGDELAY_1CYCLE;
+    if (HAL_ADCEx_MultiModeConfigChannel(&hadc1_, &multi) != HAL_OK) {
+        enterSafeFaultState();
+    }
+
+    /* ADC1 Diff IN1 (PA0+/PA1-), ADC2 Diff IN3 (PA6+/PA7-) */
+    ch.Channel      = ADC_CHANNEL_1;
+    ch.Rank         = ADC_REGULAR_RANK_1;
+    ch.SamplingTime = ADC_SAMPLETIME_12CYCLES_5;
+    ch.SingleDiff   = ADC_DIFFERENTIAL_ENDED;
+    ch.OffsetNumber = ADC_OFFSET_NONE;
+    if (HAL_ADC_ConfigChannel(&hadc1_, &ch) != HAL_OK) {
+        enterSafeFaultState();
+    }
+    ch.Channel = ADC_CHANNEL_3;
+    if (HAL_ADC_ConfigChannel(&hadc2_, &ch) != HAL_OK) {
+        enterSafeFaultState();
+    }
+
+    /* ADC1 Injected IN12 (PB1, 12-bit single-ended) for 5V supply monitor */
+    inj.InjectedChannel       = ADC_CHANNEL_12;
+    inj.InjectedRank          = ADC_INJECTED_RANK_1;
+    inj.InjectedSamplingTime  = ADC_SAMPLETIME_92CYCLES_5;
+    inj.InjectedSingleDiff    = ADC_SINGLE_ENDED;
+    inj.InjectedNbrOfConversion = 1U;
+    inj.ExternalTrigInjecConv = ADC_INJECTED_SOFTWARE_START;
+    if (HAL_ADCEx_InjectedConfigChannel(&hadc1_, &inj) != HAL_OK) {
+        enterSafeFaultState();
+    }
+
+    /* Calibrate BOTH single-ended (PB1) and differential (PA0/1, PA6/7) */
+    (void)HAL_ADCEx_Calibration_Start(&hadc1_, ADC_SINGLE_ENDED);
+    (void)HAL_ADCEx_Calibration_Start(&hadc1_, ADC_DIFFERENTIAL_ENDED);
+    (void)HAL_ADCEx_Calibration_Start(&hadc2_, ADC_DIFFERENTIAL_ENDED);
+
+    (void)HAL_ADC_Start(&hadc2_);
+    (void)HAL_ADCEx_MultiModeStart_DMA(&hadc1_, adc_cdr_, kAdcDmaHalfLen * 2U);
+
+    /* DAC1 dual CH1/CH2 (PA4/PA5) parked at 0V diff mid-scale */
+    hdac1_.Instance = DAC1;
+    if (HAL_DAC_Init(&hdac1_) != HAL_OK) {
+        enterSafeFaultState();
+    }
+    dch.DAC_Trigger                 = DAC_TRIGGER_NONE;
+    dch.DAC_OutputBuffer            = DAC_OUTPUTBUFFER_ENABLE;
+    dch.DAC_ConnectOnChipPeripheral = DAC_CHIPCONNECT_EXTERNAL;
+    dch.DAC_UserTrimming            = DAC_TRIMMING_FACTORY;
+    (void)HAL_DAC_ConfigChannel(&hdac1_, &dch, DAC_CHANNEL_1);
+    (void)HAL_DAC_ConfigChannel(&hdac1_, &dch, DAC_CHANNEL_2);
+    (void)HAL_DAC_Start(&hdac1_, DAC_CHANNEL_1);
+    (void)HAL_DAC_Start(&hdac1_, DAC_CHANNEL_2);
+    writeDac(BOARD_J3_DAC_MID_CODE, BOARD_J3_DAC_MID_CODE);
+}
+
+void Stm32BoardHal::initComm() {
+    __HAL_RCC_I2C2_CLK_ENABLE();
+    __HAL_RCC_USART1_CLK_ENABLE();
+    __HAL_RCC_USART3_CLK_ENABLE();
+
+    /* Note: I2C2 slave TX uses interrupt-driven HAL_I2C_Slave_Seq_Transmit_IT
+     * instead of DMA to avoid HAL DMA BUSY/lockup when a master ends a read
+     * early with NACK+STOP (e.g. shorter read than kReadPad). */
+
+    /* I2C2 slave 0x42 (400 kHz timing for 170 MHz PCLK1) */
+    hi2c2_.Instance              = I2C2;
+    hi2c2_.Init.Timing           = 0x10B07DBCU;
+    hi2c2_.Init.OwnAddress1      = static_cast<uint32_t>(LOWER_I2C_ADDR) << 1;
+    hi2c2_.Init.AddressingMode   = I2C_ADDRESSINGMODE_7BIT;
+    hi2c2_.Init.DualAddressMode  = I2C_DUALADDRESS_DISABLE;
+    hi2c2_.Init.GeneralCallMode  = I2C_GENERALCALL_DISABLE;
+    hi2c2_.Init.NoStretchMode    = I2C_NOSTRETCH_DISABLE;
+    if (HAL_I2C_Init(&hi2c2_) != HAL_OK) {
+        enterSafeFaultState();
+    }
+    /* Analog + 2-cycle digital glitch filter (~12 ns) improves HY2.0 cable EMI immunity */
+    (void)HAL_I2CEx_ConfigAnalogFilter(&hi2c2_, I2C_ANALOGFILTER_ENABLE);
+    (void)HAL_I2CEx_ConfigDigitalFilter(&hi2c2_, 2U);
+    HAL_NVIC_SetPriority(I2C2_EV_IRQn, 2, 0);
+    HAL_NVIC_EnableIRQ(I2C2_EV_IRQn);
+    HAL_NVIC_SetPriority(I2C2_ER_IRQn, 2, 0);
+    HAL_NVIC_EnableIRQ(I2C2_ER_IRQn);
+    (void)HAL_I2C_EnableListen_IT(&hi2c2_);
+
+    /* USART1 (J1) & USART3 (J2) */
+    huart1_.Instance                    = USART1;
+    huart1_.Init.BaudRate               = uart_baud_;
+    huart1_.Init.WordLength             = UART_WORDLENGTH_8B;
+    huart1_.Init.StopBits               = UART_STOPBITS_1;
+    huart1_.Init.Parity                 = UART_PARITY_NONE;
+    huart1_.Init.Mode                   = UART_MODE_TX_RX;
+    huart1_.Init.HwFlowCtl              = UART_HWCONTROL_NONE;
+    huart1_.Init.OverSampling           = UART_OVERSAMPLING_16;
+    huart1_.AdvancedInit.AdvFeatureInit = UART_ADVFEATURE_SWAP_INIT;
+    huart1_.AdvancedInit.Swap           = uart_swap_ ? UART_ADVFEATURE_SWAP_ENABLE
+                                                     : UART_ADVFEATURE_SWAP_DISABLE;
+    if (HAL_UART_Init(&huart1_) != HAL_OK) {
+        enterSafeFaultState();
+    }
+    HAL_NVIC_SetPriority(USART1_IRQn, 2, 0);
+    HAL_NVIC_EnableIRQ(USART1_IRQn);
+    (void)HAL_UART_Receive_IT(&huart1_, &u1_rx_byte_, 1U);
+
+    huart3_.Instance     = USART3;
+    huart3_.Init         = huart1_.Init;
+    huart3_.AdvancedInit = huart1_.AdvancedInit;
+    if (HAL_UART_Init(&huart3_) != HAL_OK) {
+        enterSafeFaultState();
+    }
+    HAL_NVIC_SetPriority(USART3_IRQn, 2, 0);
+    HAL_NVIC_EnableIRQ(USART3_IRQn);
+    (void)HAL_UART_Receive_IT(&huart3_, &u3_rx_byte_, 1U);
+
+    uart_ready_ = true;
+}
+
+void Stm32BoardHal::initWatchdog() {
+#if defined(ENABLE_IWDG) && (ENABLE_IWDG != 0)
+    /* Freeze IWDG while halted under SWD debugger so breakpoints do not trigger resets */
+    DBGMCU->APB1FZR1 |= DBGMCU_APB1FZR1_DBG_IWDG_STOP;
+    hiwdg_.Instance       = IWDG;
+    hiwdg_.Init.Prescaler = IWDG_PRESCALER_32;
+    hiwdg_.Init.Window    = 1000U;
+    hiwdg_.Init.Reload    = 1000U;
+    (void)HAL_IWDG_Init(&hiwdg_);
+#endif
+}
+
+void Stm32BoardHal::initRng() {
+    /* Enable internal HSI48 (default 48 MHz RNG clock source) and hardware TRNG */
+    RCC->CRRCR |= RCC_CRRCR_HSI48ON;
+    uint32_t wait = 50000U;
+    while (((RCC->CRRCR & RCC_CRRCR_HSI48RDY) == 0U) && (wait > 0U)) {
+        wait--;
+    }
+    if ((RCC->CRRCR & RCC_CRRCR_HSI48RDY) == 0U) {
+        rng_ready_ = false;
+        return;
+    }
+    __HAL_RCC_RNG_CLK_ENABLE();
+    RNG->SR = 0U;
+    RNG->CR = RNG_CR_RNGEN;
+    rng_ready_ = true;
+}
+
+void Stm32BoardHal::initCordic() {
+    __HAL_RCC_CORDIC_CLK_ENABLE();
+    /*
+     * Zero-overhead hardware CORDIC setup (STM32G431 RM0440 Section 17.4.3):
+     *   FUNC      = PHASE (2): RES1 = atan2(y, x)/pi (Q1.31),
+     *                          RES2 = sqrt(x^2 + y^2) (Q1.31)
+     *   PRECISION = 6 cycles (24 iterations -> ~20-bit accuracy, ~35 ns @ 170 MHz)
+     *   NRES      = 1 (two 32-bit reads: phase, modulus)
+     *   NARGS     = 1 (two 32-bit writes: x = cos, y = sin)
+     *   RESSIZE   = 0 (32-bit Q1.31), ARGSIZE = 0 (32-bit Q1.31)
+     */
+    CORDIC->CSR = CORDIC_CSR_FUNC_1
+                | CORDIC_CSR_PRECISION_2 | CORDIC_CSR_PRECISION_1
+                | CORDIC_CSR_NRES
+                | CORDIC_CSR_NARGS;
+}
+
+/* ---------------------------------------------------------------------------
+ * IBoardHal overrides
+ * ------------------------------------------------------------------------ */
+
+void Stm32BoardHal::setAcquisition(bool run, uint16_t rate_div) {
+    __HAL_TIM_DISABLE(&htim6_);
+    __HAL_TIM_SET_AUTORELOAD(&htim6_, rate_div);
+    __HAL_TIM_SET_COUNTER(&htim6_, 0U);
+    if (run) {
+        __HAL_TIM_ENABLE(&htim6_);
+    }
+}
+
+void Stm32BoardHal::setDrdy(bool asserted) {
+    HAL_GPIO_WritePin(PIN_HOST_DRDY_PORT, PIN_HOST_DRDY,
+                      asserted ? GPIO_PIN_RESET : GPIO_PIN_SET);
+}
+
+void Stm32BoardHal::writeDac(uint16_t dac_sin, uint16_t dac_cos) {
+    (void)HAL_DACEx_DualSetValue(&hdac1_, DAC_ALIGN_12B_R,
+                                 applyBoardDacTrim(dac_sin),
+                                 applyBoardDacTrim(dac_cos));
+}
+
+void Stm32BoardHal::setHeadPower(uint8_t mask) {
+    HAL_GPIO_WritePin(PIN_PWR_J1_PORT, PIN_PWR_J1_EN,
+                      (mask & LOWER_HEAD_PWR_J1) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(PIN_PWR_J2_PORT, PIN_PWR_J2_EN,
+                      (mask & LOWER_HEAD_PWR_J2) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(PIN_PWR_J3_PORT, PIN_PWR_J3_EN,
+                      (mask & LOWER_HEAD_PWR_J3) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+}
+
+void Stm32BoardHal::setJ3Limits(bool p_triggered, bool q_triggered) {
+    /* Open-collector active-high: gate LOW -> N-MOS OFF -> pull-up HIGH. */
+    HAL_GPIO_WritePin(PIN_J3_P_PORT, PIN_J3_P, p_triggered ? GPIO_PIN_RESET : GPIO_PIN_SET);
+    HAL_GPIO_WritePin(PIN_J3_Q_PORT, PIN_J3_Q, q_triggered ? GPIO_PIN_RESET : GPIO_PIN_SET);
+}
+
+void Stm32BoardHal::setJ3Zero(bool asserted) {
+    HAL_GPIO_WritePin(PIN_J3_Z_PORT, PIN_J3_Z, asserted ? GPIO_PIN_SET : GPIO_PIN_RESET);
+}
+
+void Stm32BoardHal::applyEncoderCtrl(uint8_t enc_ctrl, bool clear_cnt) {
+    const bool enable = (enc_ctrl & LOWER_ENC_CTRL_ENABLE) != 0U;
+    const bool invert = (enc_ctrl & LOWER_ENC_CTRL_INVERT) != 0U;
+
+    __HAL_TIM_DISABLE(&htim2_);
+    if (invert) {
+        SET_BIT(htim2_.Instance->CCER, TIM_CCER_CC1P);
+    } else {
+        CLEAR_BIT(htim2_.Instance->CCER, TIM_CCER_CC1P);
+    }
+    if (clear_cnt) {
+        __HAL_TIM_SET_COUNTER(&htim2_, 0U);
+    }
+    if (enable) {
+        __HAL_TIM_ENABLE(&htim2_);
+    }
+}
+
+void Stm32BoardHal::reconfigOneUart(UART_HandleTypeDef &huart, uint8_t &rx_byte,
+                                    uint32_t baudrate, bool swap_txrx) {
+    (void)HAL_UART_Abort_IT(&huart);
+    huart.Init.BaudRate               = baudrate;
+    huart.AdvancedInit.AdvFeatureInit = UART_ADVFEATURE_SWAP_INIT;
+    huart.AdvancedInit.Swap           = swap_txrx ? UART_ADVFEATURE_SWAP_ENABLE
+                                                  : UART_ADVFEATURE_SWAP_DISABLE;
+    (void)HAL_UART_Init(&huart);
+    __HAL_UART_CLEAR_OREFLAG(&huart);
+    __HAL_UART_CLEAR_FEFLAG(&huart);
+    __HAL_UART_CLEAR_NEFLAG(&huart);
+    (void)HAL_UART_Receive_IT(&huart, &rx_byte, 1U);
+}
+
+void Stm32BoardHal::applySerialConfig(uint32_t baudrate, bool swap_txrx) {
+    if ((baudrate == uart_baud_) && (swap_txrx == uart_swap_)) {
+        return;
+    }
+    uart_baud_ = baudrate;
+    uart_swap_ = swap_txrx;
+    if (uart_ready_) {
+        reconfigOneUart(huart1_, u1_rx_byte_, baudrate, swap_txrx);
+        reconfigOneUart(huart3_, u3_rx_byte_, baudrate, swap_txrx);
+    }
+}
+
+void Stm32BoardHal::uartSend(bool port_j1, const uint8_t *data, size_t len) {
+    if ((data == nullptr) || (len == 0U)) {
+        return;
+    }
+    UART_HandleTypeDef &huart = port_j1 ? huart1_ : huart3_;
+    uint8_t *const tx_buf = port_j1 ? u1_tx_buf_ : u3_tx_buf_;
+    if (len <= kUartTxBufLen) {
+        if (huart.gState != HAL_UART_STATE_READY) {
+            return; /* Previous non-blocking transfer still draining */
+        }
+        std::memcpy(tx_buf, data, len);
+        (void)HAL_UART_Transmit_IT(&huart, tx_buf, static_cast<uint16_t>(len));
+        return;
+    }
+    (void)HAL_UART_Transmit(&huart, const_cast<uint8_t *>(data),
+                            static_cast<uint16_t>(len), 5U);
+}
+
+void Stm32BoardHal::cordicPhaseModulus(int16_t cos_val, int16_t sin_val,
+                                       int32_t &phase_q31, uint16_t &radius_counts) {
+    if ((cos_val == 0) && (sin_val == 0)) {
+        phase_q31     = 0;
+        radius_counts = 0U;
+        return;
+    }
+    /*
+     * Map signed int16 (-32768..+32767) into Q1.31 [-0.5, +0.5) via unsigned
+     * shift (no UB). Max modulus sqrt(0.5^2 + 0.5^2) = 0.7071 < 1.0, so the
+     * hardware CORDIC never saturates even for out-of-range inputs.
+     */
+    CORDIC->WDATA = static_cast<uint32_t>(static_cast<int32_t>(cos_val)) << 15U;
+    CORDIC->WDATA = static_cast<uint32_t>(static_cast<int32_t>(sin_val)) << 15U;
+    /* Zero-overhead mode: AHB stalls ~6 cycles until RRDY, then returns RES1 & RES2. */
+    phase_q31     = static_cast<int32_t>(CORDIC->RDATA);
+    radius_counts = static_cast<uint16_t>(CORDIC->RDATA >> 15U);
+}
+
+uint32_t Stm32BoardHal::nextSessionSalt() {
+    uint32_t hw_rand = 0U;
+    if (rng_ready_) {
+        if ((RNG->SR & (RNG_SR_CECS | RNG_SR_SECS)) != 0U) {
+            RNG->CR &= ~RNG_CR_RNGEN;
+            RNG->SR = 0U;
+            RNG->CR |= RNG_CR_RNGEN;
+        }
+        uint32_t tries = 64U;
+        while (((RNG->SR & RNG_SR_DRDY) == 0U) && (tries > 0U)) {
+            tries--;
+        }
+        if ((RNG->SR & RNG_SR_DRDY) != 0U) {
+            hw_rand = RNG->DR;
+        }
+    }
+
+    const volatile uint32_t *const uid = reinterpret_cast<const volatile uint32_t *>(UID_BASE);
+    uint32_t x = hw_rand ^ uid[0] ^ uid[1] ^ uid[2];
+    x ^= HAL_GetTick();
+    x ^= SysTick->VAL;
+    x ^= __HAL_TIM_GET_COUNTER(&htim2_);
+    x ^= adc_cdr_[0];
+    x ^= (++salt_seq_ * 0x9E3779B9U);
+    x ^= (x >> 16U);
+    x *= 0x85EBCA6BU;
+    x ^= (x >> 13U);
+    x *= 0xC2B2AE35U;
+    x ^= (x >> 16U);
+    return (x == 0U) ? 0xA55A1234U : x;
+}
+
+/* ---------------------------------------------------------------------------
+ * Main-loop helpers
+ * ------------------------------------------------------------------------ */
+
+uint8_t Stm32BoardHal::sampleIoStatus() const {
+    uint8_t st = 0U;
+    if (HAL_GPIO_ReadPin(PIN_J1_P_PORT, PIN_J1_P) == GPIO_PIN_SET) { st |= LOWER_IO_J1_P; }
+    if (HAL_GPIO_ReadPin(PIN_J1_Q_PORT, PIN_J1_Q) == GPIO_PIN_SET) { st |= LOWER_IO_J1_Q; }
+    if (HAL_GPIO_ReadPin(PIN_J2_P_PORT, PIN_J2_P) == GPIO_PIN_SET) { st |= LOWER_IO_J2_P; }
+    if (HAL_GPIO_ReadPin(PIN_J2_Q_PORT, PIN_J2_Q) == GPIO_PIN_SET) { st |= LOWER_IO_J2_Q; }
+    if (HAL_GPIO_ReadPin(PIN_PWR_FLT_PORT, PIN_PWR_FLT) == GPIO_PIN_RESET) { st |= LOWER_IO_PWR_FAULT; }
+    if (HAL_GPIO_ReadPin(PIN_J2_MODE_PORT, PIN_J2_MODE) == GPIO_PIN_SET) { st |= LOWER_IO_J2_TTL_MODE; }
+    return st;
+}
+
+int32_t Stm32BoardHal::readTtlEncoderCount() const {
+    return static_cast<int32_t>(__HAL_TIM_GET_COUNTER(&htim2_));
+}
+
+bool Stm32BoardHal::sample5vRail14Bit(int32_t &out_code14) {
+    int32_t sum = 0;
+    for (unsigned i = 0; i < 4U; ++i) {
+        (void)HAL_ADCEx_InjectedStart(&hadc1_);
+        if (HAL_ADCEx_InjectedPollForConversion(&hadc1_, 2U) != HAL_OK) {
+            return false;
+        }
+        sum += static_cast<int32_t>(HAL_ADCEx_InjectedGetValue(&hadc1_, ADC_INJECTED_RANK_1));
+    }
+    out_code14 = sum;
+    return true;
+}
+
+uint32_t Stm32BoardHal::nowMs() const { return HAL_GetTick(); }
+
+void Stm32BoardHal::feedWatchdog() {
+#if defined(ENABLE_IWDG) && (ENABLE_IWDG != 0)
+    (void)HAL_IWDG_Refresh(&hiwdg_);
+#endif
+}
+
+void Stm32BoardHal::sleepUntilEvent() {
+    __WFI();
+}
+
+/* ---------------------------------------------------------------------------
+ * Interrupt & HAL callback dispatchers
+ * ------------------------------------------------------------------------ */
+
+void Stm32BoardHal::irqDmaAdc()   { HAL_DMA_IRQHandler(&hdma_adc1_); }
+void Stm32BoardHal::irqDmaI2cTx() {
+    if (hdma_i2c2_tx_.Instance != nullptr) {
+        HAL_DMA_IRQHandler(&hdma_i2c2_tx_);
+    }
+}
+void Stm32BoardHal::irqI2cEv()    { HAL_I2C_EV_IRQHandler(&hi2c2_); }
+void Stm32BoardHal::irqI2cEr()    { HAL_I2C_ER_IRQHandler(&hi2c2_); }
+void Stm32BoardHal::irqUsart1()   { HAL_UART_IRQHandler(&huart1_); }
+void Stm32BoardHal::irqUsart3()   { HAL_UART_IRQHandler(&huart3_); }
+
+void Stm32BoardHal::processAdcBlock(const uint32_t *buf, unsigned count) {
+    if (app_ == nullptr) {
+        return;
+    }
+    for (unsigned i = 0; i < count; ++i) {
+        const uint32_t cdr = buf[i];
+        const int16_t raw_sin = static_cast<int16_t>(static_cast<int32_t>(cdr & 0xFFFFU) - 8192);
+        const int16_t raw_cos = static_cast<int16_t>(static_cast<int32_t>(cdr >> 16) - 8192);
+        const int32_t enc_cnt = static_cast<int32_t>(TIM2->CNT);
+        app_->onAdcSample(raw_sin, raw_cos, enc_cnt);
+    }
+}
+
+void Stm32BoardHal::onAdcHalfCplt(ADC_HandleTypeDef *hadc) {
+    if (hadc == &hadc1_) {
+        processAdcBlock(&adc_cdr_[0], kAdcDmaHalfLen);
+    }
+}
+
+void Stm32BoardHal::onAdcFullCplt(ADC_HandleTypeDef *hadc) {
+    if (hadc == &hadc1_) {
+        processAdcBlock(&adc_cdr_[kAdcDmaHalfLen], kAdcDmaHalfLen);
+    }
+}
+
+void Stm32BoardHal::onAdcError(ADC_HandleTypeDef *hadc) {
+    if ((hadc == &hadc1_) || (hadc == &hadc2_)) {
+        if (app_ != nullptr) {
+            app_->setAdcFault(true);
+        }
+        __HAL_ADC_CLEAR_FLAG(hadc, ADC_FLAG_OVR);
+    }
+}
+
+void Stm32BoardHal::onGpioExti(uint16_t pin) {
+    if (app_ == nullptr) {
+        return;
+    }
+    if (pin == PIN_J1_Z) {
+        const bool level = HAL_GPIO_ReadPin(PIN_J1_Z_PORT, PIN_J1_Z) == GPIO_PIN_SET;
+        app_->onJ1Zero(level);
+    } else if (pin == PIN_J2_Z) {
+        const bool level = HAL_GPIO_ReadPin(PIN_J2_Z_PORT, PIN_J2_Z) == GPIO_PIN_SET;
+        const int32_t cnt = static_cast<int32_t>(__HAL_TIM_GET_COUNTER(&htim2_));
+        if (level && ((app_->encCtrl() & LOWER_ENC_CTRL_Z_CLEAR) != 0U)) {
+            __HAL_TIM_SET_COUNTER(&htim2_, 0U);
+        }
+        app_->onJ2Zero(cnt, level);
+    }
+}
+
+void Stm32BoardHal::onUartRxCplt(UART_HandleTypeDef *huart) {
+    if (huart == &huart1_) {
+        if (app_ != nullptr) {
+            app_->onStcRxByte(true, u1_rx_byte_);
+        }
+        (void)HAL_UART_Receive_IT(&huart1_, &u1_rx_byte_, 1U);
+    } else if (huart == &huart3_) {
+        if (app_ != nullptr) {
+            app_->onStcRxByte(false, u3_rx_byte_);
+        }
+        (void)HAL_UART_Receive_IT(&huart3_, &u3_rx_byte_, 1U);
+    }
+}
+
+void Stm32BoardHal::onUartError(UART_HandleTypeDef *huart) {
+    __HAL_UART_CLEAR_OREFLAG(huart);
+    __HAL_UART_CLEAR_FEFLAG(huart);
+    __HAL_UART_CLEAR_NEFLAG(huart);
+    __HAL_UART_CLEAR_PEFLAG(huart);
+    if (huart == &huart1_) {
+        (void)HAL_UART_Receive_IT(&huart1_, &u1_rx_byte_, 1U);
+    } else if (huart == &huart3_) {
+        (void)HAL_UART_Receive_IT(&huart3_, &u3_rx_byte_, 1U);
+    }
+}
+
+void Stm32BoardHal::onI2cAddr(I2C_HandleTypeDef *hi2c, uint8_t direction) {
+    if ((hi2c != &hi2c2_) || (app_ == nullptr)) {
+        return;
+    }
+    HAL_StatusTypeDef st = HAL_OK;
+    if (direction == I2C_DIRECTION_TRANSMIT) {
+        i2c_rx_idx_ = 0U;
+        st = HAL_I2C_Slave_Seq_Receive_IT(hi2c, &i2c_rx_byte_, 1U, I2C_FIRST_FRAME);
+    } else {
+        const uint8_t *tx_data = nullptr;
+        const size_t tx_len = app_->prepareI2cRead(tx_data);
+        st = HAL_I2C_Slave_Seq_Transmit_IT(hi2c, const_cast<uint8_t *>(tx_data),
+                                           static_cast<uint16_t>(tx_len), I2C_LAST_FRAME);
+    }
+    if (st != HAL_OK) {
+        __HAL_I2C_CLEAR_FLAG(hi2c, I2C_FLAG_ADDR | I2C_FLAG_AF | I2C_FLAG_BERR |
+                                   I2C_FLAG_ARLO | I2C_FLAG_OVR);
+        hi2c->Instance->ISR |= I2C_ISR_TXE;
+        hi2c->State = HAL_I2C_STATE_READY;
+        (void)HAL_I2C_EnableListen_IT(hi2c);
+    }
+}
+
+void Stm32BoardHal::onI2cSlaveRxCplt(I2C_HandleTypeDef *hi2c) {
+    if ((hi2c != &hi2c2_) || (app_ == nullptr)) {
+        return;
+    }
+    app_->onI2cRxByte(i2c_rx_idx_++, i2c_rx_byte_);
+    (void)HAL_I2C_Slave_Seq_Receive_IT(hi2c, &i2c_rx_byte_, 1U, I2C_NEXT_FRAME);
+}
+
+void Stm32BoardHal::onI2cListenCplt(I2C_HandleTypeDef *hi2c) {
+    if (hi2c == &hi2c2_) {
+        if (app_ != nullptr) {
+            app_->onI2cCommit();
+        }
+        (void)HAL_I2C_EnableListen_IT(hi2c);
+    }
+}
+
+void Stm32BoardHal::onI2cError(I2C_HandleTypeDef *hi2c) {
+    if (hi2c == &hi2c2_) {
+        const uint32_t err = HAL_I2C_GetError(hi2c);
+        if ((err & HAL_I2C_ERROR_AF) != 0U) {
+            __HAL_I2C_CLEAR_FLAG(hi2c, I2C_FLAG_AF);
+        } else {
+            __HAL_I2C_CLEAR_FLAG(hi2c, I2C_FLAG_BERR | I2C_FLAG_ARLO | I2C_FLAG_OVR);
+            i2c_rx_idx_ = 0U;
+            if (app_ != nullptr) {
+                app_->onI2cAbort();
+            }
+        }
+        hi2c->Instance->ISR |= I2C_ISR_TXE;
+        if (__HAL_I2C_GET_FLAG(hi2c, I2C_FLAG_ADDR) != RESET) {
+            __HAL_I2C_CLEAR_FLAG(hi2c, I2C_FLAG_ADDR);
+        }
+        (void)HAL_I2C_EnableListen_IT(hi2c);
+    }
+}
+
+}  // namespace grating::lower
+
+/* ---------------------------------------------------------------------------
+ * extern "C" bridges from ST HAL weak callbacks -> Stm32BoardHal singleton
+ * ------------------------------------------------------------------------ */
+extern "C" {
+
+void HAL_ADC_ConvHalfCpltCallback(ADC_HandleTypeDef *hadc) {
+    grating::lower::Stm32BoardHal::instance().onAdcHalfCplt(hadc);
+}
+
+void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc) {
+    grating::lower::Stm32BoardHal::instance().onAdcFullCplt(hadc);
+}
+
+void HAL_ADC_ErrorCallback(ADC_HandleTypeDef *hadc) {
+    grating::lower::Stm32BoardHal::instance().onAdcError(hadc);
+}
+
+void HAL_GPIO_EXTI_Callback(uint16_t pin) {
+    grating::lower::Stm32BoardHal::instance().onGpioExti(pin);
+}
+
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
+    grating::lower::Stm32BoardHal::instance().onUartRxCplt(huart);
+}
+
+void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart) {
+    grating::lower::Stm32BoardHal::instance().onUartError(huart);
+}
+
+void HAL_I2C_AddrCallback(I2C_HandleTypeDef *hi2c, uint8_t direction, uint16_t addr_match) {
+    (void)addr_match;
+    grating::lower::Stm32BoardHal::instance().onI2cAddr(hi2c, direction);
+}
+
+void HAL_I2C_SlaveRxCpltCallback(I2C_HandleTypeDef *hi2c) {
+    grating::lower::Stm32BoardHal::instance().onI2cSlaveRxCplt(hi2c);
+}
+
+void HAL_I2C_ListenCpltCallback(I2C_HandleTypeDef *hi2c) {
+    grating::lower::Stm32BoardHal::instance().onI2cListenCplt(hi2c);
+}
+
+void HAL_I2C_ErrorCallback(I2C_HandleTypeDef *hi2c) {
+    grating::lower::Stm32BoardHal::instance().onI2cError(hi2c);
+}
+
+}  // extern "C"

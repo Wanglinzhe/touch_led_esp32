@@ -23,7 +23,12 @@ static bool s_i2c_ready = false;
 #define CH422G_BIT_LCD_RST          (1U << 3)
 #define CH422G_BIT_SD_CS            (1U << 4)
 
-static uint8_t s_exio_output = CH422G_BIT_TP_RST | CH422G_BIT_DISP |
+/* Exact RGB565 little-endian value of #081020 (KS splash background) so the
+ * panel boots seamlessly from dark backlight-off into deep optical navy. */
+#define WAVESHARE_BOOT_BG_RGB565    0x0884U
+
+/* Keep CH422G_BIT_DISP (backlight) OFF until UI frame 1 is rendered. */
+static uint8_t s_exio_output = CH422G_BIT_TP_RST |
                                CH422G_BIT_LCD_RST | CH422G_BIT_SD_CS;
 
 #if CONFIG_EXAMPLE_LCD_TOUCH_CONTROLLER_GT911
@@ -49,6 +54,8 @@ static esp_err_t i2c_master_init_if_needed(void)
 
     ret = i2c_driver_install(I2C_MASTER_NUM, i2c_conf.mode, 0, 0, 0);
     if (ret == ESP_OK || ret == ESP_ERR_INVALID_STATE) {
+        /* Allow ~26 ms SCL stretch (2^20 / 40 MHz XTAL) for STM32 AEAD FIFO replies. */
+        (void)i2c_set_timeout(I2C_MASTER_NUM, 20);
         s_i2c_ready = true;
         return ESP_OK;
     }
@@ -93,10 +100,10 @@ static esp_err_t waveshare_lcd_release_reset(void)
         return ret;
     }
 
-    /* EXIO3 is LCD_RST. The glass stays in its black/white/red/green/blue
-     * self-test until this pin is pulsed after power-up. */
-    uint8_t held_in_reset = (uint8_t)((CH422G_BIT_TP_RST | CH422G_BIT_DISP | CH422G_BIT_SD_CS) &
-                                      ~CH422G_BIT_LCD_RST);
+    /* EXIO3 is LCD_RST. Pulse reset while keeping EXIO2 (DISP/backlight) OFF
+     * so no uninitialized glass/RGB frames are ever visible during boot. */
+    uint8_t held_in_reset = (uint8_t)((CH422G_BIT_TP_RST | CH422G_BIT_SD_CS) &
+                                      ~(CH422G_BIT_LCD_RST | CH422G_BIT_DISP));
     ret = ch422g_write_output(held_in_reset);
     if (ret != ESP_OK) {
         return ret;
@@ -107,7 +114,7 @@ static esp_err_t waveshare_lcd_release_reset(void)
         return ret;
     }
     esp_rom_delay_us(100 * 1000);
-    ESP_LOGI(TAG, "LCD reset released");
+    ESP_LOGI(TAG, "LCD reset released (backlight kept OFF)");
     return ESP_OK;
 }
 
@@ -134,35 +141,49 @@ static esp_err_t waveshare_esp32_s3_touch_reset(void)
 }
 #endif
 
-static void paint_signal_lock_pattern(esp_lcd_panel_handle_t panel, uint8_t fb_count)
+static bool fill_framebuffers_solid(esp_lcd_panel_handle_t panel, uint8_t fb_count, uint16_t color_rgb565)
 {
     void *framebuffers[3] = {0};
     const size_t pixel_count = (size_t)EXAMPLE_LCD_H_RES * EXAMPLE_LCD_V_RES;
+    bool filled_any = false;
 
     if ((fb_count == 0) || (fb_count > 3) ||
         (esp_lcd_rgb_panel_get_frame_buffer(panel, fb_count, &framebuffers[0],
                                             &framebuffers[1], &framebuffers[2]) != ESP_OK)) {
-        return;
+        return false;
     }
 
-    for (int index = 0; index < 3; index++) {
+    for (int index = 0; index < fb_count; index++) {
         uint16_t *pixels = framebuffers[index];
-        size_t pixel;
-
         if (pixels == NULL) {
             continue;
         }
-        for (pixel = 0; pixel < pixel_count; pixel++) {
-            pixels[pixel] = (pixel < (pixel_count / 2U)) ? 0xF800 : 0x001F;
+        for (size_t pixel = 0; pixel < pixel_count; pixel++) {
+            pixels[pixel] = color_rgb565;
         }
         esp_cache_msync(pixels, pixel_count * sizeof(uint16_t),
                         ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+        filled_any = true;
     }
+    return filled_any;
 }
 
 esp_err_t waveshare_i2c_bus_init(void)
 {
     return i2c_master_init_if_needed();
+}
+
+esp_err_t waveshare_rgb_lcd_backlight_off(void)
+{
+    esp_err_t ret = i2c_master_init_if_needed();
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    ret = ch422g_init_for_output();
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    return ch422g_write_output((uint8_t)(s_exio_output & ~CH422G_BIT_DISP));
 }
 
 esp_err_t waveshare_rgb_lcd_backlight_on(void)
@@ -253,13 +274,20 @@ esp_err_t waveshare_esp32_s3_rgb_lcd_init(esp_lv_adapter_tear_avoid_mode_t tear_
         ESP_LOGE(TAG, "create RGB panel failed: %s", esp_err_to_name(ret));
         return ret;
     }
+    /* Pre-fill all PSRAM framebuffers with exact splash background (#081020)
+     * BEFORE starting RGB DMA so no random PSRAM or debug red/blue frame is
+     * ever scanned out to the panel. */
+    const bool prefilled = fill_framebuffers_solid(*panel_handle, num_fbs, WAVESHARE_BOOT_BG_RGB565);
+
     ESP_LOGI(TAG, "Initialize RGB LCD panel");
     ret = esp_lcd_panel_init(*panel_handle);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "RGB panel init failed: %s", esp_err_to_name(ret));
         return ret;
     }
-    paint_signal_lock_pattern(*panel_handle, num_fbs);
+    if (!prefilled) {
+        (void)fill_framebuffers_solid(*panel_handle, num_fbs, WAVESHARE_BOOT_BG_RGB565);
+    }
 
 #if CONFIG_EXAMPLE_LCD_TOUCH_CONTROLLER_GT911
     ret = i2c_master_init_if_needed();

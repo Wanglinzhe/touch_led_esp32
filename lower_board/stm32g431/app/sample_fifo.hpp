@@ -1,0 +1,61 @@
+#ifndef GRATING_LOWER_SAMPLE_FIFO_HPP
+#define GRATING_LOWER_SAMPLE_FIFO_HPP
+
+#include <cstddef>
+#include <cstdint>
+
+namespace grating::lower {
+
+/**
+ * Zero-allocation fixed-capacity ring buffer for deterministic ISR use.
+ * Capacity must be a power of two so wrap-around uses bitmasking.
+ */
+template <typename T, size_t Capacity>
+class SampleFifo {
+    static_assert((Capacity != 0U) && ((Capacity & (Capacity - 1U)) == 0U),
+                  "SampleFifo capacity must be a power of two");
+
+public:
+    static constexpr size_t kCapacity = Capacity;
+    static constexpr size_t kMask     = Capacity - 1U;
+
+    void clear() {
+        head_ = 0U;
+        tail_ = 0U;
+        overflow_ = false;
+    }
+
+    bool push(const T &item) {
+        if (count() >= kCapacity) {
+            overflow_ = true;
+            return false;
+        }
+        buf_[head_ & kMask] = item;
+        head_++;
+        return true;
+    }
+
+    bool pop(T &out) {
+        if (isEmpty()) {
+            return false;
+        }
+        out = buf_[tail_ & kMask];
+        tail_++;
+        return true;
+    }
+
+    uint32_t count() const { return head_ - tail_; }
+    bool isEmpty() const { return count() == 0U; }
+    bool isFull() const { return count() >= kCapacity; }
+    bool overflow() const { return overflow_; }
+
+private:
+    T buf_[kCapacity]{};
+    uint32_t head_ = 0U;
+    uint32_t tail_ = 0U;
+    bool overflow_ = false;
+};
+
+}  // namespace grating::lower
+
+#endif

@@ -34,11 +34,35 @@ typedef struct
     int32_t raw[LISSAJOUS_RAW_CHANNELS];
 } lissajous_sample_t;
 
+typedef enum
+{
+    UI_CMD_NONE = 0,
+    UI_CMD_APPLY_CONFIG,        /* apply work_mode, interp_1vpp, interp_ttl (idle only) */
+    UI_CMD_START_ACQ,           /* apply config & start acquisition (locks type & N) */
+    UI_CMD_STOP_ACQ,            /* stop acquisition (unlocks type & N) */
+    UI_CMD_ZERO_POSITION,       /* zero current active/1Vpp/TTL position to 0 */
+    UI_CMD_RESET_AMP_STATS,     /* reset Lissajous min/max amplitude window */
+} lissajous_ui_cmd_kind_t;
+
+typedef struct
+{
+    lissajous_ui_cmd_kind_t kind;
+    uint8_t  work_mode;         /* LOWER_MODE_1VPP / LOWER_MODE_TTL | LOWER_MODE_CAL_OUT_EN */
+    uint16_t interp_1vpp;       /* 1Vpp CORDIC subdivision N (res = pitch / N) */
+    uint16_t interp_ttl;        /* TTL subdivision N (res = pitch / N / 4) */
+    uint16_t pitch_nm;          /* grating pitch in nm (default 20000 = 20 um) */
+} lissajous_ui_cmd_t;
+
 typedef struct
 {
     const char *title;
     const char *raw_names[LISSAJOUS_RAW_CHANNELS];
     bool show_power;
+    bool enable_lower_controls; /* true when talking to STM32G431 over I2C */
+    uint8_t  initial_work_mode;
+    uint16_t initial_interp_1vpp;
+    uint16_t initial_interp_ttl;
+    uint16_t pitch_nm;
 } lissajous_ui_config_t;
 
 esp_err_t lissajous_ui_init(esp_lcd_panel_handle_t panel_handle,
@@ -49,6 +73,19 @@ void lissajous_ui_submit_sample(const lissajous_sample_t *sample,
 void lissajous_ui_submit_counters(const lissajous_ui_counters_t *counters);
 void lissajous_ui_submit_gap(const lissajous_ui_counters_t *counters);
 void lissajous_ui_submit_power(const lower_power_t *power, bool valid);
+void lissajous_ui_submit_telem(const lower_cordic_telem_t *telem, bool valid);
+void lissajous_ui_submit_link_state(bool online, uint8_t fw_version);
+
+/* Non-blocking dequeue of user touchscreen commands for the I2C host task. */
+bool lissajous_ui_pop_command(lissajous_ui_cmd_t *cmd);
+void lissajous_ui_get_settings(lissajous_ui_cmd_t *out);
+bool lissajous_ui_is_acquiring(void);
 bool lissajous_ui_is_paused(void);
+
+/* Thread-safe programmatic triggers (e.g. diagnostic UART console commands). */
+bool lissajous_ui_request_start(void);
+bool lissajous_ui_request_stop(void);
+bool lissajous_ui_request_zero(void);
+bool lissajous_ui_request_reset_amp(void);
 
 #endif

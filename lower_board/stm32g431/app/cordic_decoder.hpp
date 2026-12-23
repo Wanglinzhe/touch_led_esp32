@@ -1,0 +1,481 @@
+#ifndef GRATING_LOWER_CORDIC_DECODER_HPP
+#define GRATING_LOWER_CORDIC_DECODER_HPP
+
+#include <climits>
+#include <cstdint>
+
+#include "board_hal.hpp"
+
+extern "C" {
+#include "lower_link_protocol.h"
+}
+
+namespace grating::lower {
+
+/**
+ * 1Vpp optical grating CORDIC interpolator, Lissajous amplitude analyzer,
+ * zero-point manager, and forward/reverse direction detector (C++17, zero heap).
+ *
+ * Design notes:
+ *   - Uses IBoardHal::cordicPhaseModulus() (STM32G431 hardware CORDIC in
+ *     zero-overhead mode, ~6 cycles @ 170 MHz) to extract simultaneous
+ *     phase_q31 (atan2(sin, cos) / pi) and Euclidean radius sqrt(sin^2 + cos^2).
+ *   - Lissajous amplitude vpp_avg_mv is computed directly from CORDIC modulus,
+ *     making readhead air-gap alignment accurate even when the scale is
+ *     completely stationary at any electrical phase angle.
+ *   - Sliding-window peak-to-peak statistics (sin_vpp_mv, cos_vpp_mv,
+ *     radius_min_mv, radius_max_mv) expose channel balance and circle roundness
+ *     during slow or fast movement.
+ *   - Phase unwrapping uses signed 32-bit two's-complement wraparound
+ *     (phase_now - phase_prev) accumulated into 64-bit Q32 electrical cycles.
+ *   - zeroPosition() latches zero_phase_64_ = accum_phase_64_ so the current
+ *     interpolated position immediately becomes 0 regardless of phase angle.
+ *   - Direction detection applies angular hysteresis (1/256 cycle ~ 1.4 deg)
+ *     plus idle timeout to cleanly report +1 (正相), -1 (反相), or 0 (静止).
+ */
+class CordicDecoder {
+public:
+    struct ScaleConfig {
+        uint32_t adc_lsb_nv;          /* STM32G431 14-bit diff @ 2.5V VREFBUF: 305176 */
+        uint32_t afe_gain_milli;      /* THS4521 AFE differential gain x1000:  3000   */
+        uint16_t min_lock_counts;     /* Radius threshold (~50 mVpp) to lock tracking */
+        uint16_t vpp_lost_mv;         /* < 100 mVpp: signal lost                      */
+        uint16_t vpp_weak_mv;         /* < 600 mVpp: readhead gap too large           */
+        uint16_t vpp_clip_mv;         /* > 1350 mVpp: signal overload / clipping      */
+        int16_t  adc_clip_counts;     /* |ADC code| >= 7800 -> ADC near saturation    */
+        uint32_t amp_window_samples;  /* Peak-to-peak refresh window (25000 = 0.5 s)  */
+        uint32_t idle_timeout_samples;/* Motion stop timeout (2500 = 50 ms @ 50 kHz)  */
+        uint8_t  vpp_iir_shift;       /* IIR alpha = 1 / 2^shift (5 @ 50kHz, 2 @ 50Hz)*/
+    };
+
+    static constexpr int32_t  kDirHysteresisQ31 = (1 << 24); /* 1/256 cycle (~1.4 deg) */
+
+    static constexpr ScaleConfig defaultConfig() {
+        return ScaleConfig{
+            305176U,  /* 5.0 V / 16384 = 305.176 uV/LSB */
+            3000U,    /* 3.0x THS4521 gain              */
+            250U,     /* ~51 mVpp minimum lock radius   */
+            100U,     /* < 100 mVpp -> LOST             */
+            600U,     /* < 600 mVpp -> WEAK             */
+            1350U,    /* > 1350 mVpp -> CLIP            */
+            7800,     /* ~95% of +-8192 14-bit span     */
+            25000U,   /* 0.5 s @ 50 kHz                 */
+            2500U,    /* 50 ms @ 50 kHz                 */
+            5U        /* alpha = 1/32 (~0.64 ms @ 50kHz)*/
+        };
+    }
+
+    /**
+     * Scale configuration for TTL readhead's internal STC32 12-bit ADC
+     * (A+ - A-, B+ - B- over 3.3 V reference, polled via J2 USART3 at ~50 Hz).
+     */
+    static constexpr ScaleConfig stc32Config() {
+        return ScaleConfig{
+            805861U,  /* 3.3 V / 4095 = 805.861 uV/LSB  */
+            1000U,    /* 1.0x direct bridge output      */
+            40U,      /* ~64 mVpp minimum lock radius   */
+            100U,     /* < 100 mVpp -> LOST             */
+            500U,     /* < 500 mVpp -> WEAK             */
+            6200U,    /* > 6200 mVpp -> CLIP            */
+            3900,     /* ~95% of +-4095 12-bit diff     */
+            25U,      /* ~0.5 s @ 50 Hz STC poll        */
+            15U,      /* ~0.3 s @ 50 Hz STC poll        */
+            2U        /* alpha = 1/4 (~80 ms @ 50 Hz)   */
+        };
+    }
+
+    CordicDecoder() : cfg_(defaultConfig()) {
+        initScaleFactors();
+        reset();
+    }
+    explicit CordicDecoder(const ScaleConfig &cfg) : cfg_(cfg) {
+        initScaleFactors();
+        reset();
+    }
+
+    void reset() {
+        interp_ = LOWER_INTERP_1VPP_DEFAULT;
+        invert_dir_ = false;
+        locked_ = false;
+        prev_phase_q31_ = 0;
+        accum_phase_64_ = 0;
+        zero_phase_64_ = 0;
+        phase_u16_ = 0U;
+        radius_counts_ = 0U;
+        vpp_iir_q8_ = 0U;
+        vpp_avg_mv_ = 0U;
+        dir_accum_ = 0;
+        idle_samples_ = 0U;
+        dir_ = LOWER_DIR_STOPPED;
+        moving_ = false;
+        adc_clipped_ = false;
+        resetAmpStats();
+    }
+
+    void setInterpolation(uint16_t interp) {
+        if (interp < LOWER_INTERP_1VPP_MIN) {
+            interp = LOWER_INTERP_1VPP_MIN;
+        } else if (interp > LOWER_INTERP_1VPP_MAX) {
+            interp = LOWER_INTERP_1VPP_MAX;
+        }
+        interp_ = interp;
+    }
+
+    uint16_t interpolation() const { return interp_; }
+
+    void setInvertDirection(bool invert) {
+        if (invert_dir_ != invert) {
+            invert_dir_ = invert;
+            dir_accum_ = -dir_accum_;
+            dir_ = static_cast<int8_t>(-dir_);
+        }
+    }
+
+    /** Latch current continuous phase as zero so position() immediately == 0. */
+    void zeroPosition() {
+        zero_phase_64_ = accum_phase_64_;
+        dir_accum_ = 0;
+        idle_samples_ = 0U;
+        dir_ = LOWER_DIR_STOPPED;
+        moving_ = false;
+    }
+
+    /** Reset Lissajous peak-to-peak / min-max statistics window for fresh alignment. */
+    void resetAmpStats() {
+        cur_win_.reset();
+        prev_win_.reset();
+        has_prev_win_ = false;
+    }
+
+    /**
+     * Feed one synchronous 1Vpp (sin, cos) sample (called at full 50 kHz ADC rate).
+     * Runs hardware CORDIC PHASE+MODULUS, unwraps phase, updates direction and
+     * Lissajous amplitude statistics.
+     */
+    void update(int16_t sin_val, int16_t cos_val, IBoardHal &hal) {
+        int32_t phase_q31 = 0;
+        uint16_t radius = 0U;
+        hal.cordicPhaseModulus(cos_val, sin_val, phase_q31, radius);
+
+        radius_counts_ = radius;
+        const uint16_t inst_vpp_mv = radiusToVppMv(radius);
+
+        /* Rate-matched IIR smoothing (alpha = 1/2^vpp_iir_shift) for steady yet responsive readout */
+        if (vpp_iir_q8_ == 0U) {
+            vpp_iir_q8_ = static_cast<uint32_t>(inst_vpp_mv) << 8U;
+        } else {
+            const int32_t target_q8 = static_cast<int32_t>(static_cast<uint32_t>(inst_vpp_mv) << 8U);
+            const int32_t diff = target_q8 - static_cast<int32_t>(vpp_iir_q8_);
+            vpp_iir_q8_ = static_cast<uint32_t>(
+                static_cast<int32_t>(vpp_iir_q8_) + (diff >> cfg_.vpp_iir_shift));
+        }
+        vpp_avg_mv_ = static_cast<uint16_t>((vpp_iir_q8_ + 128U) >> 8U);
+
+        const bool sample_clipped =
+            (sin_val >= cfg_.adc_clip_counts) || (sin_val <= -cfg_.adc_clip_counts) ||
+            (cos_val >= cfg_.adc_clip_counts) || (cos_val <= -cfg_.adc_clip_counts);
+        adc_clipped_ = sample_clipped;
+
+        /* Sliding-window peak-to-peak, roundness and latched clip statistics */
+        cur_win_.feed(sin_val, cos_val, inst_vpp_mv, sample_clipped);
+        if (cur_win_.count >= cfg_.amp_window_samples) {
+            prev_win_ = cur_win_;
+            has_prev_win_ = true;
+            cur_win_.reset();
+        }
+
+        /* Unsigned 0..65535 angle mapping [0, 360 deg) */
+        phase_u16_ = static_cast<uint16_t>(static_cast<uint32_t>(phase_q31) >> 16U);
+
+        /* Lock & phase unwrapping only when signal is above noise floor */
+        if (radius < cfg_.min_lock_counts) {
+            locked_ = false;
+            dir_accum_ = 0;
+            dir_ = LOWER_DIR_STOPPED;
+            moving_ = false;
+            return;
+        }
+
+        if (!locked_) {
+            locked_ = true;
+            prev_phase_q31_ = phase_q31;
+            /* Keep accum_phase_64_ continuous across transient dropouts */
+            return;
+        }
+
+        /* Two's-complement 32-bit wraparound yields exact signed delta in [-pi, +pi). */
+        int32_t dphi = static_cast<int32_t>(
+            static_cast<uint32_t>(phase_q31) - static_cast<uint32_t>(prev_phase_q31_));
+        prev_phase_q31_ = phase_q31;
+
+        if (invert_dir_) {
+            dphi = (dphi == INT32_MIN) ? INT32_MAX : -dphi;
+        }
+
+        accum_phase_64_ += static_cast<int64_t>(dphi);
+
+        /* Direction detection with hysteresis and idle timeout */
+        dir_accum_ += static_cast<int64_t>(dphi);
+        if (dir_accum_ >= static_cast<int64_t>(kDirHysteresisQ31)) {
+            dir_ = LOWER_DIR_FORWARD;
+            moving_ = true;
+            dir_accum_ = 0;
+            idle_samples_ = 0U;
+        } else if (dir_accum_ <= -static_cast<int64_t>(kDirHysteresisQ31)) {
+            dir_ = LOWER_DIR_REVERSE;
+            moving_ = true;
+            dir_accum_ = 0;
+            idle_samples_ = 0U;
+        } else {
+            if (idle_samples_ < cfg_.idle_timeout_samples) {
+                idle_samples_++;
+            } else {
+                dir_ = LOWER_DIR_STOPPED;
+                moving_ = false;
+                dir_accum_ = 0;
+                idle_samples_ = 0U;
+            }
+        }
+    }
+
+    /** Relative interpolated 1Vpp count (0 immediately after zeroPosition()). */
+    int32_t position() const {
+        return scalePhase(accum_phase_64_ - zero_phase_64_, interp_);
+    }
+
+    /** Signed relative full electrical cycles (truncation toward zero). */
+    int32_t cycles() const {
+        const int64_t rel = accum_phase_64_ - zero_phase_64_;
+        const bool neg = (rel < 0);
+        const uint64_t mag = neg ? static_cast<uint64_t>(-rel) : static_cast<uint64_t>(rel);
+        const uint64_t whole = mag >> 32U;
+        const int64_t signed_whole = neg ? -static_cast<int64_t>(whole) : static_cast<int64_t>(whole);
+        if (signed_whole > INT32_MAX) { return INT32_MAX; }
+        if (signed_whole < INT32_MIN) { return INT32_MIN; }
+        return static_cast<int32_t>(signed_whole);
+    }
+
+    uint16_t phaseU16() const { return phase_u16_; }
+    uint16_t radiusCounts() const { return radius_counts_; }
+    uint16_t vppAvgMv() const { return vpp_avg_mv_; }
+    int8_t   direction() const { return dir_; }
+    bool     isLocked() const { return locked_; }
+    bool     isMoving() const { return moving_; }
+
+    uint16_t sinVppMv() const { return spanToVppMv(effectiveSinSpan()); }
+    uint16_t cosVppMv() const { return spanToVppMv(effectiveCosSpan()); }
+
+    uint16_t radiusMinMv() const {
+        if (has_prev_win_ && cur_win_.count > 0U) {
+            return (prev_win_.r_min_mv < cur_win_.r_min_mv) ? prev_win_.r_min_mv : cur_win_.r_min_mv;
+        }
+        if (cur_win_.count > 0U) { return cur_win_.r_min_mv; }
+        if (has_prev_win_) { return prev_win_.r_min_mv; }
+        return 0U;
+    }
+
+    uint16_t radiusMaxMv() const {
+        if (has_prev_win_ && cur_win_.count > 0U) {
+            return (prev_win_.r_max_mv > cur_win_.r_max_mv) ? prev_win_.r_max_mv : cur_win_.r_max_mv;
+        }
+        if (cur_win_.count > 0U) { return cur_win_.r_max_mv; }
+        if (has_prev_win_) { return prev_win_.r_max_mv; }
+        return 0U;
+    }
+
+    uint8_t signalQuality() const {
+        uint8_t flags = 0U;
+        const bool any_clipped = adc_clipped_ || cur_win_.clipped ||
+                                 (has_prev_win_ && prev_win_.clipped);
+        if (vpp_avg_mv_ < cfg_.vpp_lost_mv) {
+            flags |= LOWER_SIG_LOST;
+        } else if (any_clipped || (vpp_avg_mv_ > cfg_.vpp_clip_mv)) {
+            flags |= LOWER_SIG_CLIP;
+        } else if (vpp_avg_mv_ < cfg_.vpp_weak_mv) {
+            flags |= LOWER_SIG_WEAK;
+        } else {
+            flags |= LOWER_SIG_OK;
+        }
+        if (moving_) { flags |= LOWER_SIG_MOVING; }
+        if (locked_) { flags |= LOWER_SIG_CORDIC_LOCKED; }
+        return flags;
+    }
+
+    /** Estimated SIN/COS DC offsets (counts) from the active Lissajous window (zero ISR cost). */
+    int16_t sinOffsetCounts() const {
+        int16_t mn = 0, mx = 0;
+        if (!effectiveSinBounds(mn, mx)) { return 0; }
+        return static_cast<int16_t>((static_cast<int32_t>(mn) + static_cast<int32_t>(mx)) / 2);
+    }
+
+    int16_t cosOffsetCounts() const {
+        int16_t mn = 0, mx = 0;
+        if (!effectiveCosBounds(mn, mx)) { return 0; }
+        return static_cast<int16_t>((static_cast<int32_t>(mn) + static_cast<int32_t>(mx)) / 2);
+    }
+
+    bool effectiveSinBounds(int16_t &out_min, int16_t &out_max) const {
+        if (has_prev_win_ && cur_win_.count > 0U) {
+            out_min = (prev_win_.sin_min < cur_win_.sin_min) ? prev_win_.sin_min : cur_win_.sin_min;
+            out_max = (prev_win_.sin_max > cur_win_.sin_max) ? prev_win_.sin_max : cur_win_.sin_max;
+            return true;
+        }
+        if (cur_win_.count > 0U) {
+            out_min = cur_win_.sin_min;
+            out_max = cur_win_.sin_max;
+            return true;
+        }
+        if (has_prev_win_) {
+            out_min = prev_win_.sin_min;
+            out_max = prev_win_.sin_max;
+            return true;
+        }
+        return false;
+    }
+
+    bool effectiveCosBounds(int16_t &out_min, int16_t &out_max) const {
+        if (has_prev_win_ && cur_win_.count > 0U) {
+            out_min = (prev_win_.cos_min < cur_win_.cos_min) ? prev_win_.cos_min : cur_win_.cos_min;
+            out_max = (prev_win_.cos_max > cur_win_.cos_max) ? prev_win_.cos_max : cur_win_.cos_max;
+            return true;
+        }
+        if (cur_win_.count > 0U) {
+            out_min = cur_win_.cos_min;
+            out_max = cur_win_.cos_max;
+            return true;
+        }
+        if (has_prev_win_) {
+            out_min = prev_win_.cos_min;
+            out_max = prev_win_.cos_max;
+            return true;
+        }
+        return false;
+    }
+
+    /** Convert radius in ADC counts to input-referred mVpp using precomputed Q16 multiply (no 64-bit div in ISR). */
+    uint16_t radiusToVppMv(uint16_t radius_counts) const {
+        if (radius_to_mv_q16_ == 0U) { return 0U; }
+        const uint64_t mv = (static_cast<uint64_t>(radius_counts) *
+                             static_cast<uint64_t>(radius_to_mv_q16_) + 32768ULL) >> 16U;
+        return (mv > 65535ULL) ? 65535U : static_cast<uint16_t>(mv);
+    }
+
+    /** Convert peak-to-peak ADC span (max - min) to input-referred mVpp (Q16 fixed-point). */
+    uint16_t spanToVppMv(uint32_t span_counts) const {
+        if (span_to_mv_q16_ == 0U) { return 0U; }
+        const uint64_t mv = (static_cast<uint64_t>(span_counts) *
+                             static_cast<uint64_t>(span_to_mv_q16_) + 32768ULL) >> 16U;
+        return (mv > 65535ULL) ? 65535U : static_cast<uint16_t>(mv);
+    }
+
+private:
+    void initScaleFactors() {
+        if (cfg_.afe_gain_milli == 0U) {
+            radius_to_mv_q16_ = 0U;
+            span_to_mv_q16_ = 0U;
+            return;
+        }
+        const uint64_t denom = static_cast<uint64_t>(cfg_.afe_gain_milli) * 1000ULL;
+        const uint64_t r_q16 = ((2ULL * static_cast<uint64_t>(cfg_.adc_lsb_nv) << 16U) + (denom / 2ULL)) / denom;
+        const uint64_t s_q16 = ((static_cast<uint64_t>(cfg_.adc_lsb_nv) << 16U) + (denom / 2ULL)) / denom;
+        radius_to_mv_q16_ = (r_q16 > 0xFFFFFFFFULL) ? 0xFFFFFFFFU : static_cast<uint32_t>(r_q16);
+        span_to_mv_q16_   = (s_q16 > 0xFFFFFFFFULL) ? 0xFFFFFFFFU : static_cast<uint32_t>(s_q16);
+    }
+
+    struct AmpWindow {
+        uint32_t count = 0U;
+        int16_t  sin_min = 32767;
+        int16_t  sin_max = -32768;
+        int16_t  cos_min = 32767;
+        int16_t  cos_max = -32768;
+        uint16_t r_min_mv = 65535U;
+        uint16_t r_max_mv = 0U;
+        bool     clipped = false;
+
+        void reset() {
+            count = 0U;
+            sin_min = 32767;
+            sin_max = -32768;
+            cos_min = 32767;
+            cos_max = -32768;
+            r_min_mv = 65535U;
+            r_max_mv = 0U;
+            clipped = false;
+        }
+
+        void feed(int16_t s, int16_t c, uint16_t r_mv, bool is_clip) {
+            if (s < sin_min) { sin_min = s; }
+            if (s > sin_max) { sin_max = s; }
+            if (c < cos_min) { cos_min = c; }
+            if (c > cos_max) { cos_max = c; }
+            if (r_mv < r_min_mv) { r_min_mv = r_mv; }
+            if (r_mv > r_max_mv) { r_max_mv = r_mv; }
+            if (is_clip) { clipped = true; }
+            count++;
+        }
+
+        uint32_t sinSpan() const {
+            return (count > 0U && sin_max >= sin_min)
+                ? static_cast<uint32_t>(static_cast<int32_t>(sin_max) - static_cast<int32_t>(sin_min))
+                : 0U;
+        }
+
+        uint32_t cosSpan() const {
+            return (count > 0U && cos_max >= cos_min)
+                ? static_cast<uint32_t>(static_cast<int32_t>(cos_max) - static_cast<int32_t>(cos_min))
+                : 0U;
+        }
+    };
+
+    uint32_t effectiveSinSpan() const {
+        const uint32_t cur = cur_win_.sinSpan();
+        const uint32_t prev = has_prev_win_ ? prev_win_.sinSpan() : 0U;
+        return (cur > prev) ? cur : prev;
+    }
+
+    uint32_t effectiveCosSpan() const {
+        const uint32_t cur = cur_win_.cosSpan();
+        const uint32_t prev = has_prev_win_ ? prev_win_.cosSpan() : 0U;
+        return (cur > prev) ? cur : prev;
+    }
+
+    static int32_t scalePhase(int64_t rel, uint16_t interp) {
+        const bool neg = (rel < 0);
+        const uint64_t mag = neg ? static_cast<uint64_t>(-rel) : static_cast<uint64_t>(rel);
+        const uint64_t whole = mag >> 32U;
+        const uint64_t frac  = mag & 0xFFFFFFFFULL;
+        const uint64_t total = whole * static_cast<uint64_t>(interp) +
+                               ((frac * static_cast<uint64_t>(interp)) >> 32U);
+        const int64_t signed_pos = neg ? -static_cast<int64_t>(total)
+                                       : static_cast<int64_t>(total);
+        if (signed_pos > INT32_MAX) { return INT32_MAX; }
+        if (signed_pos < INT32_MIN) { return INT32_MIN; }
+        return static_cast<int32_t>(signed_pos);
+    }
+
+    ScaleConfig cfg_;
+    uint32_t radius_to_mv_q16_ = 0U;
+    uint32_t span_to_mv_q16_   = 0U;
+    uint16_t interp_        = LOWER_INTERP_1VPP_DEFAULT;
+    bool     invert_dir_    = false;
+    bool     locked_        = false;
+    int32_t  prev_phase_q31_ = 0;
+    int64_t  accum_phase_64_ = 0;
+    int64_t  zero_phase_64_  = 0;
+    uint16_t phase_u16_      = 0U;
+    uint16_t radius_counts_  = 0U;
+    uint32_t vpp_iir_q8_     = 0U;
+    uint16_t vpp_avg_mv_     = 0U;
+    int64_t  dir_accum_      = 0;
+    uint32_t idle_samples_   = 0U;
+    int8_t   dir_            = LOWER_DIR_STOPPED;
+    bool     moving_         = false;
+    bool     adc_clipped_    = false;
+    AmpWindow cur_win_{};
+    AmpWindow prev_win_{};
+    bool      has_prev_win_  = false;
+};
+
+}  // namespace grating::lower
+
+#endif

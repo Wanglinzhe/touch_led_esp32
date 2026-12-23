@@ -41,6 +41,16 @@ esp_err_t lower_i2c_link_read_encoder(lower_encoder_t *encoder);
 esp_err_t lower_i2c_link_read_io_status(uint8_t *io_status);
 esp_err_t lower_i2c_link_write_cal(const lower_cal_params_t *params);
 
+/* Encoder mode (1Vpp/TTL), calibration output, zeroing, interpolation, pitch & CORDIC telemetry */
+esp_err_t lower_i2c_link_set_work_mode(uint8_t work_mode);
+esp_err_t lower_i2c_link_read_work_mode(uint8_t *work_mode, uint16_t *interp_1vpp,
+                                        uint16_t *interp_ttl, uint16_t *pitch_nm);
+esp_err_t lower_i2c_link_set_interp(uint16_t interp_1vpp, uint16_t interp_ttl);
+esp_err_t lower_i2c_link_set_pitch_nm(uint16_t pitch_nm);
+esp_err_t lower_i2c_link_zero_position(uint8_t current_work_mode);
+esp_err_t lower_i2c_link_reset_amp_stats(uint8_t current_work_mode);
+esp_err_t lower_i2c_link_read_cordic_telem(lower_cordic_telem_t *telem);
+
 /* Legacy STC frame tunnel: send one request frame, read one response frame. */
 esp_err_t lower_i2c_link_tunnel_send(const uint8_t *frame, size_t length);
 esp_err_t lower_i2c_link_tunnel_receive(uint8_t *frame, size_t capacity, size_t *length);

@@ -6,3 +6,16 @@ sdkconfig.previous
 sdkconfig.pre-*
 sdkconfig.generated-old2
 sdkconfig.production.bak
+
+# Keil MDK transient build artifacts
+lower_board/stm32g431/mdk/Objects/
+lower_board/stm32g431/mdk/Listings/
+lower_board/stm32g431/mdk/RTE/
+lower_board/stm32g431/mdk/DebugConfig/
+lower_board/stm32g431/mdk/*.uvguix.*
+lower_board/stm32g431/mdk/*.uvoptx
+lower_board/stm32g431/mdk/build_log.txt
+
+# Python bytecode
+**/__pycache__/
+*.pyc

@@ -1,0 +1,193 @@
+#ifndef GRATING_LOWER_BOARD_APP_HPP
+#define GRATING_LOWER_BOARD_APP_HPP
+
+#include <cstddef>
+#include <cstdint>
+
+#include "board_hal.hpp"
+#include "cordic_decoder.hpp"
+#include "heydemann_calibrator.hpp"
+#include "power_monitor.hpp"
+#include "sample_fifo.hpp"
+#include "stc_serial_host.hpp"
+
+extern "C" {
+#include "lower_link_crypto.h"
+#include "lower_link_protocol.h"
+}
+
+namespace grating::lower {
+
+/**
+ * Top-level object-oriented controller for the STM32G431 lower board (v6).
+ *
+ * Composes:
+ *   - HeydemannCalibrator (real-time Q14 5-parameter calibration -> J3 DAC1)
+ *   - SampleFifo<lower_sample_t, 1024> (power-of-two ring buffer -> I2C burst)
+ *   - PowerMonitor (sealed 5V rail evaluation)
+ *   - StcSerialHost (J1/J2 STC32 polling & I2C tunnel)
+ *   - IBoardHal& (injected hardware abstraction for STM32 HAL or PC MockHal)
+ *
+ * Concurrency: ISR entry points (onAdcSample, onJ1Zero, onJ2Zero, onStcRxByte,
+ * onI2cRxByte, onI2cCommit, prepareI2cRead) must share the same NVIC preemption
+ * priority so they never preempt each other; main-loop calls use a short
+ * critical section (~2 us) and never invoke blocking UART TX with IRQs masked.
+ */
+class LowerBoardApp {
+public:
+    static constexpr uint8_t  kFwVersion       = 0x24U; /* v2.4: Q16 CORDIC fast path, I2C abort/OCP, HW RNG */
+    static constexpr size_t   kFifoDepth       = 1024U;
+    static constexpr uint16_t kRateDivMin      = 19U;   /* 50 kHz max trigger (20 us period) */
+    static constexpr uint16_t kRateDivDefault  = 19U;
+    static constexpr uint8_t  kAvgLog2Max      = 8U;
+    static constexpr uint8_t  kAvgLog2Default  = 5U;    /* 50 kHz / 32 = 1562.5 S/s */
+    static constexpr uint8_t  kDrdyThDefault   = 32U;
+    static constexpr uint16_t kOcpDebounceCnt  = 200U;  /* ~200 ms continuous TPS2051B FLT -> auto cut */
+    static constexpr size_t   kPlainReadLen   = 16U;
+    static constexpr size_t   kReadPad        = 16U;
+    static constexpr size_t   kMaxInnerRead   = LOWER_FIFO_BURST_LEN(LOWER_FIFO_MAX_BURST);
+    static constexpr size_t   kTxCapacity     =
+        LOWER_SEC_OVERHEAD + kMaxInnerRead + kReadPad;
+    static constexpr size_t   kSecRxCapacity  = 80U;
+    static constexpr size_t   kSecPlainMax    = 56U;
+
+    explicit LowerBoardApp(IBoardHal &hal)
+        : hal_(hal), cordic_(CordicDecoder::defaultConfig()),
+          stc_cordic_(CordicDecoder::stc32Config()), power_() {}
+    LowerBoardApp(IBoardHal &hal, PowerMonitor::Policy pwr_policy);
+
+    /** Initialize defaults and push initial safe hardware state via IBoardHal. */
+    void init();
+
+    /* Real-time acquisition & sensor events (ISR priority 2) */
+    void onAdcSample(int16_t raw_sin, int16_t raw_cos, int32_t j2_count);
+    void onJ1Zero(bool level);
+    void onJ2Zero(int32_t count, bool level);
+    void onStcRxByte(bool port_j1, uint8_t byte);
+
+    /* Main-loop periodic updates */
+    void updateIoStatus(uint8_t io_status);
+    void updatePeriodicMetrics(uint32_t now_ms, int32_t j2_count);
+    bool prepareStcTx(uint32_t now_ms, StcSerialHost::TxFrame &out);
+    void tickStc(uint32_t now_ms); /* Convenience for PC tests: prepare + hal_.uartSend */
+    void updatePowerRailCode14(int32_t code14, uint32_t vref_mv, uint32_t ratio_milli);
+    void setPower(const lower_power_t &power);
+    void setAdcFault(bool fault);
+
+    /* I2C2 slave register-file protocol events (ISR priority 2) */
+    void onI2cRxByte(unsigned index, uint8_t value);
+    void onI2cCommit();
+    void onI2cAbort();
+    size_t prepareI2cRead(const uint8_t *&data);
+
+    /* Read-only accessors */
+    uint8_t status() const;
+    uint32_t fifoCount() const { return fifo_.count(); }
+    uint8_t encCtrl() const { return enc_ctrl_; }
+    uint8_t headPower() const { return head_pwr_; }
+    bool isOcpTripped() const { return ocp_tripped_; }
+    uint8_t workMode() const { return work_mode_; }
+    uint16_t interp1vpp() const { return cordic_.interpolation(); }
+    uint16_t interpTtl() const { return interp_ttl_; }
+    uint16_t pitchNm() const { return pitch_nm_; }
+    uint32_t secAuthErrors() const { return sec_auth_errors_; }
+    uint32_t secReplayErrors() const { return sec_replay_errors_; }
+    lower_cordic_telem_t cordicTelem() const;
+    const CordicDecoder &cordicDecoder() const { return cordic_; }
+    const CordicDecoder &stcCordicDecoder() const { return stc_cordic_; }
+    const HeydemannCalibrator &calibrator() const { return calibrator_; }
+    const PowerMonitor &powerMonitor() const { return power_; }
+    const StcSerialHost &serialHost() const { return serial_; }
+
+private:
+    void setDefaults();
+    void resetAccumulator();
+    void updateDrdy();
+    void updateJ3Limits();
+    void updateTtlDirection(int32_t j2_count);
+    int64_t computePosNm(int32_t count, uint32_t divisor) const;
+    bool isCalOutputActive() const;
+    void zeroAllPositions();
+    void pushSampleRecord(const int16_t ch[LOWER_CHANNEL_COUNT]);
+    void writeCtrl(uint8_t value);
+    void writeWorkMode(uint8_t value);
+    void applyPlainWriteByte(unsigned index, uint8_t value);
+    void commitPendingHwUpdates();
+    size_t preparePlainRead(uint8_t *dst, size_t capacity);
+    size_t prepareFifoRead(uint8_t *dst, size_t capacity);
+    size_t prepareWorkModeRead(uint8_t *dst, size_t capacity);
+    size_t prepareInnerRead(uint8_t *dst, size_t max_len);
+
+    IBoardHal &hal_;
+    CordicDecoder cordic_;
+    CordicDecoder stc_cordic_;
+    HeydemannCalibrator calibrator_;
+    SampleFifo<lower_sample_t, kFifoDepth> fifo_;
+    PowerMonitor power_;
+    StcSerialHost serial_;
+
+    /* Register state */
+    uint8_t ctrl_      = 0U;
+    uint16_t rate_div_ = kRateDivDefault;
+    uint8_t avg_log2_  = kAvgLog2Default;
+    uint8_t drdy_th_   = kDrdyThDefault;
+    uint8_t enc_ctrl_  = LOWER_ENC_CTRL_ENABLE;
+    uint8_t io_status_ = 0U;
+    uint8_t head_pwr_  = LOWER_HEAD_PWR_ALL;
+    uint8_t src_sel_   = LOWER_SRC_J1_ADC_RAW;
+    uint8_t out_cfg_   = LOWER_OUT_CFG_DAC_EN;
+    uint8_t work_mode_ = LOWER_MODE_1VPP | LOWER_MODE_CAL_OUT_EN;
+    uint16_t interp_1vpp_staged_ = LOWER_INTERP_1VPP_DEFAULT;
+    uint16_t interp_ttl_staged_  = LOWER_INTERP_TTL_DEFAULT;
+    uint16_t interp_ttl_         = LOWER_INTERP_TTL_DEFAULT;
+    uint16_t pitch_nm_staged_    = LOWER_PITCH_NM_DEFAULT;
+    uint16_t pitch_nm_           = LOWER_PITCH_NM_DEFAULT;
+    bool adc_fault_    = false;
+    bool zero_event_   = false;
+    uint16_t ocp_fault_cnt_ = 0U;
+    bool ocp_tripped_  = false;
+    lower_encoder_t encoder_{};
+
+    /* TTL direction & pulse-density (edge rate Hz) tracking */
+    int32_t  ttl_prev_raw_       = 0;
+    uint32_t ttl_idle_samples_   = 0U;
+    int8_t   dir_ttl_            = LOWER_DIR_STOPPED;
+    int32_t  ttl_rate_prev_cnt_  = 0;
+    uint32_t ttl_rate_prev_ms_   = 0U;
+    bool     ttl_rate_primed_    = false;
+    uint32_t ttl_edge_rate_hz_   = 0U;
+
+    /* Averaging & sequence state */
+    int32_t acc_[2]{};
+    int32_t last_enc_count_ = 0;
+    uint16_t acc_count_     = 0U;
+    uint32_t seq_           = 0U;
+    lower_sample_t latest_{};
+
+    /* I2C transaction & dirty flags */
+    uint8_t reg_ptr_       = 0U;
+    uint8_t burst_request_ = 1U;
+    bool acq_dirty_        = false;
+    bool enc_dirty_        = false;
+    bool enc_clear_req_    = false;
+    bool pwr_dirty_        = false;
+    bool out_dirty_        = false;
+    bool drdy_asserted_    = false;
+    uint8_t tx_[kTxCapacity]{};
+    lower_sample_t fifo_burst_buf_[LOWER_FIFO_MAX_BURST]{};
+
+    /* Encrypted I2C session & frame staging (RFC 8439 ChaCha20-Poly1305) */
+    uint8_t sec_master_key_[LOWER_SEC_KEY_LEN]{};
+    lower_sec_session_t sec_session_{};
+    uint8_t sec_rx_[kSecRxCapacity]{};
+    uint8_t sec_plain_[kSecPlainMax]{};
+    uint8_t sec_rx_len_      = 0U;
+    bool    sec_rx_active_   = false;
+    bool    sec_hello_req_   = false;
+    uint32_t sec_auth_errors_   = 0U;
+    uint32_t sec_replay_errors_ = 0U;
+};
+
+}  // namespace grating::lower
+
+#endif

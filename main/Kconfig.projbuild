@@ -28,6 +28,16 @@ menu "Example Configuration"
                 GPIO44 is the UART2 header RX pin, free once the STC UART link is
                 no longer used. DRDY is active low, open drain on the lower board.
 
+        config LOWER_LINK_UART_SIM
+            bool "Tunnel encrypted lower-board bus over UART0 (COM17 PC HIL simulator)"
+            depends on ADC_LINK_LOWER_I2C
+            default n
+            help
+                When STM32G431 is not yet wired to I2C, tunnel the exact encrypted
+                ChaCha20-Poly1305 I2C payloads over UART0 (GPIO43/44, 460800 bps)
+                to a PC-side STM32 hardware-in-the-loop simulator. Automatically
+                disables GPIO44 DRDY to avoid conflicting with UART0 RX.
+
         config LOWER_SRC_SEL
             int "Lower board FIFO source (0=J1 1Vpp raw, 1=J2 STC32, 2=J1 STC32, 3=J1 1Vpp cal)"
             depends on ADC_LINK_LOWER_I2C

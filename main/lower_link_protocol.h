@@ -51,6 +51,11 @@
 #define LOWER_REG_ENCODER           0x40U  /* LOWER_ENCODER_LEN bytes               */
 #define LOWER_REG_SER_STATS         0x48U  /* LOWER_SER_STATS_LEN bytes             */
 #define LOWER_REG_SER_CFG           0x50U  /* u8: baud index + tunnel port          */
+#define LOWER_REG_WORK_MODE         0x51U  /* u8: 1Vpp/TTL, cal out, zero, reset    */
+#define LOWER_REG_INTERP_1VPP       0x52U  /* u16 LE: 1Vpp CORDIC interp (res=pitch/N)  */
+#define LOWER_REG_INTERP_TTL        0x54U  /* u16 LE: TTL interp N (res=pitch/N/4)      */
+#define LOWER_REG_PITCH_NM          0x56U  /* u16 LE: grating pitch in nm (20000)       */
+#define LOWER_REG_CORDIC_TELEM      0x58U  /* LOWER_CORDIC_TELEM_LEN bytes (RO)     */
 #define LOWER_REG_CAL_PARAMS        0x60U  /* LOWER_CAL_PARAMS_LEN bytes (RW)       */
 #define LOWER_REG_TUNNEL_TX         0x70U  /* write one legacy STC request frame    */
 #define LOWER_REG_TUNNEL_RX         0x71U  /* read [len] + legacy response frame    */
@@ -94,6 +99,38 @@
 #define LOWER_SER_CFG_BAUD_MASK     0x0FU
 #define LOWER_SER_CFG_TUNNEL_J1     (1U << 4)  /* 0 = J2 USART3, 1 = J1 USART1       */
 
+/* LOWER_REG_WORK_MODE (0x51) */
+#define LOWER_MODE_1VPP             0U         /* bit0=0: J1 1Vpp analog sine/cosine */
+#define LOWER_MODE_TTL              (1U << 0)  /* bit0=1: J2 TTL quadrature encoder  */
+#define LOWER_MODE_CAL_OUT_EN       (1U << 1)  /* bit1=1: enable Heydemann J3 DAC    */
+#define LOWER_MODE_CORDIC_USE_CAL   (1U << 2)  /* bit2=1: feed calibrated S/C to CORDIC */
+#define LOWER_MODE_ZERO_ALL         (1U << 3)  /* self-clearing: zero current pos=0  */
+#define LOWER_MODE_RESET_AMP_STATS  (1U << 4)  /* self-clearing: reset Lissajous min/max */
+#define LOWER_MODE_PERSIST_MASK     (LOWER_MODE_TTL | LOWER_MODE_CAL_OUT_EN | LOWER_MODE_CORDIC_USE_CAL)
+
+#define LOWER_INTERP_1VPP_MIN       1U
+#define LOWER_INTERP_1VPP_MAX       4096U
+#define LOWER_INTERP_1VPP_DEFAULT   256U
+#define LOWER_INTERP_TTL_MIN        1U
+#define LOWER_INTERP_TTL_MAX        4096U
+#define LOWER_TTL_QUAD_FACTOR       4U     /* TTL A/B quadrature built-in 4x edges  */
+#define LOWER_INTERP_TTL_DEFAULT    5U     /* 20 um / 5 / 4 = 1.0 um resolution     */
+#define LOWER_PITCH_NM_MIN          100U
+#define LOWER_PITCH_NM_DEFAULT      20000U /* 20.0 um grating pitch (1Vpp & TTL)    */
+
+/* Direction codes reported in lower_cordic_telem_t */
+#define LOWER_DIR_STOPPED           0
+#define LOWER_DIR_FORWARD           1          /* 正相运行 (phase/count increasing)  */
+#define LOWER_DIR_REVERSE          (-1)        /* 反相运行 (phase/count decreasing)  */
+
+/* Signal quality & installation alignment flags (lower_cordic_telem_t.signal_quality) */
+#define LOWER_SIG_OK                (1U << 0)  /* 600..1350 mVpp, no clipping        */
+#define LOWER_SIG_WEAK              (1U << 1)  /* 100..599 mVpp (readhead gap large) */
+#define LOWER_SIG_CLIP              (1U << 2)  /* >1350 mVpp or ADC near full-scale  */
+#define LOWER_SIG_LOST              (1U << 3)  /* <100 mVpp (no signal / open input) */
+#define LOWER_SIG_MOVING            (1U << 4)  /* active phase motion detected       */
+#define LOWER_SIG_CORDIC_LOCKED     (1U << 5)  /* CORDIC phase tracking locked       */
+
 typedef enum
 {
     LOWER_SRC_J1_ADC_RAW = 0,  /* ch1=SIN, ch2=COS, ch3/ch4=J2 count lo/hi   */
@@ -110,6 +147,7 @@ typedef enum
 #define LOWER_POWER_LEN             8U   /* vbat_mv u16, soc, chg, temp, flags, crc16 */
 #define LOWER_ENCODER_LEN           18U  /* j2_cnt32, j2_idx32, j2_idx_cnt16, j1_z_seq32, j1_z_cnt8, flags8, crc16 */
 #define LOWER_SER_STATS_LEN         18U  /* ok32, timeout32, crc32, fmt32, crc16 */
+#define LOWER_CORDIC_TELEM_LEN      48U  /* i64 + 4*i32 + u32 + 7*u16 + 2*i8 + 2*u8 + crc16 */
 #define LOWER_CAL_PARAMS_LEN        12U  /* o_s, o_c, g_s, g_c, k_phi (i16), dac_scale (u16) */
 #define LOWER_CAL_Q14_ONE           16384
 #define LOWER_TUNNEL_RX_MAX_LEN     25U  /* [len] + 24-byte legacy response frame */
@@ -167,6 +205,27 @@ typedef struct
     uint32_t format_error_count;
 } lower_ser_stats_t;
 
+typedef struct
+{
+    int64_t  pos_nm;           /* Physical displacement in nm (pitch_nm / interp)      */
+    int32_t  pos_active;       /* Active encoder count (1Vpp or TTL); 0 after zeroing  */
+    int32_t  pos_1vpp;         /* 1Vpp CORDIC interpolated count; 0 after zeroing      */
+    int32_t  pos_ttl;          /* TTL TIM2 quadrature count; 0 after zeroing           */
+    int32_t  cycles_1vpp;      /* 1Vpp signed relative full electrical cycles          */
+    uint32_t ttl_edge_rate_hz; /* Real-time TTL edge rate (Hz = edges/s, pulse density)*/
+    uint16_t phase_u16;        /* Active Lissajous angle (0..65535 = 0..360 deg)       */
+    uint16_t radius_counts;    /* Active Lissajous radius (ADC counts: J1 or STC32)    */
+    uint16_t vpp_avg_mv;       /* Active smoothed Lissajous equivalent Vpp (mVpp)      */
+    uint16_t sin_vpp_mv;       /* Active windowed SIN peak-to-peak amplitude (mVpp)    */
+    uint16_t cos_vpp_mv;       /* Active windowed COS peak-to-peak amplitude (mVpp)    */
+    uint16_t radius_min_mv;    /* Active windowed min equivalent Vpp (mVpp)            */
+    uint16_t radius_max_mv;    /* Active windowed max equivalent Vpp (mVpp)            */
+    int8_t   dir_1vpp;         /* LOWER_DIR_FORWARD(+1), REVERSE(-1), STOPPED(0)       */
+    int8_t   dir_ttl;          /* LOWER_DIR_FORWARD(+1), REVERSE(-1), STOPPED(0)       */
+    uint8_t  signal_quality;   /* Active LOWER_SIG_* bitmask (J1 1Vpp or J2 STC32)     */
+    uint8_t  mode_echo;        /* Persistent LOWER_REG_WORK_MODE bits                  */
+} lower_cordic_telem_t;
+
 /*
  * Heydemann 5-parameter linear calibration (Q14 fixed point: 16384 = 1.0):
  *   s_cal = g_s * (s - o_s) / 16384
@@ -215,6 +274,8 @@ lower_parse_result_t lower_parse_encoder(const uint8_t *buffer, size_t length,
                                          lower_encoder_t *encoder);
 lower_parse_result_t lower_parse_ser_stats(const uint8_t *buffer, size_t length,
                                            lower_ser_stats_t *stats);
+lower_parse_result_t lower_parse_cordic_telem(const uint8_t *buffer, size_t length,
+                                              lower_cordic_telem_t *telem);
 lower_parse_result_t lower_parse_cal_params(const uint8_t *buffer, size_t length,
                                             lower_cal_params_t *params);
 
@@ -225,6 +286,7 @@ size_t lower_encode_latest(const lower_sample_t *sample, uint8_t *buffer, size_t
 size_t lower_encode_power(const lower_power_t *power, uint8_t *buffer, size_t capacity);
 size_t lower_encode_encoder(const lower_encoder_t *encoder, uint8_t *buffer, size_t capacity);
 size_t lower_encode_ser_stats(const lower_ser_stats_t *stats, uint8_t *buffer, size_t capacity);
+size_t lower_encode_cordic_telem(const lower_cordic_telem_t *telem, uint8_t *buffer, size_t capacity);
 size_t lower_encode_cal_params(const lower_cal_params_t *params, uint8_t *buffer, size_t capacity);
 
 /*

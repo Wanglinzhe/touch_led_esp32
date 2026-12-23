@@ -11,10 +11,19 @@
 #define PIN_J1_COS_P            GPIO_PIN_6
 #define PIN_J1_COS_N            GPIO_PIN_7
 
-/* J3 calibrated 1Vpp DAC outputs (DAC1_OUT1 / DAC1_OUT2) */
+/* J3 calibrated 1Vpp DAC outputs (DAC1_OUT1 / DAC1_OUT2 -> R55/R62=100R -> THS4521) */
 #define PIN_J3_DAC_PORT         GPIOA
 #define PIN_J3_DAC_SIN          GPIO_PIN_4
 #define PIN_J3_DAC_COS          GPIO_PIN_5
+#define BOARD_J3_DAC_MID_CODE   2048U
+/*
+ * Hardware MNA simulation note (R55/R62 = 100R, R56/R57 = 2k, R58/R59 = 1.6k):
+ * Full-scale DAC (0..2.5V) drives 0.959 Vpp into 120R (-3dB = 167 kHz) with
+ * +13.3 mV static offset (~57 DAC counts). Define BOARD_J3_AUTO_ZERO_COMP=1
+ * if you want hardware zero-offset trim applied in hw_write_dac() before
+ * Heydemann host calibration runs.
+ */
+#define BOARD_J3_DAC_ZERO_OFFSET_COUNTS (-57)
 
 /* J1 Z+- (5V differential) via AM26LV32E Ch4 -> PB0 digital EXTI0 */
 #define PIN_J1_Z_PORT           GPIOB
@@ -34,7 +43,7 @@
 #define PIN_J2_Z_PORT           GPIOB
 #define PIN_J2_Z                GPIO_PIN_9
 
-/* I2C2 slave (0x42) -> ESP32-S3-Touch-LCD-7 */
+/* I2C2 slave (0x42, HY2.0-4P J_I2C) -> ESP32-S3-Touch-LCD-7 */
 #define PIN_HOST_I2C_PORT       GPIOA
 #define PIN_HOST_I2C_SDA        GPIO_PIN_8
 #define PIN_HOST_I2C_SCL        GPIO_PIN_9

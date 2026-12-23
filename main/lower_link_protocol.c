@@ -298,6 +298,72 @@ size_t lower_encode_ser_stats(const lower_ser_stats_t *stats, uint8_t *buffer, s
     return LOWER_SER_STATS_LEN;
 }
 
+lower_parse_result_t lower_parse_cordic_telem(const uint8_t *buffer, size_t length,
+                                              lower_cordic_telem_t *telem)
+{
+    uint64_t pos_u64;
+
+    if ((buffer == NULL) || (telem == NULL) || (length != LOWER_CORDIC_TELEM_LEN))
+    {
+        return LOWER_PARSE_BAD_LENGTH;
+    }
+    if (!crc_matches(buffer, LOWER_CORDIC_TELEM_LEN - 2U))
+    {
+        return LOWER_PARSE_BAD_CRC;
+    }
+    pos_u64 = (uint64_t)load_le32(buffer + 0) |
+              ((uint64_t)load_le32(buffer + 4) << 32);
+    telem->pos_nm           = (int64_t)pos_u64;
+    telem->pos_active       = (int32_t)load_le32(buffer + 8);
+    telem->pos_1vpp         = (int32_t)load_le32(buffer + 12);
+    telem->pos_ttl          = (int32_t)load_le32(buffer + 16);
+    telem->cycles_1vpp      = (int32_t)load_le32(buffer + 20);
+    telem->ttl_edge_rate_hz = load_le32(buffer + 24);
+    telem->phase_u16        = load_le16(buffer + 28);
+    telem->radius_counts    = load_le16(buffer + 30);
+    telem->vpp_avg_mv       = load_le16(buffer + 32);
+    telem->sin_vpp_mv       = load_le16(buffer + 34);
+    telem->cos_vpp_mv       = load_le16(buffer + 36);
+    telem->radius_min_mv    = load_le16(buffer + 38);
+    telem->radius_max_mv    = load_le16(buffer + 40);
+    telem->dir_1vpp         = (int8_t)buffer[42];
+    telem->dir_ttl          = (int8_t)buffer[43];
+    telem->signal_quality   = buffer[44];
+    telem->mode_echo        = buffer[45];
+    return LOWER_PARSE_OK;
+}
+
+size_t lower_encode_cordic_telem(const lower_cordic_telem_t *telem, uint8_t *buffer, size_t capacity)
+{
+    uint64_t pos_u64;
+
+    if ((telem == NULL) || (buffer == NULL) || (capacity < LOWER_CORDIC_TELEM_LEN))
+    {
+        return 0;
+    }
+    pos_u64 = (uint64_t)telem->pos_nm;
+    store_le32(buffer + 0,  (uint32_t)(pos_u64 & 0xFFFFFFFFULL));
+    store_le32(buffer + 4,  (uint32_t)(pos_u64 >> 32));
+    store_le32(buffer + 8,  (uint32_t)telem->pos_active);
+    store_le32(buffer + 12, (uint32_t)telem->pos_1vpp);
+    store_le32(buffer + 16, (uint32_t)telem->pos_ttl);
+    store_le32(buffer + 20, (uint32_t)telem->cycles_1vpp);
+    store_le32(buffer + 24, telem->ttl_edge_rate_hz);
+    store_le16(buffer + 28, telem->phase_u16);
+    store_le16(buffer + 30, telem->radius_counts);
+    store_le16(buffer + 32, telem->vpp_avg_mv);
+    store_le16(buffer + 34, telem->sin_vpp_mv);
+    store_le16(buffer + 36, telem->cos_vpp_mv);
+    store_le16(buffer + 38, telem->radius_min_mv);
+    store_le16(buffer + 40, telem->radius_max_mv);
+    buffer[42] = (uint8_t)telem->dir_1vpp;
+    buffer[43] = (uint8_t)telem->dir_ttl;
+    buffer[44] = telem->signal_quality;
+    buffer[45] = telem->mode_echo;
+    append_crc(buffer, LOWER_CORDIC_TELEM_LEN - 2U);
+    return LOWER_CORDIC_TELEM_LEN;
+}
+
 lower_parse_result_t lower_parse_cal_params(const uint8_t *buffer, size_t length,
                                             lower_cal_params_t *params)
 {
