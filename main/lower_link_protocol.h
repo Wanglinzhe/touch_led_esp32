@@ -53,7 +53,7 @@
 #define LOWER_REG_SER_CFG           0x50U  /* u8: baud index + tunnel port          */
 #define LOWER_REG_WORK_MODE         0x51U  /* u8: 1Vpp/TTL, cal out, zero, reset    */
 #define LOWER_REG_INTERP_1VPP       0x52U  /* u16 LE: 1Vpp CORDIC interp (res=pitch/N)  */
-#define LOWER_REG_INTERP_TTL        0x54U  /* u16 LE: TTL interp N (res=pitch/N/4)      */
+#define LOWER_REG_INTERP_TTL        0x54U  /* u16 LE: TTL interp N (res=pitch/4/N)      */
 #define LOWER_REG_PITCH_NM          0x56U  /* u16 LE: grating pitch in nm (20000)       */
 #define LOWER_REG_CORDIC_TELEM      0x58U  /* LOWER_CORDIC_TELEM_LEN bytes (RO)     */
 #define LOWER_REG_CAL_PARAMS        0x60U  /* LOWER_CAL_PARAMS_LEN bytes (RW)       */
@@ -112,9 +112,9 @@
 #define LOWER_INTERP_1VPP_MAX       4096U
 #define LOWER_INTERP_1VPP_DEFAULT   256U
 #define LOWER_INTERP_TTL_MIN        1U
-#define LOWER_INTERP_TTL_MAX        4096U
+#define LOWER_INTERP_TTL_MAX        20000U /* KS20-N T80KD: 20 um / 4 / 20000 = 0.25 nm */
 #define LOWER_TTL_QUAD_FACTOR       4U     /* TTL A/B quadrature built-in 4x edges  */
-#define LOWER_INTERP_TTL_DEFAULT    5U     /* 20 um / 5 / 4 = 1.0 um resolution     */
+#define LOWER_INTERP_TTL_DEFAULT    5U     /* KS20-N T0020: 20 um / 4 / 5 = 1 um    */
 #define LOWER_PITCH_NM_MIN          100U
 #define LOWER_PITCH_NM_DEFAULT      20000U /* 20.0 um grating pitch (1Vpp & TTL)    */
 

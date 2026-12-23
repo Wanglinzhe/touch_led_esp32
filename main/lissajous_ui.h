@@ -50,7 +50,7 @@ typedef struct
     lissajous_ui_cmd_kind_t kind;
     uint8_t  work_mode;         /* LOWER_MODE_1VPP / LOWER_MODE_TTL | LOWER_MODE_CAL_OUT_EN */
     uint16_t interp_1vpp;       /* 1Vpp CORDIC subdivision N (res = pitch / N) */
-    uint16_t interp_ttl;        /* TTL subdivision N (res = pitch / N / 4) */
+    uint16_t interp_ttl;        /* TTL subdivision N (res = pitch / 4 / N) */
     uint16_t pitch_nm;          /* grating pitch in nm (default 20000 = 20 um) */
 } lissajous_ui_cmd_t;
 

@@ -217,7 +217,7 @@ lower_cordic_telem_t LowerBoardApp::cordicTelem() const {
     const CordicDecoder &liss = is_ttl ? stc_cordic_ : cordic_;
     /*
      * 1Vpp resolution = pitch_nm / interp_1vpp
-     * TTL  resolution = pitch_nm / (interp_ttl * 4)  (built-in 4x quadrature edges)
+     * TTL  resolution = pitch_nm / 4 / interp_ttl  (built-in 4x quadrature edges)
      */
     const uint32_t active_div = is_ttl
         ? (static_cast<uint32_t>(interp_ttl_) * LOWER_TTL_QUAD_FACTOR)

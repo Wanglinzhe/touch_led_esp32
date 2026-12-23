@@ -510,13 +510,13 @@ void testCordic1VppAndTtlWorkflow() {
     app.init();
     g_sec.handshake(app);
 
-    /* 1. Select 1Vpp mode, CAL_OUT_EN=0, interp_1vpp=256, interp_ttl=5 (20um/5/4=1um), pitch=20000nm */
+    /* 1. Select 1Vpp mode, CAL_OUT_EN=0, interp_1vpp=256, interp_ttl=5 (20um/4/5=1um), pitch=20000nm */
     {
         const uint8_t cmd[] = {
             LOWER_REG_WORK_MODE,
             LOWER_MODE_1VPP,           /* 1Vpp mode, calibration output OFF */
             0x00U, 0x01U,              /* interp_1vpp = 256 (0x0100 LE)     */
-            0x05U, 0x00U,              /* interp_ttl = 5 (20um/5/4 = 1.0um) */
+            0x05U, 0x00U,              /* interp_ttl = 5 (20um/4/5 = 1.0um) */
             0x20U, 0x4EU,              /* pitch_nm = 20000 (0x4E20 LE)      */
         };
         const uint8_t run[] = {LOWER_REG_CTRL, LOWER_CTRL_RUN};
@@ -741,11 +741,25 @@ void testCordic1VppAndTtlWorkflow() {
         t = readTelem();
         assert(t.pos_ttl == 500 && t.pos_nm == 500000);
 
-        /* N=1 (raw 4x quad, res = 20000/1/4 = 5000 nm = 5.0 um/cnt) -> 2,500,000 nm */
+        /* N=1 (raw 4x quad, res = 20000/4/1 = 5000 nm = 5.0 um/cnt) -> 2,500,000 nm */
         const uint8_t set1[] = {LOWER_REG_INTERP_TTL, 1U, 0x00U};
         i2cWrite(app, set1, sizeof(set1));
         t = readTelem();
         assert(t.pos_ttl == 500 && t.pos_nm == 2500000);
+
+        /* KS20-N T20KD (N=5000, res = 20um/4/5000 = 1 nm/cnt) -> 500 nm */
+        const uint8_t set5000[] = {LOWER_REG_INTERP_TTL, 0x88U, 0x13U};
+        i2cWrite(app, set5000, sizeof(set5000));
+        assert(app.interpTtl() == 5000U);
+        t = readTelem();
+        assert(t.pos_ttl == 500 && t.pos_nm == 500);
+
+        /* KS20-N T80KD (N=20000, res = 20um/4/20000 = 0.25 nm/cnt) -> 125 nm */
+        const uint8_t set20000[] = {LOWER_REG_INTERP_TTL, 0x20U, 0x4EU};
+        i2cWrite(app, set20000, sizeof(set20000));
+        assert(app.interpTtl() == 20000U);
+        t = readTelem();
+        assert(t.pos_ttl == 500 && t.pos_nm == 125);
 
         /* Reverse TTL movement under N=5 after restarting acquisition */
         i2cWrite(app, set5, sizeof(set5));

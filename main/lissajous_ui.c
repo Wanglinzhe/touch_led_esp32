@@ -58,12 +58,16 @@
 
 static const char *TAG = "lissajous_ui";
 
-/* Presets for 1Vpp (res = pitch / N) and TTL (res = pitch / N / 4) */
+/* Presets for 1Vpp (res = pitch / N) and KS20-N TTL (res = 20um / 4 / N) */
 static const uint16_t k_interp_1vpp_presets[] = {
     4U, 10U, 20U, 40U, 100U, 200U, 256U, 400U, 1000U, 1024U, 2000U, 4096U
 };
 static const uint16_t k_interp_ttl_presets[] = {
-    1U, 2U, 5U, 10U, 20U, 25U, 50U, 100U, 200U, 500U, 1000U
+    5U, 10U, 25U, 50U, 100U, 250U, 500U, 1000U, 2500U, 5000U, 20000U
+};
+static const char *const k_ttl_model_codes[] = {
+    "T0020", "T0040", "T0100", "T0200", "T0400",
+    "T1000", "T2000", "T4000", "T10KD", "T20KD", "T80KD"
 };
 
 #define ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))
@@ -117,7 +121,7 @@ static lissajous_ui_config_t s_config;
 /* Active user-selected control settings (synchronized with STM32G431) */
 static uint8_t  s_work_mode    = LOWER_MODE_1VPP | LOWER_MODE_CAL_OUT_EN;
 static size_t   s_1vpp_idx     = 6U; /* 256 */
-static size_t   s_ttl_idx      = 2U; /* 5 -> 20um / 5 / 4 = 1.000 um */
+static size_t   s_ttl_idx      = 0U; /* 5 -> T0020: 20um / 4 / 5 = 1 um */
 static uint16_t s_pitch_nm     = LOWER_PITCH_NM_DEFAULT;
 static bool     s_telem_valid  = false;
 static lower_cordic_telem_t s_last_telem;
@@ -200,6 +204,37 @@ static uint16_t current_interp_1vpp(void)
 static uint16_t current_interp_ttl(void)
 {
     return k_interp_ttl_presets[s_ttl_idx];
+}
+
+/* Compute resolution in 0.01 nm units (exact for 20um / 4 / 20000 = 0.25 nm). */
+static uint32_t compute_res_centi_nm(uint16_t pitch_nm, uint32_t eff_div)
+{
+    if (eff_div == 0U) {
+        return 0U;
+    }
+    return (uint32_t)((((uint64_t)pitch_nm * 100ULL) + (eff_div / 2U)) / eff_div);
+}
+
+static void format_resolution(uint32_t res_centi_nm, char *buf, size_t buf_len)
+{
+    if (res_centi_nm >= 10000U) {
+        const uint32_t nm = (res_centi_nm + 50U) / 100U;
+        if ((nm % 1000U) == 0U) {
+            snprintf(buf, buf_len, "%u um", (unsigned)(nm / 1000U));
+        } else if ((nm % 100U) == 0U) {
+            snprintf(buf, buf_len, "%u.%u um", (unsigned)(nm / 1000U), (unsigned)((nm % 1000U) / 100U));
+        } else {
+            snprintf(buf, buf_len, "%u.%03u um", (unsigned)(nm / 1000U), (unsigned)(nm % 1000U));
+        }
+        return;
+    }
+    if ((res_centi_nm % 100U) == 0U) {
+        snprintf(buf, buf_len, "%u nm", (unsigned)(res_centi_nm / 100U));
+    } else if ((res_centi_nm % 10U) == 0U) {
+        snprintf(buf, buf_len, "%u.%u nm", (unsigned)(res_centi_nm / 100U), (unsigned)((res_centi_nm % 100U) / 10U));
+    } else {
+        snprintf(buf, buf_len, "%u.%02u nm", (unsigned)(res_centi_nm / 100U), (unsigned)(res_centi_nm % 100U));
+    }
 }
 
 static bool is_ttl_mode(void)
@@ -580,14 +615,13 @@ static void redraw_bottom_strip(void)
             wave_b_col = lv_color_hex(0xD69E2E);
         }
 
-        /* Visual cycle count across 376 px: scales smoothly from 4 cycles (N=1) up to 48 cycles */
-        uint32_t vis_cycles = 4U;
-        if (n_sub >= 500U) { vis_cycles = 44U; }
-        else if (n_sub >= 100U) { vis_cycles = 32U; }
-        else if (n_sub >= 50U)  { vis_cycles = 24U; }
-        else if (n_sub >= 20U)  { vis_cycles = 16U; }
-        else if (n_sub >= 5U)   { vis_cycles = 10U; }
-        else if (n_sub >= 2U)   { vis_cycles = 6U; }
+        /* Visual cycle count across 376 px: scales smoothly from 8 cycles (N=5) up to 48 cycles */
+        uint32_t vis_cycles = 8U;
+        if (n_sub >= 2500U)     { vis_cycles = 44U; }
+        else if (n_sub >= 500U) { vis_cycles = 36U; }
+        else if (n_sub >= 100U) { vis_cycles = 28U; }
+        else if (n_sub >= 25U)  { vis_cycles = 18U; }
+        else if (n_sub >= 10U)  { vis_cycles = 12U; }
 
         if (rate_hz >= 50000U && vis_cycles < 48U) { vis_cycles += 8U; }
         else if (rate_hz >= 5000U && vis_cycles < 44U) { vis_cycles += 4U; }
@@ -675,41 +709,28 @@ static void refresh_control_styles(void)
     const bool cal_on = (s_work_mode & LOWER_MODE_CAL_OUT_EN) != 0U;
     const uint16_t n = ttl ? current_interp_ttl() : current_interp_1vpp();
     const uint32_t eff_div = ttl ? ((uint32_t)n * LOWER_TTL_QUAD_FACTOR) : (uint32_t)n;
-    const uint32_t res_nm  = (eff_div > 0U) ? (((uint32_t)s_pitch_nm + (eff_div / 2U)) / eff_div) : 0U;
+    const uint32_t res_centi_nm = compute_res_centi_nm(s_pitch_nm, eff_div);
+    char res_buf[24];
+    format_resolution(res_centi_nm, res_buf, sizeof(res_buf));
 
     if (ttl) {
         lv_label_set_text(s_title_label, acq ? "GRATING [TTL] RUN" : "GRATING [TTL] IDLE");
     } else {
         lv_label_set_text(s_title_label, acq ? "GRATING [1Vpp] RUN" : "GRATING [1Vpp] IDLE");
     }
-    lv_label_set_text(s_pos_title_label, ttl ? "TTL POS (20um/N/4)" : "1Vpp CORDIC (20um/N)");
+    lv_label_set_text(s_pos_title_label, ttl ? "TTL POS (20um/4/N)" : "1Vpp CORDIC (20um/N)");
     lv_label_set_text(s_amp_title_label, ttl ? "LISSAJOUS (J2 STC32)" : "LISSAJOUS (J1 ADC)");
 
     /* Read-only active config banner (changes are only allowed on Level-1 Setup page) */
     if (ttl) {
         lv_obj_set_style_text_color(s_cfg_readonly_label, lv_color_hex(0x52E5A0), LV_PART_MAIN);
-        if (res_nm >= 1000U) {
-            lv_label_set_text_fmt(s_cfg_readonly_label, "TTL  |  N=%ux (%u.%02uum)  |  Locked",
-                                  (unsigned)n,
-                                  (unsigned)(res_nm / 1000U),
-                                  (unsigned)((res_nm % 1000U) / 10U));
-        } else {
-            lv_label_set_text_fmt(s_cfg_readonly_label, "TTL  |  N=%ux (%unm)  |  Locked",
-                                  (unsigned)n, (unsigned)res_nm);
-        }
+        lv_label_set_text_fmt(s_cfg_readonly_label, "TTL %s | N=%ux (%s) | Locked",
+                              k_ttl_model_codes[s_ttl_idx], (unsigned)n, res_buf);
     } else {
         lv_obj_set_style_text_color(s_cfg_readonly_label, lv_color_hex(0x8DE8FF), LV_PART_MAIN);
-        if (res_nm >= 1000U) {
-            lv_label_set_text_fmt(s_cfg_readonly_label, "1Vpp | N=%ux (%u.%02uum) | Cal:%s",
-                                  (unsigned)n,
-                                  (unsigned)(res_nm / 1000U),
-                                  (unsigned)((res_nm % 1000U) / 10U),
-                                  cal_on ? "ON" : "OFF");
-        } else {
-            lv_label_set_text_fmt(s_cfg_readonly_label, "1Vpp | N=%ux (%unm) | Cal:%s",
-                                  (unsigned)n, (unsigned)res_nm,
-                                  cal_on ? "ON" : "OFF");
-        }
+        lv_label_set_text_fmt(s_cfg_readonly_label, "1Vpp | N=%ux (%s) | Cal:%s",
+                              (unsigned)n, res_buf,
+                              cal_on ? "ON" : "OFF");
     }
 
     set_btn_enabled(s_btn_start, !acq);
@@ -732,10 +753,10 @@ static void refresh_setup_page(void)
     const size_t active_idx = ttl ? s_ttl_idx : s_1vpp_idx;
     const uint16_t n = ttl ? current_interp_ttl() : current_interp_1vpp();
     const uint32_t eff_div = ttl ? ((uint32_t)n * LOWER_TTL_QUAD_FACTOR) : (uint32_t)n;
-    /* Compute resolution in 0.1 nm units for clean rounding */
-    const uint32_t res_tenth_nm = (eff_div > 0U)
-        ? (uint32_t)((((uint64_t)s_pitch_nm * 10ULL) + (eff_div / 2U)) / eff_div)
-        : 0U;
+    /* Compute resolution in 0.01 nm units (exact for 0.25 nm on KS20-N T80KD) */
+    const uint32_t res_centi_nm = compute_res_centi_nm(s_pitch_nm, eff_div);
+    char res_buf[24];
+    format_resolution(res_centi_nm, res_buf, sizeof(res_buf));
 
     /* Highlight active readhead card */
     if (!ttl) {
@@ -777,7 +798,7 @@ static void refresh_setup_page(void)
         lv_obj_set_style_bg_color(s_setup_badge_ttl, lv_color_hex(0x188C57), LV_PART_MAIN);
         lv_label_set_text(s_setup_badge_ttl_lbl, "ACTIVE");
 
-        lv_label_set_text(s_setup_param_title, "TTL Interpolation Factor (N) - Select Multiplier");
+        lv_label_set_text(s_setup_param_title, "TTL Interpolation (N) - KS20-N (Res = 20um / 4 / N)");
         lv_obj_set_style_text_color(s_setup_param_title, lv_color_hex(0x3CF29C), LV_PART_MAIN);
 
         lv_obj_add_flag(s_setup_cal_btn, LV_OBJ_FLAG_HIDDEN);
@@ -789,7 +810,17 @@ static void refresh_setup_page(void)
     for (size_t i = 0U; i < SETUP_PRESET_BTN_COUNT; ++i) {
         if (i < count) {
             lv_obj_clear_flag(s_setup_preset_btns[i], LV_OBJ_FLAG_HIDDEN);
-            lv_label_set_text_fmt(s_setup_preset_lbls[i], "%ux", (unsigned)table[i]);
+            if (ttl) {
+                const uint32_t b_res = compute_res_centi_nm(
+                    s_pitch_nm, (uint32_t)table[i] * LOWER_TTL_QUAD_FACTOR);
+                char b_res_str[20];
+                format_resolution(b_res, b_res_str, sizeof(b_res_str));
+                lv_obj_set_style_text_font(s_setup_preset_lbls[i], &lv_font_montserrat_14, LV_PART_MAIN);
+                lv_label_set_text_fmt(s_setup_preset_lbls[i], "%ux\n%s", (unsigned)table[i], b_res_str);
+            } else {
+                lv_obj_set_style_text_font(s_setup_preset_lbls[i], &lv_font_montserrat_16, LV_PART_MAIN);
+                lv_label_set_text_fmt(s_setup_preset_lbls[i], "%ux", (unsigned)table[i]);
+            }
             if (i == active_idx) {
                 lv_obj_set_style_bg_color(s_setup_preset_btns[i],
                                           ttl ? lv_color_hex(0x188C57) : lv_color_hex(0x0B84C6),
@@ -812,37 +843,13 @@ static void refresh_setup_page(void)
 
     /* Update live computed resolution summary bar */
     if (ttl) {
-        if (res_tenth_nm >= 10000U) {
-            const uint32_t res_um_x1000 = (uint32_t)((((uint64_t)s_pitch_nm) + (eff_div / 2U)) / eff_div);
-            lv_label_set_text_fmt(s_setup_summary_lbl,
-                                  "TTL  N=%ux   |   Pitch=20um   |   Res = 20um / %u / 4 = %u.%03u um",
-                                  (unsigned)n, (unsigned)n,
-                                  (unsigned)(res_um_x1000 / 1000U),
-                                  (unsigned)(res_um_x1000 % 1000U));
-        } else {
-            lv_label_set_text_fmt(s_setup_summary_lbl,
-                                  "TTL  N=%ux   |   Pitch=20um   |   Res = 20um / %u / 4 = %u.%u nm",
-                                  (unsigned)n, (unsigned)n,
-                                  (unsigned)(res_tenth_nm / 10U),
-                                  (unsigned)(res_tenth_nm % 10U));
-        }
+        lv_label_set_text_fmt(s_setup_summary_lbl,
+                              "TTL %s | N=%ux | Res = 20um / 4 / %u = %s",
+                              k_ttl_model_codes[s_ttl_idx], (unsigned)n, (unsigned)n, res_buf);
     } else {
-        if (res_tenth_nm >= 10000U) {
-            const uint32_t res_um_x1000 = (uint32_t)((((uint64_t)s_pitch_nm) + (eff_div / 2U)) / eff_div);
-            lv_label_set_text_fmt(s_setup_summary_lbl,
-                                  "1Vpp  N=%ux   |   Res = %u.%03u um   |   CalOut: %s",
-                                  (unsigned)n,
-                                  (unsigned)(res_um_x1000 / 1000U),
-                                  (unsigned)(res_um_x1000 % 1000U),
-                                  cal_on ? "ON" : "OFF");
-        } else {
-            lv_label_set_text_fmt(s_setup_summary_lbl,
-                                  "1Vpp  N=%ux   |   Res = %u.%u nm   |   CalOut: %s",
-                                  (unsigned)n,
-                                  (unsigned)(res_tenth_nm / 10U),
-                                  (unsigned)(res_tenth_nm % 10U),
-                                  cal_on ? "ON" : "OFF");
-        }
+        lv_label_set_text_fmt(s_setup_summary_lbl,
+                              "1Vpp  N=%ux   |   Res = %s   |   CalOut: %s",
+                              (unsigned)n, res_buf, cal_on ? "ON" : "OFF");
     }
 }
 
@@ -1460,7 +1467,7 @@ static void create_ui(void)
         lv_obj_set_pos(d1, 18, 54);
 
         lv_obj_t *d2 = lv_label_create(s_setup_card_ttl);
-        lv_label_set_text(d2, "Quadrature x4 (Res = 20um / N / 4)");
+        lv_label_set_text(d2, "Quadrature x4 (Res = 20um / 4 / N)");
         lv_obj_set_style_text_font(d2, &lv_font_montserrat_14, LV_PART_MAIN);
         lv_obj_set_style_text_color(d2, lv_color_hex(0x7FC4A6), LV_PART_MAIN);
         lv_obj_set_pos(d2, 18, 80);
@@ -1489,6 +1496,8 @@ static void create_ui(void)
                                              0x15273A,
                                              (uintptr_t)(ACT_SETUP_PRESET_BASE + i),
                                              &s_setup_preset_lbls[i]);
+            lv_obj_set_style_pad_all(b, 2, LV_PART_MAIN);
+            lv_obj_set_style_text_align(s_setup_preset_lbls[i], LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
             lv_obj_set_style_text_font(s_setup_preset_lbls[i], &lv_font_montserrat_16, LV_PART_MAIN);
             s_setup_preset_btns[i] = b;
         }
