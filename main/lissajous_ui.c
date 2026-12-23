@@ -42,10 +42,13 @@
 #define LISSAJOUS_EDGE_1VPP_UV       1000000
 #define LISSAJOUS_EDGE_TTL_UV        3300000
 
-/* Dot-mode sliding persistence: expire pixels older than 60 s (1 min) */
-#define PLOT_PERSIST_MS              60000U
-#define PLOT_FADE_MID_MS             20000U
-#define PLOT_FADE_OLD_MS             45000U
+/* Dot-mode sliding persistence: 1Vpp = 5 s, TTL = 60 s (1 min) */
+#define PLOT_PERSIST_1VPP_MS         5000U
+#define PLOT_FADE_MID_1VPP_MS        1700U
+#define PLOT_FADE_OLD_1VPP_MS        3750U
+#define PLOT_PERSIST_TTL_MS          60000U
+#define PLOT_FADE_MID_TTL_MS         20000U
+#define PLOT_FADE_OLD_TTL_MS         45000U
 #define PLOT_SWEEP_ROWS_PER_TICK     38U
 
 #define UI_REFRESH_PERIOD_MS         20U
@@ -267,15 +270,20 @@ static uint32_t plot_now_ms(void)
     return (ms == 0U) ? 1U : ms;
 }
 
+static uint32_t plot_persist_ms(bool ttl)
+{
+    return ttl ? PLOT_PERSIST_TTL_MS : PLOT_PERSIST_1VPP_MS;
+}
+
 static lv_color_t dot_color_for_age(uint32_t age_ms, bool ttl)
 {
     if (ttl) {
-        if (age_ms < PLOT_FADE_MID_MS) { return lv_color_hex(0x3CF29C); }
-        if (age_ms < PLOT_FADE_OLD_MS) { return lv_color_hex(0x219C64); }
+        if (age_ms < PLOT_FADE_MID_TTL_MS) { return lv_color_hex(0x3CF29C); }
+        if (age_ms < PLOT_FADE_OLD_TTL_MS) { return lv_color_hex(0x219C64); }
         return lv_color_hex(0x115236);
     }
-    if (age_ms < PLOT_FADE_MID_MS) { return lv_color_hex(0x28D7FE); }
-    if (age_ms < PLOT_FADE_OLD_MS) { return lv_color_hex(0x1687A8); }
+    if (age_ms < PLOT_FADE_MID_1VPP_MS) { return lv_color_hex(0x28D7FE); }
+    if (age_ms < PLOT_FADE_OLD_1VPP_MS) { return lv_color_hex(0x1687A8); }
     return lv_color_hex(0x0B485E);
 }
 
@@ -328,7 +336,7 @@ static void draw_plot_background(void)
     draw_canvas_line(s_canvas, lv_color_hex(0x203854), 2, b_left, 2);
     draw_canvas_line(s_canvas, lv_color_hex(0x203854), 2, b_right, 2);
 
-    /* Snapshot clean background so expired (>60s) dots restore axes & rings cleanly */
+    /* Snapshot clean background so expired (1Vpp 5 s / TTL 60 s) dots restore axes & rings cleanly */
     if (s_plot_bg_buf != NULL) {
         memcpy(s_plot_bg_buf, s_canvas_buffer, PLOT_WIDTH * PLOT_HEIGHT * sizeof(lv_color_t));
     }
@@ -374,7 +382,7 @@ static void restore_pixel(int x, int y, uint32_t now_ms, bool ttl)
     const uint32_t ts = (s_plot_ts_ms != NULL) ? s_plot_ts_ms[idx] : 0U;
     if (ts != 0U) {
         const uint32_t age = now_ms - ts;
-        if (age < PLOT_PERSIST_MS) {
+        if (age < plot_persist_ms(ttl)) {
             fb[idx] = dot_color_for_age(age, ttl);
             return;
         }
@@ -423,7 +431,7 @@ static void draw_live_cursor(lv_point_t pt)
     s_has_live_cursor = true;
 }
 
-/* Dot-mode Lissajous plotting: stamps a crisp 5-pixel dot with 60 s expiry timestamp. */
+/* Dot-mode Lissajous plotting: stamps a crisp 5-pixel dot with expiry timestamp (1Vpp 5 s / TTL 60 s). */
 static void draw_sample(const lissajous_sample_t *sample, uint32_t now_ms)
 {
     static const int8_t k_dot[5][2] = {
@@ -452,13 +460,14 @@ static void draw_sample(const lissajous_sample_t *sample, uint32_t now_ms)
     s_has_previous_point = true;
 }
 
-/* Incremental background sweep: expires dots > 60 s and applies gentle persistence fade. */
+/* Incremental background sweep: expires dots (1Vpp 5 s / TTL 60 s) and applies gentle persistence fade. */
 static bool sweep_expired_dots(uint32_t now_ms)
 {
     if ((s_plot_ts_ms == NULL) || (s_plot_bg_buf == NULL)) {
         return false;
     }
     const bool ttl = is_ttl_mode();
+    const uint32_t persist_ms = plot_persist_ms(ttl);
     lv_color_t *const fb = (lv_color_t *)s_canvas_buffer;
     bool dirty = false;
     uint32_t r;
@@ -476,7 +485,7 @@ static bool sweep_expired_dots(uint32_t now_ms)
                 continue;
             }
             const uint32_t age = now_ms - ts;
-            if (age >= PLOT_PERSIST_MS) {
+            if (age >= persist_ms) {
                 s_plot_ts_ms[idx] = 0U;
                 fb[idx] = s_plot_bg_buf[idx];
                 dirty = true;
