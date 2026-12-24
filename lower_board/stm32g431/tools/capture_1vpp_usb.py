@@ -22,7 +22,7 @@ EXPECTED_COLS = [
     "sin_diff_adc_mv", "cos_diff_adc_mv",
     "sin_j1_mv", "cos_j1_mv",
     "sin_cm_mv", "cos_cm_mv",
-    "r_j1_mv",
+    "r_adc_mv", "r_pwm21_mv",
 ]
 
 
@@ -137,7 +137,8 @@ def main():
                         "cos_j1_mv": float(parts[13]),
                         "sin_cm_mv": float(parts[14]),
                         "cos_cm_mv": float(parts[15]),
-                        "r_j1_mv": int(parts[16]),
+                        "r_adc_mv": int(parts[16]),
+                        "r_pwm21_mv": int(parts[17]),
                     }
                     rows.append(rec)
                 except ValueError:
@@ -185,10 +186,13 @@ def main():
     stat_line("COS_diff_ADC", "cos_diff_adc_mv", "mV")
     stat_line("SIN_J1", "sin_j1_mv", "mV")
     stat_line("COS_J1", "cos_j1_mv", "mV")
-    stat_line("R_J1 (CORDIC)", "r_j1_mv", "mV")
+    stat_line("R_ADC (CORDIC)", "r_adc_mv", "mV")
+    stat_line("R_PWM21 (CORDIC)", "r_pwm21_mv", "mV")
 
-    calc_r = [math.hypot(r["sin_j1_mv"], r["cos_j1_mv"]) for r in rows]
-    print(f"  {'R_J1 (calc)':16s}: mean={statistics.mean(calc_r):8.2f} mV    min={min(calc_r):8.2f}  max={max(calc_r):8.2f}")
+    calc_r_adc = [math.hypot(r["sin_diff_adc_mv"], r["cos_diff_adc_mv"]) for r in rows]
+    calc_r_pwm21 = [2.0 * math.hypot(r["sin_j1_mv"], r["cos_j1_mv"]) for r in rows]
+    print(f"  {'R_ADC (calc)':16s}: mean={statistics.mean(calc_r_adc):8.2f} mV    min={min(calc_r_adc):8.2f}  max={max(calc_r_adc):8.2f}")
+    print(f"  {'R_PWM21 (calc)':16s}: mean={statistics.mean(calc_r_pwm21):8.2f} mV    min={min(calc_r_pwm21):8.2f}  max={max(calc_r_pwm21):8.2f}")
 
     mean_raw_sin = statistics.mean((r["sin_p_cnt"] - r["sin_n_cnt"]) / 2.0 for r in rows)
     mean_raw_cos = statistics.mean((r["cos_p_cnt"] - r["cos_n_cnt"]) / 2.0 for r in rows)

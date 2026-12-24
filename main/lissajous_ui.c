@@ -38,8 +38,8 @@
 #define RIGHT_X                      404
 #define RIGHT_W                      384
 
-/* Full-scale edge radii for 1Vpp (J1 +/-1.0V) vs TTL (STC32 +/-1.5V) */
-#define LISSAJOUS_EDGE_1VPP_UV       1000000
+/* Full-scale edge radii for 1Vpp (PWM21 +/-1.5V) and TTL (STC32 +/-1.5V) */
+#define LISSAJOUS_EDGE_1VPP_UV       1500000
 #define LISSAJOUS_EDGE_TTL_UV        1500000
 
 /* Dot-mode sliding persistence: 1Vpp = 2 s, TTL = 60 s (1 min) */
@@ -327,28 +327,62 @@ static void draw_plot_background(void)
 {
     lv_canvas_fill_bg(s_canvas, lv_color_hex(0x08111F), LV_OPA_COVER);
 
+    /* Shaded PWM21 annular zones for 1Vpp (green 0.85-1.15V, blue 0.70-0.85V & 1.15-1.30V) */
+    if (!is_ttl_mode()) {
+        const int32_t r_blue_lo = (int32_t)((700000LL * PLOT_DRAW_RADIUS + 750000LL) / LISSAJOUS_EDGE_1VPP_UV);
+        const int32_t r_ok_lo   = (int32_t)((850000LL * PLOT_DRAW_RADIUS + 750000LL) / LISSAJOUS_EDGE_1VPP_UV);
+        const int32_t r_ok_hi   = (int32_t)((1150000LL * PLOT_DRAW_RADIUS + 750000LL) / LISSAJOUS_EDGE_1VPP_UV);
+        const int32_t r_blue_hi = (int32_t)((1300000LL * PLOT_DRAW_RADIUS + 750000LL) / LISSAJOUS_EDGE_1VPP_UV);
+        const int32_t r_blue_lo2 = r_blue_lo * r_blue_lo;
+        const int32_t r_ok_lo2   = r_ok_lo * r_ok_lo;
+        const int32_t r_ok_hi2   = r_ok_hi * r_ok_hi;
+        const int32_t r_blue_hi2 = r_blue_hi * r_blue_hi;
+        lv_color_t *const fb = (lv_color_t *)s_canvas_buffer;
+        const lv_color_t col_ok_fill   = lv_color_hex(0x0D291E);
+        const lv_color_t col_blue_fill = lv_color_hex(0x0B203B);
+        for (int32_t y = 0; y < PLOT_HEIGHT; ++y) {
+            const int32_t dy = y - PLOT_CENTER_Y;
+            const int32_t dy2 = dy * dy;
+            if (dy2 > r_blue_hi2) { continue; }
+            const size_t row = (size_t)y * PLOT_WIDTH;
+            for (int32_t x = 0; x < PLOT_WIDTH; ++x) {
+                const int32_t dx = x - PLOT_CENTER_X;
+                const int32_t d2 = dx * dx + dy2;
+                if ((d2 >= r_ok_lo2) && (d2 <= r_ok_hi2)) {
+                    fb[row + (size_t)x] = col_ok_fill;
+                } else if ((d2 >= r_blue_lo2) && (d2 <= r_blue_hi2)) {
+                    fb[row + (size_t)x] = col_blue_fill;
+                }
+            }
+        }
+    }
+
     /* Crosshair axes */
     lv_point_t h_axis[] = {{0, PLOT_CENTER_Y}, {PLOT_WIDTH - 1, PLOT_CENTER_Y}};
     lv_point_t v_axis[] = {{PLOT_CENTER_X, 0}, {PLOT_CENTER_X, PLOT_HEIGHT - 1}};
     draw_canvas_line(s_canvas, lv_color_hex(0x364B63), 1, h_axis, 2);
     draw_canvas_line(s_canvas, lv_color_hex(0x364B63), 1, v_axis, 2);
 
-    /* Reference alignment rings (weak / ideal / clip) for both 1Vpp and TTL (STC32) */
+    /* Reference alignment rings (weak / usable / ideal / clip) for both 1Vpp and TTL (STC32) */
     {
         lv_draw_arc_dsc_t arc;
         lv_draw_arc_dsc_init(&arc);
         arc.width = 1;
         arc.opa = LV_OPA_COVER;
         if (!is_ttl_mode()) {
-            const lv_coord_t r_ideal = (lv_coord_t)((500000LL * PLOT_DRAW_RADIUS) / LISSAJOUS_EDGE_1VPP_UV);
-            const lv_coord_t r_weak  = (lv_coord_t)((300000LL * PLOT_DRAW_RADIUS) / LISSAJOUS_EDGE_1VPP_UV);
-            const lv_coord_t r_clip  = (lv_coord_t)((675000LL * PLOT_DRAW_RADIUS) / LISSAJOUS_EDGE_1VPP_UV);
-            arc.color = lv_color_hex(0x285A3C);
+            const lv_coord_t r_blue_lo = (lv_coord_t)((700000LL * PLOT_DRAW_RADIUS + 750000LL) / LISSAJOUS_EDGE_1VPP_UV);
+            const lv_coord_t r_ok_lo   = (lv_coord_t)((850000LL * PLOT_DRAW_RADIUS + 750000LL) / LISSAJOUS_EDGE_1VPP_UV);
+            const lv_coord_t r_ideal   = (lv_coord_t)((1000000LL * PLOT_DRAW_RADIUS + 750000LL) / LISSAJOUS_EDGE_1VPP_UV);
+            const lv_coord_t r_ok_hi   = (lv_coord_t)((1150000LL * PLOT_DRAW_RADIUS + 750000LL) / LISSAJOUS_EDGE_1VPP_UV);
+            const lv_coord_t r_blue_hi = (lv_coord_t)((1300000LL * PLOT_DRAW_RADIUS + 750000LL) / LISSAJOUS_EDGE_1VPP_UV);
+            arc.color = lv_color_hex(0x2A78D4);
+            lv_canvas_draw_arc(s_canvas, PLOT_CENTER_X, PLOT_CENTER_Y, r_blue_lo, 0, 360, &arc);
+            lv_canvas_draw_arc(s_canvas, PLOT_CENTER_X, PLOT_CENTER_Y, r_blue_hi, 0, 360, &arc);
+            arc.color = lv_color_hex(0x289958);
+            lv_canvas_draw_arc(s_canvas, PLOT_CENTER_X, PLOT_CENTER_Y, r_ok_lo, 0, 360, &arc);
+            lv_canvas_draw_arc(s_canvas, PLOT_CENTER_X, PLOT_CENTER_Y, r_ok_hi, 0, 360, &arc);
+            arc.color = lv_color_hex(0x4AD482);
             lv_canvas_draw_arc(s_canvas, PLOT_CENTER_X, PLOT_CENTER_Y, r_ideal, 0, 360, &arc);
-            arc.color = lv_color_hex(0x3A3520);
-            lv_canvas_draw_arc(s_canvas, PLOT_CENTER_X, PLOT_CENTER_Y, r_weak, 0, 360, &arc);
-            arc.color = lv_color_hex(0x4A2226);
-            lv_canvas_draw_arc(s_canvas, PLOT_CENTER_X, PLOT_CENTER_Y, r_clip, 0, 360, &arc);
         } else {
             const lv_coord_t r_weak  = (lv_coord_t)((300000LL * PLOT_DRAW_RADIUS) / LISSAJOUS_EDGE_TTL_UV);
             const lv_coord_t r_ideal = (lv_coord_t)((500000LL * PLOT_DRAW_RADIUS) / LISSAJOUS_EDGE_TTL_UV);
@@ -541,14 +575,14 @@ static bool sweep_expired_dots(uint32_t now_ms)
     return dirty;
 }
 
-static uint16_t vpp_to_radius_mv(uint16_t vpp_mv)
+static uint16_t telem_radius_mv(uint16_t vpp_mv, bool ttl)
 {
-    return (uint16_t)((vpp_mv + 1U) / 2U);
+    return ttl ? (uint16_t)((vpp_mv + 1U) / 2U) : vpp_mv;
 }
 
 /*
  * Bottom 380x44 visual strip:
- *   - 1Vpp mode: Lissajous radius R alignment gauge (0..750 mV, green 300..675 mV band)
+ *   - 1Vpp mode: Heidenhain PWM21 radius R gauge (0..1500 mV, green 850..1150, blue 700..850 / 1150..1300)
  *   - TTL  mode: TTL quadrature A/B square-wave density preview scaled by N & edge rate,
  *                tinted by STC32 internal Lissajous signal quality.
  */
@@ -562,17 +596,22 @@ static void redraw_bottom_strip(void)
     rect.border_width = 0;
 
     if (!is_ttl_mode()) {
-        /* 1Vpp Radius Alignment Gauge (0..750 mV radius = 0..1500 mVpp) */
-        const uint16_t r_mv = s_telem_valid ? vpp_to_radius_mv(s_last_telem.vpp_avg_mv) : 0U;
-        const lv_coord_t x_weak = (lv_coord_t)((300U * (STRIP_WIDTH - 4U)) / 750U + 2U);
-        const lv_coord_t x_clip = (lv_coord_t)((675U * (STRIP_WIDTH - 4U)) / 750U + 2U);
-        const lv_coord_t x_nom  = (lv_coord_t)((500U * (STRIP_WIDTH - 4U)) / 750U + 2U);
-        uint32_t clamped = (r_mv > 750U) ? 750U : r_mv;
-        lv_coord_t fill_w = (lv_coord_t)((clamped * (STRIP_WIDTH - 4U)) / 750U);
+        /* 1Vpp PWM21 Radius Alignment Gauge (0..1500 mV) */
+        const uint16_t r_mv = s_telem_valid ? telem_radius_mv(s_last_telem.vpp_avg_mv, false) : 0U;
+        const lv_coord_t x_blue_lo = (lv_coord_t)((700U * (STRIP_WIDTH - 4U)) / 1500U + 2U);
+        const lv_coord_t x_ok_lo   = (lv_coord_t)((850U * (STRIP_WIDTH - 4U)) / 1500U + 2U);
+        const lv_coord_t x_nom     = (lv_coord_t)((1000U * (STRIP_WIDTH - 4U)) / 1500U + 2U);
+        const lv_coord_t x_ok_hi   = (lv_coord_t)((1150U * (STRIP_WIDTH - 4U)) / 1500U + 2U);
+        const lv_coord_t x_blue_hi = (lv_coord_t)((1300U * (STRIP_WIDTH - 4U)) / 1500U + 2U);
+        uint32_t clamped = (r_mv > 1500U) ? 1500U : r_mv;
+        lv_coord_t fill_w = (lv_coord_t)((clamped * (STRIP_WIDTH - 4U)) / 1500U);
 
-        /* Highlight ideal 300..675 mV radius zone */
-        rect.bg_color = lv_color_hex(0x112B20);
-        lv_canvas_draw_rect(s_strip_canvas, x_weak, 2, (lv_coord_t)(x_clip - x_weak), STRIP_HEIGHT - 4, &rect);
+        /* Highlight blue usable zones (700..850, 1150..1300) and green OK zone (850..1150) */
+        rect.bg_color = lv_color_hex(0x102A4C);
+        lv_canvas_draw_rect(s_strip_canvas, x_blue_lo, 2, (lv_coord_t)(x_ok_lo - x_blue_lo), STRIP_HEIGHT - 4, &rect);
+        lv_canvas_draw_rect(s_strip_canvas, x_ok_hi, 2, (lv_coord_t)(x_blue_hi - x_ok_hi), STRIP_HEIGHT - 4, &rect);
+        rect.bg_color = lv_color_hex(0x112E20);
+        lv_canvas_draw_rect(s_strip_canvas, x_ok_lo, 2, (lv_coord_t)(x_ok_hi - x_ok_lo), STRIP_HEIGHT - 4, &rect);
 
         /* Live amplitude fill bar */
         if (fill_w > 0) {
@@ -580,19 +619,21 @@ static void redraw_bottom_strip(void)
                 rect.bg_color = lv_color_hex(0xB83232);
             } else if (s_telem_valid && (s_last_telem.signal_quality & LOWER_SIG_OK)) {
                 rect.bg_color = lv_color_hex(0x1E8E5A);
+            } else if (s_telem_valid && (s_last_telem.signal_quality & LOWER_SIG_USABLE)) {
+                rect.bg_color = lv_color_hex(0x2074D4);
             } else {
                 rect.bg_color = lv_color_hex(0xA67518);
             }
             lv_canvas_draw_rect(s_strip_canvas, 2, 22, fill_w, 18, &rect);
         }
 
-        /* 500 mV ideal radius centerline tick */
+        /* 1000 mV ideal radius centerline tick */
         lv_point_t tick[] = {{x_nom, 2}, {x_nom, STRIP_HEIGHT - 3}};
         draw_canvas_line(s_strip_canvas, lv_color_hex(0x7CF5B5), 1, tick, 2);
 
         if (s_telem_valid) {
             lv_label_set_text_fmt(s_strip_label,
-                                  "1Vpp R: %u mV (300-675 OK)   Ph:%u.%u deg",
+                                  "1Vpp R: %u mV (850-1150 OK)  Ph:%u.%u deg",
                                   (unsigned)r_mv,
                                   (unsigned)((uint32_t)s_last_telem.phase_u16 * 3600U / 65536U) / 10U,
                                   (unsigned)((uint32_t)s_last_telem.phase_u16 * 3600U / 65536U) % 10U);
@@ -651,7 +692,7 @@ static void redraw_bottom_strip(void)
             draw_canvas_line(s_strip_canvas, wave_b_col, 1, pb, 6);
         }
 
-        const uint16_t r_mv = s_telem_valid ? vpp_to_radius_mv(s_last_telem.vpp_avg_mv) : 0U;
+        const uint16_t r_mv = s_telem_valid ? telem_radius_mv(s_last_telem.vpp_avg_mv, true) : 0U;
         if (rate_hz >= 1000U) {
             lv_label_set_text_fmt(s_strip_label,
                                   "TTL Density: %u.%02ukHz | 4N=%u/20um | R %umV",
@@ -926,9 +967,9 @@ static void update_telem_widgets(void)
 
     /* Lissajous circle radius & phase card (from STM32 hardware CORDIC) */
     const uint32_t deg_x10 = ((uint32_t)t->phase_u16 * 3600U) / 65536U;
-    const uint16_t r_avg_mv = vpp_to_radius_mv(t->vpp_avg_mv);
-    const uint16_t r_min_mv = vpp_to_radius_mv(t->radius_min_mv);
-    const uint16_t r_max_mv = vpp_to_radius_mv(t->radius_max_mv);
+    const uint16_t r_avg_mv = telem_radius_mv(t->vpp_avg_mv, ttl);
+    const uint16_t r_min_mv = telem_radius_mv(t->radius_min_mv, ttl);
+    const uint16_t r_max_mv = telem_radius_mv(t->radius_max_mv, ttl);
     lv_label_set_text_fmt(s_amp_main_label, "R:%4u mV   Ph:%3u.%u deg",
                           (unsigned)r_avg_mv,
                           (unsigned)(deg_x10 / 10U),
@@ -962,6 +1003,9 @@ static void update_telem_widgets(void)
     } else if (t->signal_quality & LOWER_SIG_WEAK) {
         lv_label_set_text(s_qual_badge_label, "WEAK");
         lv_obj_set_style_bg_color(s_qual_badge, lv_color_hex(0xB88214), LV_PART_MAIN);
+    } else if (t->signal_quality & LOWER_SIG_USABLE) {
+        lv_label_set_text(s_qual_badge_label, "USE");
+        lv_obj_set_style_bg_color(s_qual_badge, lv_color_hex(0x2074D4), LV_PART_MAIN);
     } else {
         lv_label_set_text(s_qual_badge_label, "OK");
         lv_obj_set_style_bg_color(s_qual_badge, lv_color_hex(0x168A4E), LV_PART_MAIN);

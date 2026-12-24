@@ -301,14 +301,15 @@ static lissajous_sample_t lower_to_ui_sample(const lower_sample_t *sample, bool 
         return ui_sample;
     }
 
-    /* 1Vpp mode: J1 differential ADC -> ch0 = SIN, ch1 = COS, ch2/ch3 = J2 count lo/hi. */
+    /* 1Vpp mode: J1 differential ADC -> ch0 = SIN, ch1 = COS, ch2/ch3 = J2 count lo/hi.
+     * Scale by 2x to match Heidenhain PWM21 Vpp-normalized vector radius (2 * V_J1 = 2/3 * V_ADC_diff). */
     lissajous_sample_t ui_sample = {
         .sample_id = sample->seq,
         .status = 0,
-        .x_uv = lower_code_to_uv(sample->ch[0], CONFIG_LOWER_ADC_LSB_NV,
-                                 CONFIG_LOWER_AFE_GAIN_MILLI),
-        .y_uv = lower_code_to_uv(sample->ch[1], CONFIG_LOWER_ADC_LSB_NV,
-                                 CONFIG_LOWER_AFE_GAIN_MILLI),
+        .x_uv = 2 * lower_code_to_uv(sample->ch[0], CONFIG_LOWER_ADC_LSB_NV,
+                                     CONFIG_LOWER_AFE_GAIN_MILLI),
+        .y_uv = 2 * lower_code_to_uv(sample->ch[1], CONFIG_LOWER_ADC_LSB_NV,
+                                     CONFIG_LOWER_AFE_GAIN_MILLI),
         .raw = {sample->ch[0], sample->ch[1], sample->ch[2], sample->ch[3]},
     };
     return ui_sample;
@@ -434,6 +435,10 @@ static void lower_log_status_line(bool acquiring, uint8_t fw_version,
                                   uint32_t rx_cnt, uint32_t bus_err,
                                   uint32_t crc_err, uint32_t gap_cnt)
 {
+    const bool is_ttl = telem_valid && ((telem->mode_echo & LOWER_MODE_TTL) != 0U);
+    const unsigned r_disp_mv = telem_valid
+        ? (is_ttl ? (unsigned)((telem->vpp_avg_mv + 1U) / 2U) : (unsigned)telem->vpp_avg_mv)
+        : 0U;
     ESP_LOGI(TAG,
              "STAT state=%s fw=0x%02X vbat=%umV pwr_fl=0x%02X "
              "R=%umV(sinpp=%u,cospp=%u) r_cnt=%u phase=%u pos=%" PRId64 "nm cyc=%" PRId32 " "
@@ -443,7 +448,7 @@ static void lower_log_status_line(bool acquiring, uint8_t fw_version,
              (unsigned)fw_version,
              power_valid ? (unsigned)power->vbat_mv : 0U,
              power_valid ? (unsigned)power->flags : 0U,
-             telem_valid ? (unsigned)((telem->vpp_avg_mv + 1U) / 2U) : 0U,
+             r_disp_mv,
              telem_valid ? (unsigned)telem->sin_vpp_mv : 0U,
              telem_valid ? (unsigned)telem->cos_vpp_mv : 0U,
              telem_valid ? (unsigned)telem->radius_counts : 0U,

@@ -34,7 +34,7 @@ constexpr char kCsvHeader[] =
     "seq,ms,sin_p_cnt,sin_n_cnt,cos_p_cnt,cos_n_cnt,"
     "sin_p_mv,sin_n_mv,cos_p_mv,cos_n_mv,"
     "sin_diff_adc_mv,cos_diff_adc_mv,sin_j1_mv,cos_j1_mv,"
-    "sin_cm_mv,cos_cm_mv,r_j1_mv\r\n";
+    "sin_cm_mv,cos_cm_mv,r_adc_mv,r_pwm21_mv\r\n";
 
 void appendChar(char *dst, size_t &pos, size_t cap, char c) {
     if (pos < cap) {
@@ -88,7 +88,7 @@ bool usbTrySend(const char *buf, size_t len) {
 
 size_t formatRaw1VppCsvRow(char *line, size_t cap, uint32_t now_ms,
                            const grating::lower::Stm32BoardHal::Raw1VppSnapshot &snap,
-                           uint16_t r_j1_mv) {
+                           uint16_t r_adc_mv, uint16_t r_pwm21_mv) {
     const int32_t sp_dmv = cntToPinTenthsMv(snap.sin_p);
     const int32_t sn_dmv = cntToPinTenthsMv(snap.sin_n);
     const int32_t cp_dmv = cntToPinTenthsMv(snap.cos_p);
@@ -118,7 +118,8 @@ size_t formatRaw1VppCsvRow(char *line, size_t cap, uint32_t now_ms,
     appendTenths(line, pos, cap, c_j1_dmv, true);     appendChar(line, pos, cap, ',');
     appendTenths(line, pos, cap, s_cm_dmv, false);    appendChar(line, pos, cap, ',');
     appendTenths(line, pos, cap, c_cm_dmv, false);    appendChar(line, pos, cap, ',');
-    appendU32(line, pos, cap, r_j1_mv);
+    appendU32(line, pos, cap, r_adc_mv);              appendChar(line, pos, cap, ',');
+    appendU32(line, pos, cap, r_pwm21_mv);
     appendChar(line, pos, cap, '\r');
     appendChar(line, pos, cap, '\n');
     return pos;
@@ -250,14 +251,20 @@ int main() {
             const bool want_row = send_one || (usb_stream_en && (dtr_now || usb_force_stream) && due);
             if (want_row && !send_header) {
                 Stm32BoardHal::Raw1VppSnapshot snap{};
-                uint16_t r_j1_mv = 0U;
+                uint16_t r_adc_mv = 0U;
+                uint16_t r_pwm21_mv = 0U;
                 {
                     IrqGuard lock;
                     snap = hal.raw1VppSnapshot();
-                    r_j1_mv = static_cast<uint16_t>((app.cordicTelem().vpp_avg_mv + 1U) / 2U);
+                    const lower_cordic_telem_t telem = app.cordicTelem();
+                    r_adc_mv = static_cast<uint16_t>(
+                        (static_cast<uint64_t>(telem.radius_counts) * 305176ULL + 500000ULL) /
+                        1000000ULL);
+                    r_pwm21_mv = telem.vpp_avg_mv;
                 }
                 char line[192];
-                const size_t len = formatRaw1VppCsvRow(line, sizeof(line), now, snap, r_j1_mv);
+                const size_t len = formatRaw1VppCsvRow(line, sizeof(line), now, snap,
+                                                       r_adc_mv, r_pwm21_mv);
                 if (usbTrySend(line, len)) {
                     send_one = false;
                     next_usb_ms = now + usb_period_ms;

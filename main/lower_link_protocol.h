@@ -125,12 +125,13 @@
 #define LOWER_DIR_REVERSE          (-1)        /* 反相运行 (phase/count decreasing)  */
 
 /* Signal quality & installation alignment flags (lower_cordic_telem_t.signal_quality) */
-#define LOWER_SIG_OK                (1U << 0)  /* 600..1350 mVpp, no clipping        */
-#define LOWER_SIG_WEAK              (1U << 1)  /* 100..599 mVpp (readhead gap large) */
-#define LOWER_SIG_CLIP              (1U << 2)  /* >1350 mVpp or ADC near full-scale  */
-#define LOWER_SIG_LOST              (1U << 3)  /* <100 mVpp (no signal / open input) */
-#define LOWER_SIG_MOVING            (1U << 4)  /* active phase motion detected       */
-#define LOWER_SIG_CORDIC_LOCKED     (1U << 5)  /* CORDIC phase tracking locked       */
+#define LOWER_SIG_OK                (1U << 0)  /* Optimal green band (1Vpp: 850..1150 mV)   */
+#define LOWER_SIG_WEAK              (1U << 1)  /* Weak amber band (1Vpp: 100..699 mV)       */
+#define LOWER_SIG_CLIP              (1U << 2)  /* Clip red band (1Vpp: >1300 mV or ADC sat) */
+#define LOWER_SIG_LOST              (1U << 3)  /* <100 mV (no signal / open input)          */
+#define LOWER_SIG_MOVING            (1U << 4)  /* active phase motion detected              */
+#define LOWER_SIG_CORDIC_LOCKED     (1U << 5)  /* CORDIC phase tracking locked              */
+#define LOWER_SIG_USABLE            (1U << 6)  /* Usable blue band (0.70-0.85V / 1.15-1.30V)*/
 
 typedef enum
 {

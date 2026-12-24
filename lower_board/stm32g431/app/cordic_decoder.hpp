@@ -39,9 +39,11 @@ public:
         uint32_t adc_lsb_nv;          /* STM32G431 14-bit diff @ 2.5V VREFBUF: 305176 */
         uint32_t afe_gain_milli;      /* THS4521 AFE differential gain x1000:  3000   */
         uint16_t min_lock_counts;     /* Radius threshold (~50 mVpp) to lock tracking */
-        uint16_t vpp_lost_mv;         /* < 100 mVpp: signal lost                      */
-        uint16_t vpp_weak_mv;         /* < 600 mVpp: readhead gap too large           */
-        uint16_t vpp_clip_mv;         /* > 1350 mVpp: signal overload / clipping      */
+        uint16_t vpp_lost_mv;         /* < 100 mV: signal lost                        */
+        uint16_t vpp_weak_mv;         /* < 700 mV (1Vpp) / < 600 mVpp (TTL): weak     */
+        uint16_t vpp_ok_min_mv;       /* Optimal green band lower bound (850 mV 1Vpp) */
+        uint16_t vpp_ok_max_mv;       /* Optimal green band upper bound (1150 mV 1Vpp)*/
+        uint16_t vpp_clip_mv;         /* > 1300 mV (1Vpp) / > 2700 mVpp (TTL): clip   */
         int16_t  adc_clip_counts;     /* |ADC code| >= 7800 -> ADC near saturation    */
         uint32_t amp_window_samples;  /* Peak-to-peak refresh window (25000 = 0.5 s)  */
         uint32_t idle_timeout_samples;/* Motion stop timeout (2500 = 50 ms @ 50 kHz)  */
@@ -55,9 +57,11 @@ public:
             305176U,  /* 5.0 V / 16384 = 305.176 uV/LSB */
             3000U,    /* 3.0x THS4521 gain              */
             250U,     /* ~51 mVpp minimum lock radius   */
-            100U,     /* < 100 mVpp -> LOST             */
-            600U,     /* < 600 mVpp -> WEAK             */
-            1350U,    /* > 1350 mVpp -> CLIP            */
+            100U,     /* < 0.10 V -> LOST               */
+            700U,     /* < 0.70 V -> WEAK (PWM21)       */
+            850U,     /* 0.85 V green OK lower bound    */
+            1150U,    /* 1.15 V green OK upper bound    */
+            1300U,    /* > 1.30 V -> CLIP (PWM21)       */
             7800,     /* ~95% of +-8192 14-bit span     */
             25000U,   /* 0.5 s @ 50 kHz                 */
             2500U,    /* 50 ms @ 50 kHz                 */
@@ -76,6 +80,8 @@ public:
             40U,      /* ~64 mVpp minimum lock radius   */
             100U,     /* < 100 mVpp -> LOST             */
             600U,     /* < 600 mVpp -> WEAK (300 mV r)  */
+            600U,     /* TTL OK lower bound             */
+            2700U,    /* TTL OK upper bound             */
             2700U,    /* > 2700 mVpp -> CLIP (1350 mV r)*/
             3900,     /* ~95% of +-4095 12-bit diff     */
             250U,     /* 0.5 s @ 500 Hz STC poll        */
@@ -293,8 +299,10 @@ public:
             flags |= LOWER_SIG_CLIP;
         } else if (vpp_avg_mv_ < cfg_.vpp_weak_mv) {
             flags |= LOWER_SIG_WEAK;
-        } else {
+        } else if ((vpp_avg_mv_ >= cfg_.vpp_ok_min_mv) && (vpp_avg_mv_ <= cfg_.vpp_ok_max_mv)) {
             flags |= LOWER_SIG_OK;
+        } else {
+            flags |= LOWER_SIG_USABLE;
         }
         if (moving_) { flags |= LOWER_SIG_MOVING; }
         if (locked_) { flags |= LOWER_SIG_CORDIC_LOCKED; }
