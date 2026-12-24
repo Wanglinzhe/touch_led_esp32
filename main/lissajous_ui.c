@@ -1,5 +1,6 @@
 #include "lissajous_ui.h"
 #include "boot_splash.h"
+#include "adc_debug_protocol.h"
 
 #include <assert.h>
 #include <inttypes.h>
@@ -80,6 +81,7 @@ typedef enum
     UI_EVENT_TELEM,
     UI_EVENT_ENCODER,
     UI_EVENT_TTL_WAVE,
+    UI_EVENT_STC_P2,
     UI_EVENT_LINK,
 } ui_event_kind_t;
 
@@ -100,6 +102,7 @@ typedef struct
         lower_cordic_telem_t telem;
         lower_encoder_t encoder;
         lower_ttl_wave_t ttl_wave;
+        lower_stc_p2_t stc_p2;
         struct
         {
             bool online;
@@ -121,8 +124,27 @@ typedef enum
     ACT_SETUP_MODE_TTL,
     ACT_SETUP_CAL_OUT,
     ACT_SETUP_ENTER,
+    ACT_OPEN_P2_LOCK,
+    ACT_PWD_CANCEL,
+    ACT_PWD_CLR,
+    ACT_PWD_OK,
+    ACT_P2_EXIT,
+    ACT_P2_REFRESH,
+    ACT_P2_SWL_X1_0,
+    ACT_P2_SWL_X1_8,
+    ACT_P2_SWL_APC,
+    ACT_P2_Q_HIGH,
+    ACT_P2_Q_LOW,
+    ACT_P2_P_HIGH,
+    ACT_P2_P_LOW,
+    ACT_P2_SAVE_EE,
+    ACT_P2_RESTORE_DEF,
+    ACT_PWD_DIGIT_BASE = 50U,
     ACT_SETUP_PRESET_BASE = 100U,
 } ui_button_action_t;
+
+#define FACTORY_DEBUG_PIN            "8848"
+#define FACTORY_DEBUG_PIN_LEN        4U
 
 #define SETUP_PRESET_BTN_COUNT       12U
 
@@ -217,7 +239,32 @@ static lv_obj_t *s_setup_preset_lbls[SETUP_PRESET_BTN_COUNT];
 static lv_obj_t *s_setup_summary_lbl;
 static lv_obj_t *s_setup_enter_btn;
 
+/* Factory P2.4-P2.7 Debug Mode (PIN locked) */
+static lv_obj_t *s_pwd_overlay;
+static lv_obj_t *s_pwd_dots_lbl;
+static lv_obj_t *s_pwd_err_lbl;
+static char      s_pwd_buf[FACTORY_DEBUG_PIN_LEN + 1U];
+static uint8_t   s_pwd_len = 0U;
+
+static lv_obj_t *s_p2_page;
+static lv_obj_t *s_p2_status_pill;
+static lv_obj_t *s_p2_status_lbl;
+static lv_obj_t *s_p2_swl_pins_lbl;
+static lv_obj_t *s_p2_btn_x1_0;
+static lv_obj_t *s_p2_btn_x1_8;
+static lv_obj_t *s_p2_btn_apc;
+static lv_obj_t *s_p2_btn_q_hi;
+static lv_obj_t *s_p2_btn_q_lo;
+static lv_obj_t *s_p2_btn_p_hi;
+static lv_obj_t *s_p2_btn_p_lo;
+static lv_obj_t *s_p2_summary_lbl;
+static uint8_t   s_p2_edit_mask = STC_P2_DEFAULT_MASK;
+static bool      s_p2_state_valid = false;
+static lower_stc_p2_t s_p2_state;
+
 static void refresh_setup_page(void);
+static void refresh_pwd_display(void);
+static void refresh_p2_page(void);
 
 static bool       s_has_previous_point;
 static lv_point_t s_previous_point;
@@ -947,11 +994,147 @@ static void enqueue_command(lissajous_ui_cmd_kind_t kind)
         .interp_1vpp = current_interp_1vpp(),
         .interp_ttl  = current_interp_ttl(),
         .pitch_nm    = s_pitch_nm,
+        .stc_p2_mask = s_p2_edit_mask,
     };
     if (xQueueSend(s_cmd_queue, &cmd, 0) != pdTRUE) {
         lissajous_ui_cmd_t dropped;
         (void)xQueueReceive(s_cmd_queue, &dropped, 0);
         (void)xQueueSend(s_cmd_queue, &cmd, 0);
+    }
+}
+
+static void refresh_pwd_display(void)
+{
+    char disp[16];
+    size_t pos = 0U;
+    if (s_pwd_dots_lbl == NULL) {
+        return;
+    }
+    for (uint8_t i = 0U; i < FACTORY_DEBUG_PIN_LEN; ++i) {
+        if (i > 0U) { disp[pos++] = ' '; disp[pos++] = ' '; }
+        disp[pos++] = (i < s_pwd_len) ? '*' : '_';
+    }
+    disp[pos] = '\0';
+    lv_label_set_text(s_pwd_dots_lbl, disp);
+}
+
+static void style_p2_toggle_btn(lv_obj_t *btn, bool selected, uint32_t sel_bg, uint32_t sel_border)
+{
+    if (btn == NULL) { return; }
+    if (selected) {
+        lv_obj_set_style_bg_color(btn, lv_color_hex(sel_bg), LV_PART_MAIN);
+        lv_obj_set_style_border_color(btn, lv_color_hex(sel_border), LV_PART_MAIN);
+        lv_obj_set_style_border_width(btn, 2, LV_PART_MAIN);
+    } else {
+        lv_obj_set_style_bg_color(btn, lv_color_hex(0x15273A), LV_PART_MAIN);
+        lv_obj_set_style_border_color(btn, lv_color_hex(0x284360), LV_PART_MAIN);
+        lv_obj_set_style_border_width(btn, 1, LV_PART_MAIN);
+    }
+}
+
+static void refresh_p2_page(void)
+{
+    if (s_p2_page == NULL) {
+        return;
+    }
+    const uint8_t m = s_p2_edit_mask;
+    const uint8_t swl = (uint8_t)(m & STC_P2_SWL_MASK);
+    const bool q_hi = (m & STC_P2_BIT_Q_POL) != 0U;
+    const bool p_hi = (m & STC_P2_BIT_P_POL) != 0U;
+    const char *swl_name = (swl == STC_P2_SWL_X1_0) ? "x1.0" :
+                           (swl == STC_P2_SWL_X1_8) ? "x1.8" :
+                           (swl == STC_P2_SWL_APC)  ? "APC"  : "OFF";
+
+    style_p2_toggle_btn(s_p2_btn_x1_0, swl == STC_P2_SWL_X1_0, 0x0B84C6, 0x4EE6FF);
+    style_p2_toggle_btn(s_p2_btn_x1_8, swl == STC_P2_SWL_X1_8, 0x168A4E, 0x52E5A0);
+    style_p2_toggle_btn(s_p2_btn_apc,  swl == STC_P2_SWL_APC,  0x9333EA, 0xE879F9);
+    style_p2_toggle_btn(s_p2_btn_q_hi, q_hi,  0x168A4E, 0x52E5A0);
+    style_p2_toggle_btn(s_p2_btn_q_lo, !q_hi, 0xB45309, 0xFBBF24);
+    style_p2_toggle_btn(s_p2_btn_p_hi, p_hi,  0x168A4E, 0x52E5A0);
+    style_p2_toggle_btn(s_p2_btn_p_lo, !p_hi, 0xB45309, 0xFBBF24);
+
+    if (s_p2_swl_pins_lbl != NULL) {
+        lv_label_set_text_fmt(s_p2_swl_pins_lbl, "P24(SWL1)=%c  P25(SWL2)=%c",
+                              (m & STC_P2_BIT_SWL1) ? 'H' : 'L',
+                              (m & STC_P2_BIT_SWL2) ? 'H' : 'L');
+    }
+
+    if (s_p2_summary_lbl != NULL) {
+        const char *ee_tag = "EE:UNKNOWN";
+        if (s_p2_state_valid) {
+            if (s_p2_state.state & LOWER_STC_P2_ST_EEPROM_SYNC) {
+                ee_tag = "EE:SYNC";
+            } else if (s_p2_state.state & LOWER_STC_P2_ST_EEPROM_OK) {
+                ee_tag = "EE:DIFF";
+            } else {
+                ee_tag = "EE:EMPTY";
+            }
+        }
+        lv_label_set_text_fmt(s_p2_summary_lbl,
+                              "P24=%u P25=%u (%s)  |  Q(P26)=%s  |  P(P27)=%s  [%s]",
+                              (m & STC_P2_BIT_SWL1) ? 1U : 0U,
+                              (m & STC_P2_BIT_SWL2) ? 1U : 0U,
+                              swl_name,
+                              q_hi ? "HIGH" : "LOW",
+                              p_hi ? "HIGH" : "LOW",
+                              ee_tag);
+    }
+
+    if ((s_p2_status_pill != NULL) && (s_p2_status_lbl != NULL)) {
+        if (!s_p2_state_valid) {
+            lv_obj_set_style_bg_color(s_p2_status_pill, lv_color_hex(0x364556), LV_PART_MAIN);
+            lv_label_set_text(s_p2_status_lbl, "STC32: QUERYING...");
+        } else if (s_p2_state.state & LOWER_STC_P2_ST_BUSY) {
+            lv_obj_set_style_bg_color(s_p2_status_pill, lv_color_hex(0xB45309), LV_PART_MAIN);
+            lv_label_set_text(s_p2_status_lbl, "STC32 BUSY...");
+        } else if (s_p2_state.state & LOWER_STC_P2_ST_UNSUPPORTED) {
+            lv_obj_set_style_bg_color(s_p2_status_pill, lv_color_hex(0xB45309), LV_PART_MAIN);
+            lv_label_set_text(s_p2_status_lbl, "OLD STC FW (REFLASH)");
+        } else if (s_p2_state.state & LOWER_STC_P2_ST_TIMEOUT) {
+            lv_obj_set_style_bg_color(s_p2_status_pill, lv_color_hex(0xB91C1C), LV_PART_MAIN);
+            lv_label_set_text(s_p2_status_lbl, "NO STC32 RESP (TIMEOUT)");
+        } else if (s_p2_state.state & LOWER_STC_P2_ST_ERROR) {
+            lv_obj_set_style_bg_color(s_p2_status_pill, lv_color_hex(0xB91C1C), LV_PART_MAIN);
+            lv_label_set_text(s_p2_status_lbl, (s_p2_state.stc_status == ADC_DEBUG_STATUS_EEPROM_ERR)
+                                               ? "EEPROM ERR (ISP SIZE)"
+                                               : "STC32 CMD ERROR");
+        } else if ((s_p2_state.state & LOWER_STC_P2_ST_VALID) &&
+                   (s_p2_state.state & LOWER_STC_P2_ST_EEPROM_SYNC)) {
+            lv_obj_set_style_bg_color(s_p2_status_pill, lv_color_hex(0x168A4E), LV_PART_MAIN);
+            lv_label_set_text_fmt(s_p2_status_lbl, "J%u OK | EEPROM SAVED",
+                                  s_p2_state.active_port ? 1U : 2U);
+        } else if (s_p2_state.state & LOWER_STC_P2_ST_VALID) {
+            lv_obj_set_style_bg_color(s_p2_status_pill, lv_color_hex(0x0B84C6), LV_PART_MAIN);
+            lv_label_set_text_fmt(s_p2_status_lbl, "J%u LIVE (UNSAVED)",
+                                  s_p2_state.active_port ? 1U : 2U);
+        }
+    }
+}
+
+static void submit_pin_check(void)
+{
+    s_pwd_buf[s_pwd_len] = '\0';
+    if ((s_pwd_len == FACTORY_DEBUG_PIN_LEN) &&
+        (strcmp(s_pwd_buf, FACTORY_DEBUG_PIN) == 0)) {
+        s_pwd_len = 0U;
+        s_pwd_buf[0] = '\0';
+        refresh_pwd_display();
+        if (s_pwd_err_lbl != NULL) { lv_label_set_text(s_pwd_err_lbl, ""); }
+        if (s_pwd_overlay != NULL) { lv_obj_add_flag(s_pwd_overlay, LV_OBJ_FLAG_HIDDEN); }
+        s_p2_state_valid = false;
+        refresh_p2_page();
+        if (s_p2_page != NULL) {
+            lv_obj_clear_flag(s_p2_page, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_move_foreground(s_p2_page);
+        }
+        enqueue_command(UI_CMD_STC_P2_QUERY);
+    } else {
+        s_pwd_len = 0U;
+        s_pwd_buf[0] = '\0';
+        refresh_pwd_display();
+        if (s_pwd_err_lbl != NULL) {
+            lv_label_set_text(s_pwd_err_lbl, "Wrong PIN! Try again");
+        }
     }
 }
 
@@ -1525,12 +1708,89 @@ static void button_event_cb(lv_event_t *event)
         s_capture_active = false;
         s_capture_has_data = false;
         s_has_previous_point = false;
+        if (s_pwd_overlay != NULL) { lv_obj_add_flag(s_pwd_overlay, LV_OBJ_FLAG_HIDDEN); }
+        if (s_p2_page != NULL)     { lv_obj_add_flag(s_p2_page, LV_OBJ_FLAG_HIDDEN); }
         enqueue_command(UI_CMD_EXIT_DEBUG);
         refresh_control_styles();
         if (s_setup_page != NULL) {
             lv_obj_clear_flag(s_setup_page, LV_OBJ_FLAG_HIDDEN);
             lv_obj_move_foreground(s_setup_page);
         }
+        break;
+    case ACT_OPEN_P2_LOCK:
+        s_pwd_len = 0U;
+        s_pwd_buf[0] = '\0';
+        refresh_pwd_display();
+        if (s_pwd_err_lbl != NULL) { lv_label_set_text(s_pwd_err_lbl, ""); }
+        if (s_pwd_overlay != NULL) {
+            lv_obj_clear_flag(s_pwd_overlay, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_move_foreground(s_pwd_overlay);
+        }
+        break;
+    case ACT_PWD_CANCEL:
+        s_pwd_len = 0U;
+        s_pwd_buf[0] = '\0';
+        if (s_pwd_overlay != NULL) { lv_obj_add_flag(s_pwd_overlay, LV_OBJ_FLAG_HIDDEN); }
+        break;
+    case ACT_PWD_CLR:
+        s_pwd_len = 0U;
+        s_pwd_buf[0] = '\0';
+        refresh_pwd_display();
+        if (s_pwd_err_lbl != NULL) { lv_label_set_text(s_pwd_err_lbl, ""); }
+        break;
+    case ACT_PWD_OK:
+        submit_pin_check();
+        break;
+    case ACT_P2_EXIT:
+        if (s_p2_page != NULL) { lv_obj_add_flag(s_p2_page, LV_OBJ_FLAG_HIDDEN); }
+        break;
+    case ACT_P2_REFRESH:
+        s_p2_state_valid = false;
+        refresh_p2_page();
+        enqueue_command(UI_CMD_STC_P2_QUERY);
+        break;
+    case ACT_P2_SWL_X1_0:
+        s_p2_edit_mask = (uint8_t)((s_p2_edit_mask & ~STC_P2_SWL_MASK) | STC_P2_SWL_X1_0);
+        refresh_p2_page();
+        enqueue_command(UI_CMD_STC_P2_APPLY);
+        break;
+    case ACT_P2_SWL_X1_8:
+        s_p2_edit_mask = (uint8_t)((s_p2_edit_mask & ~STC_P2_SWL_MASK) | STC_P2_SWL_X1_8);
+        refresh_p2_page();
+        enqueue_command(UI_CMD_STC_P2_APPLY);
+        break;
+    case ACT_P2_SWL_APC:
+        s_p2_edit_mask = (uint8_t)((s_p2_edit_mask & ~STC_P2_SWL_MASK) | STC_P2_SWL_APC);
+        refresh_p2_page();
+        enqueue_command(UI_CMD_STC_P2_APPLY);
+        break;
+    case ACT_P2_Q_HIGH:
+        s_p2_edit_mask |= STC_P2_BIT_Q_POL;
+        refresh_p2_page();
+        enqueue_command(UI_CMD_STC_P2_APPLY);
+        break;
+    case ACT_P2_Q_LOW:
+        s_p2_edit_mask &= (uint8_t)~STC_P2_BIT_Q_POL;
+        refresh_p2_page();
+        enqueue_command(UI_CMD_STC_P2_APPLY);
+        break;
+    case ACT_P2_P_HIGH:
+        s_p2_edit_mask |= STC_P2_BIT_P_POL;
+        refresh_p2_page();
+        enqueue_command(UI_CMD_STC_P2_APPLY);
+        break;
+    case ACT_P2_P_LOW:
+        s_p2_edit_mask &= (uint8_t)~STC_P2_BIT_P_POL;
+        refresh_p2_page();
+        enqueue_command(UI_CMD_STC_P2_APPLY);
+        break;
+    case ACT_P2_SAVE_EE:
+        enqueue_command(UI_CMD_STC_P2_SAVE);
+        break;
+    case ACT_P2_RESTORE_DEF:
+        s_p2_edit_mask = STC_P2_DEFAULT_MASK;
+        refresh_p2_page();
+        enqueue_command(UI_CMD_STC_P2_RESET);
         break;
     case ACT_SETUP_MODE_1VPP:
         if (is_ttl_mode()) {
@@ -1565,6 +1825,19 @@ static void button_event_cb(lv_event_t *event)
         }
         break;
     default:
+        if ((action >= ACT_PWD_DIGIT_BASE) && (action < (ACT_PWD_DIGIT_BASE + 10U))) {
+            const char d = (char)('0' + (action - ACT_PWD_DIGIT_BASE));
+            if (s_pwd_len < FACTORY_DEBUG_PIN_LEN) {
+                s_pwd_buf[s_pwd_len++] = d;
+                s_pwd_buf[s_pwd_len] = '\0';
+                refresh_pwd_display();
+                if (s_pwd_err_lbl != NULL) { lv_label_set_text(s_pwd_err_lbl, ""); }
+                if (s_pwd_len == FACTORY_DEBUG_PIN_LEN) {
+                    submit_pin_check();
+                }
+            }
+            break;
+        }
         if ((action >= ACT_SETUP_PRESET_BASE) &&
             (action < (ACT_SETUP_PRESET_BASE + SETUP_PRESET_BTN_COUNT))) {
             const size_t idx = (size_t)(action - ACT_SETUP_PRESET_BASE);
@@ -1679,7 +1952,14 @@ static void create_ui(void)
         lv_label_set_text(s_power_label, "5V ----");
         lv_obj_set_style_text_color(s_power_label, lv_color_hex(0x9BE59B), LV_PART_MAIN);
         lv_obj_set_style_text_font(s_power_label, &lv_font_montserrat_14, LV_PART_MAIN);
-        lv_obj_set_pos(s_power_label, 650, 12);
+        lv_obj_set_pos(s_power_label, 576, 12);
+    }
+
+    {
+        lv_obj_t *p2_btn = create_ctrl_button(screen, "P2 Dbg", 696, 5, 92, 30,
+                                              0x2A2450, ACT_OPEN_P2_LOCK, NULL);
+        lv_obj_set_style_border_color(p2_btn, lv_color_hex(0x7C6AE6), LV_PART_MAIN);
+        lv_obj_set_style_border_width(p2_btn, 1, LV_PART_MAIN);
     }
 
     /* --- Left Column: 1:1 Lissajous Canvas (380x380) --- */
@@ -2026,6 +2306,158 @@ static void create_ui(void)
     }
 
     refresh_setup_page();
+
+    /* --- Factory Debug PIN Lock Overlay (PIN: 8848) --- */
+    s_pwd_overlay = lv_obj_create(screen);
+    lv_obj_remove_style_all(s_pwd_overlay);
+    lv_obj_set_pos(s_pwd_overlay, 0, 0);
+    lv_obj_set_size(s_pwd_overlay, UI_WIDTH, UI_HEIGHT);
+    lv_obj_set_style_bg_color(s_pwd_overlay, lv_color_hex(0x040A12), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_pwd_overlay, LV_OPA_80, LV_PART_MAIN);
+    lv_obj_add_flag(s_pwd_overlay, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(s_pwd_overlay, LV_OBJ_FLAG_SCROLLABLE);
+    {
+        lv_obj_t *box = create_card(s_pwd_overlay, 230, 44, 340, 392);
+        lv_obj_set_style_border_color(box, lv_color_hex(0x38BDF8), LV_PART_MAIN);
+        lv_obj_set_style_border_width(box, 2, LV_PART_MAIN);
+        lv_obj_set_style_radius(box, 12, LV_PART_MAIN);
+
+        lv_obj_t *t = lv_label_create(box);
+        lv_label_set_text(t, "FACTORY DEBUG LOCK");
+        lv_obj_set_style_text_font(t, &lv_font_montserrat_20, LV_PART_MAIN);
+        lv_obj_set_style_text_color(t, lv_color_hex(0xE9F5FF), LV_PART_MAIN);
+        lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 14);
+
+        lv_obj_t *sub = lv_label_create(box);
+        lv_label_set_text(sub, "Enter PIN for STC P2.4-P2.7");
+        lv_obj_set_style_text_font(sub, &lv_font_montserrat_14, LV_PART_MAIN);
+        lv_obj_set_style_text_color(sub, lv_color_hex(0x7FA6CC), LV_PART_MAIN);
+        lv_obj_align(sub, LV_ALIGN_TOP_MID, 0, 40);
+
+        lv_obj_t *pin_bar = create_card(box, 40, 66, 260, 42);
+        lv_obj_set_style_bg_color(pin_bar, lv_color_hex(0x08111F), LV_PART_MAIN);
+        s_pwd_dots_lbl = lv_label_create(pin_bar);
+        lv_label_set_text(s_pwd_dots_lbl, "_  _  _  _");
+        lv_obj_set_style_text_font(s_pwd_dots_lbl, &lv_font_montserrat_20, LV_PART_MAIN);
+        lv_obj_set_style_text_color(s_pwd_dots_lbl, lv_color_hex(0x38BDF8), LV_PART_MAIN);
+        lv_obj_center(s_pwd_dots_lbl);
+
+        s_pwd_err_lbl = lv_label_create(box);
+        lv_label_set_text(s_pwd_err_lbl, "");
+        lv_obj_set_style_text_font(s_pwd_err_lbl, &lv_font_montserrat_14, LV_PART_MAIN);
+        lv_obj_set_style_text_color(s_pwd_err_lbl, lv_color_hex(0xFF6B6B), LV_PART_MAIN);
+        lv_obj_align(s_pwd_err_lbl, LV_ALIGN_TOP_MID, 0, 114);
+
+        static const char *const k_keys[12] = {
+            "1", "2", "3", "4", "5", "6", "7", "8", "9", "CLR", "0", "OK"
+        };
+        static const uintptr_t k_acts[12] = {
+            ACT_PWD_DIGIT_BASE + 1U, ACT_PWD_DIGIT_BASE + 2U, ACT_PWD_DIGIT_BASE + 3U,
+            ACT_PWD_DIGIT_BASE + 4U, ACT_PWD_DIGIT_BASE + 5U, ACT_PWD_DIGIT_BASE + 6U,
+            ACT_PWD_DIGIT_BASE + 7U, ACT_PWD_DIGIT_BASE + 8U, ACT_PWD_DIGIT_BASE + 9U,
+            ACT_PWD_CLR, ACT_PWD_DIGIT_BASE + 0U, ACT_PWD_OK
+        };
+        for (size_t i = 0U; i < 12U; ++i) {
+            const lv_coord_t col = (lv_coord_t)(i % 3U);
+            const lv_coord_t row = (lv_coord_t)(i / 3U);
+            const uint32_t bg = (i == 9U) ? 0x4A2E2E : (i == 11U) ? 0x168A4E : 0x1B3654;
+            lv_obj_t *klbl = NULL;
+            create_ctrl_button(box, k_keys[i],
+                               (lv_coord_t)(40 + col * 90),
+                               (lv_coord_t)(138 + row * 49),
+                               80, 42, bg, k_acts[i], &klbl);
+            if (klbl != NULL) {
+                lv_obj_set_style_text_font(klbl, &lv_font_montserrat_16, LV_PART_MAIN);
+            }
+        }
+        create_ctrl_button(box, "Cancel", 40, 340, 260, 38, 0x2F3F52, ACT_PWD_CANCEL, NULL);
+    }
+
+    /* --- STC32 P2.4-P2.7 Factory Debug Page (800x480 overlay) --- */
+    s_p2_page = lv_obj_create(screen);
+    lv_obj_remove_style_all(s_p2_page);
+    lv_obj_set_pos(s_p2_page, 0, 0);
+    lv_obj_set_size(s_p2_page, UI_WIDTH, UI_HEIGHT);
+    lv_obj_set_style_bg_color(s_p2_page, lv_color_hex(0x081020), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_p2_page, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_add_flag(s_p2_page, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(s_p2_page, LV_OBJ_FLAG_SCROLLABLE);
+    {
+        create_ctrl_button(s_p2_page, "< Exit & Lock", 24, 11, 124, 34, 0x1B3654, ACT_P2_EXIT, NULL);
+
+        lv_obj_t *hdr = lv_label_create(s_p2_page);
+        lv_label_set_text(hdr, "STC32 P2.4-P2.7 DEBUG");
+        lv_obj_set_style_text_font(hdr, &lv_font_montserrat_20, LV_PART_MAIN);
+        lv_obj_set_style_text_color(hdr, lv_color_hex(0xE9F5FF), LV_PART_MAIN);
+        lv_obj_set_pos(hdr, 162, 16);
+
+        s_p2_status_pill = create_badge(s_p2_page, "STC32: QUERYING...", 504, 13, 272, 30, &s_p2_status_lbl);
+
+        /* Card A: SWL1 (P2.4) / SWL2 (P2.5) Analog Signal Amplitude */
+        lv_obj_t *card_a = create_card(s_p2_page, 24, 64, 752, 134);
+        lv_obj_t *ta = lv_label_create(card_a);
+        lv_label_set_text(ta, "A/B Analog Amplitude  (P2.4=SWL1, P2.5=SWL2)");
+        lv_obj_set_style_text_font(ta, &lv_font_montserrat_16, LV_PART_MAIN);
+        lv_obj_set_style_text_color(ta, lv_color_hex(0x8DE8FF), LV_PART_MAIN);
+        lv_obj_set_pos(ta, 18, 12);
+
+        s_p2_swl_pins_lbl = lv_label_create(card_a);
+        lv_label_set_text(s_p2_swl_pins_lbl, "P24(SWL1)=H  P25(SWL2)=L");
+        lv_obj_set_style_text_font(s_p2_swl_pins_lbl, &lv_font_montserrat_14, LV_PART_MAIN);
+        lv_obj_set_style_text_color(s_p2_swl_pins_lbl, lv_color_hex(0xF5C242), LV_PART_MAIN);
+        lv_obj_set_pos(s_p2_swl_pins_lbl, 520, 14);
+
+        lv_obj_t *l0 = NULL, *l1 = NULL, *l2 = NULL;
+        s_p2_btn_x1_0 = create_ctrl_button(card_a, "x1.0\nSWL1=H   SWL2=H", 18,  46, 226, 72, 0x15273A, ACT_P2_SWL_X1_0, &l0);
+        s_p2_btn_x1_8 = create_ctrl_button(card_a, "x1.8  (Default)\nSWL1=H   SWL2=L", 262, 46, 226, 72, 0x168A4E, ACT_P2_SWL_X1_8, &l1);
+        s_p2_btn_apc  = create_ctrl_button(card_a, "APC\nSWL1=L   SWL2=H", 506, 46, 226, 72, 0x15273A, ACT_P2_SWL_APC,  &l2);
+        lv_obj_set_style_text_align(l0, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+        lv_obj_set_style_text_align(l1, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+        lv_obj_set_style_text_align(l2, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+        lv_obj_set_style_text_font(l0, &lv_font_montserrat_16, LV_PART_MAIN);
+        lv_obj_set_style_text_font(l1, &lv_font_montserrat_16, LV_PART_MAIN);
+        lv_obj_set_style_text_font(l2, &lv_font_montserrat_16, LV_PART_MAIN);
+
+        /* Card B: Q (P2.6) & P (P2.7) Limit Polarity */
+        lv_obj_t *card_b = create_card(s_p2_page, 24, 210, 752, 134);
+        lv_obj_t *tb = lv_label_create(card_b);
+        lv_label_set_text(tb, "Limit Signal Polarity  (Default: High Active)");
+        lv_obj_set_style_text_font(tb, &lv_font_montserrat_16, LV_PART_MAIN);
+        lv_obj_set_style_text_color(tb, lv_color_hex(0x8DE8FF), LV_PART_MAIN);
+        lv_obj_set_pos(tb, 18, 12);
+
+        lv_obj_t *tq = lv_label_create(card_b);
+        lv_label_set_text(tq, "Q Signal  (P2.6)");
+        lv_obj_set_style_text_font(tq, &lv_font_montserrat_14, LV_PART_MAIN);
+        lv_obj_set_style_text_color(tq, lv_color_hex(0xD8E8F5), LV_PART_MAIN);
+        lv_obj_set_pos(tq, 18, 46);
+        s_p2_btn_q_hi = create_ctrl_button(card_b, "High Active (1)", 18,  70, 160, 48, 0x168A4E, ACT_P2_Q_HIGH, NULL);
+        s_p2_btn_q_lo = create_ctrl_button(card_b, "Low Active (0)",  190, 70, 160, 48, 0x15273A, ACT_P2_Q_LOW,  NULL);
+
+        lv_obj_t *tp = lv_label_create(card_b);
+        lv_label_set_text(tp, "P Signal  (P2.7)");
+        lv_obj_set_style_text_font(tp, &lv_font_montserrat_14, LV_PART_MAIN);
+        lv_obj_set_style_text_color(tp, lv_color_hex(0xD8E8F5), LV_PART_MAIN);
+        lv_obj_set_pos(tp, 398, 46);
+        s_p2_btn_p_hi = create_ctrl_button(card_b, "High Active (1)", 398, 70, 160, 48, 0x168A4E, ACT_P2_P_HIGH, NULL);
+        s_p2_btn_p_lo = create_ctrl_button(card_b, "Low Active (0)",  570, 70, 160, 48, 0x15273A, ACT_P2_P_LOW,  NULL);
+
+        /* Card C: Live Summary & Actions */
+        lv_obj_t *card_c = create_card(s_p2_page, 24, 356, 752, 110);
+        lv_obj_t *sum_bar = create_card(card_c, 18, 12, 716, 34);
+        lv_obj_set_style_bg_color(sum_bar, lv_color_hex(0x08111F), LV_PART_MAIN);
+        s_p2_summary_lbl = lv_label_create(sum_bar);
+        lv_label_set_text(s_p2_summary_lbl, "");
+        lv_obj_set_style_text_font(s_p2_summary_lbl, &lv_font_montserrat_14, LV_PART_MAIN);
+        lv_obj_set_style_text_color(s_p2_summary_lbl, lv_color_hex(0xE9F5FF), LV_PART_MAIN);
+        lv_obj_center(s_p2_summary_lbl);
+
+        create_ctrl_button(card_c, "Refresh",         18,  56, 136, 42, 0x1B6B8A, ACT_P2_REFRESH,     NULL);
+        create_ctrl_button(card_c, "Restore Default", 168, 56, 188, 42, 0xC96A00, ACT_P2_RESTORE_DEF, NULL);
+        create_ctrl_button(card_c, "Save to EEPROM",  370, 56, 208, 42, 0x168A4E, ACT_P2_SAVE_EE,     NULL);
+        create_ctrl_button(card_c, "Exit & Lock",     592, 56, 142, 42, 0x364556, ACT_P2_EXIT,        NULL);
+    }
+    refresh_p2_page();
 }
 
 static void ui_timer_cb(lv_timer_t *timer)
@@ -2089,6 +2521,16 @@ static void ui_timer_cb(lv_timer_t *timer)
                 s_last_ttl_wave = event.u.ttl_wave;
             }
             telem_dirty = true;
+            break;
+        case UI_EVENT_STC_P2:
+            s_p2_state_valid = event.valid;
+            if (event.valid) {
+                s_p2_state = event.u.stc_p2;
+                if ((event.u.stc_p2.state & LOWER_STC_P2_ST_VALID) != 0U) {
+                    s_p2_edit_mask = (uint8_t)(event.u.stc_p2.current_mask & STC_P2_MASK_ALL);
+                }
+            }
+            refresh_p2_page();
             break;
         case UI_EVENT_LINK:
             if (event.u.link.online) {
@@ -2388,6 +2830,21 @@ void lissajous_ui_submit_ttl_wave(const lower_ttl_wave_t *wave, bool valid)
     };
     if (wave != NULL) {
         event.u.ttl_wave = *wave;
+    }
+    (void)xQueueSend(s_event_queue, &event, 0);
+}
+
+void lissajous_ui_submit_stc_p2(const lower_stc_p2_t *state, bool valid)
+{
+    if (s_event_queue == NULL) {
+        return;
+    }
+    ui_event_t event = {
+        .kind = UI_EVENT_STC_P2,
+        .valid = valid && (state != NULL),
+    };
+    if (state != NULL) {
+        event.u.stc_p2 = *state;
     }
     (void)xQueueSend(s_event_queue, &event, 0);
 }

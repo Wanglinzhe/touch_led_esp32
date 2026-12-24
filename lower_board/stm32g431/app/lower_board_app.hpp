@@ -35,7 +35,7 @@ namespace grating::lower {
  */
 class LowerBoardApp {
 public:
-    static constexpr uint8_t  kFwVersion       = 0x26U; /* v2.6: 2000pts/s TTL, dual-ch gate, Z display */
+    static constexpr uint8_t  kFwVersion       = 0x27U; /* v2.7: STC32 P2.4-P2.7 remote & EEPROM ctrl */
     static constexpr size_t   kStcWinMs        = 20U;
     static constexpr size_t   kTtlVelWinMs     = 20U;
     static constexpr uint32_t kTtlActiveWinMs  = 350U;
@@ -220,6 +220,8 @@ private:
     bool pwr_dirty_        = false;
     bool out_dirty_        = false;
     bool drdy_asserted_    = false;
+    uint8_t stc_p2_cmd_staged_ = 0U;
+    bool    stc_p2_staged_     = false;
     uint8_t tx_[kTxCapacity]{};
     lower_sample_t fifo_burst_buf_[LOWER_FIFO_MAX_BURST]{};
 

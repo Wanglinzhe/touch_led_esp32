@@ -43,6 +43,10 @@ typedef enum
     UI_CMD_ZERO_POSITION,       /* zero current active/1Vpp/TTL position to 0 */
     UI_CMD_RESET_AMP_STATS,     /* reset Lissajous min/max amplitude window */
     UI_CMD_EXIT_DEBUG,          /* return to Setup page: stop acquisition & power off DB15 rails */
+    UI_CMD_STC_P2_QUERY,        /* query STC32 P2.4-P2.7 current/EEPROM state */
+    UI_CMD_STC_P2_APPLY,        /* apply STC32 P2.4-P2.7 pins immediately (RAM) */
+    UI_CMD_STC_P2_SAVE,         /* apply & save STC32 P2.4-P2.7 to EEPROM */
+    UI_CMD_STC_P2_RESET,        /* restore default P24=H/P25=L/P26=H/P27=H & save */
 } lissajous_ui_cmd_kind_t;
 
 typedef struct
@@ -52,6 +56,7 @@ typedef struct
     uint16_t interp_1vpp;       /* 1Vpp CORDIC subdivision N (res = pitch / N) */
     uint16_t interp_ttl;        /* TTL subdivision N (res = pitch / 4 / N) */
     uint16_t pitch_nm;          /* grating pitch in nm (default 20000 = 20 um) */
+    uint8_t  stc_p2_mask;       /* bit0=P24, bit1=P25, bit2=P26(Q), bit3=P27(P) */
 } lissajous_ui_cmd_t;
 
 typedef struct
@@ -77,6 +82,7 @@ void lissajous_ui_submit_power(const lower_power_t *power, bool valid);
 void lissajous_ui_submit_telem(const lower_cordic_telem_t *telem, bool valid);
 void lissajous_ui_submit_encoder(const lower_encoder_t *encoder, bool valid);
 void lissajous_ui_submit_ttl_wave(const lower_ttl_wave_t *wave, bool valid);
+void lissajous_ui_submit_stc_p2(const lower_stc_p2_t *state, bool valid);
 void lissajous_ui_submit_link_state(bool online, uint8_t fw_version);
 
 /* Non-blocking dequeue of user touchscreen commands for the I2C host task. */

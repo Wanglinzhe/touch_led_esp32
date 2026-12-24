@@ -408,6 +408,42 @@ size_t lower_encode_ttl_wave(const lower_ttl_wave_t *wave, uint8_t *buffer, size
     return LOWER_TTL_WAVE_LEN;
 }
 
+lower_parse_result_t lower_parse_stc_p2(const uint8_t *buffer, size_t length,
+                                        lower_stc_p2_t *state)
+{
+    if ((buffer == NULL) || (state == NULL) || (length != LOWER_STC_P2_LEN))
+    {
+        return LOWER_PARSE_BAD_LENGTH;
+    }
+    if (!crc_matches(buffer, LOWER_STC_P2_LEN - 2U))
+    {
+        return LOWER_PARSE_BAD_CRC;
+    }
+    state->current_mask = buffer[0];
+    state->eeprom_mask  = buffer[1];
+    state->state        = buffer[2];
+    state->stc_status   = buffer[3];
+    state->ack_seq      = buffer[4];
+    state->active_port  = buffer[5];
+    return LOWER_PARSE_OK;
+}
+
+size_t lower_encode_stc_p2(const lower_stc_p2_t *state, uint8_t *buffer, size_t capacity)
+{
+    if ((state == NULL) || (buffer == NULL) || (capacity < LOWER_STC_P2_LEN))
+    {
+        return 0;
+    }
+    buffer[0] = state->current_mask;
+    buffer[1] = state->eeprom_mask;
+    buffer[2] = state->state;
+    buffer[3] = state->stc_status;
+    buffer[4] = state->ack_seq;
+    buffer[5] = state->active_port;
+    append_crc(buffer, LOWER_STC_P2_LEN - 2U);
+    return LOWER_STC_P2_LEN;
+}
+
 lower_parse_result_t lower_parse_cal_params(const uint8_t *buffer, size_t length,
                                             lower_cal_params_t *params)
 {

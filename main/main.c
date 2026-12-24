@@ -598,6 +598,7 @@ static void lower_register_task(void *arg)
                 lissajous_ui_submit_telem(NULL, false);
                 lissajous_ui_submit_encoder(NULL, false);
                 lissajous_ui_submit_ttl_wave(NULL, false);
+                lissajous_ui_submit_stc_p2(NULL, false);
                 enc_valid = false;
                 ttl_wave_valid = false;
                 vTaskDelay(pdMS_TO_TICKS(LOWER_RETRY_PERIOD_MS));
@@ -670,6 +671,43 @@ static void lower_register_task(void *arg)
                 else
                 {
                     ESP_LOGW(TAG, "CMD: read ser_cfg failed");
+                }
+            }
+            else if ((diag_ch == 'g') || (diag_ch == 'G'))
+            {
+                if (fw_version < 0x27U)
+                {
+                    ESP_LOGW(TAG, "CMD: STC_P2 requires FW >= 0x27 (got 0x%02X)", (unsigned)fw_version);
+                }
+                else
+                {
+                    lower_stc_p2_t p2 = {0};
+                    esp_err_t p2_ret = lower_i2c_link_write_stc_p2(
+                        LOWER_STC_P2_CMD_QUERY | LOWER_STC_P2_PORT_AUTO, STC_P2_DEFAULT_MASK);
+                    if (p2_ret == ESP_OK)
+                    {
+                        for (int attempt = 0; attempt < 15; ++attempt)
+                        {
+                            vTaskDelay(pdMS_TO_TICKS(15U));
+                            p2_ret = lower_i2c_link_read_stc_p2(&p2);
+                            if ((p2_ret != ESP_OK) || ((p2.state & LOWER_STC_P2_ST_BUSY) == 0U))
+                            {
+                                break;
+                            }
+                        }
+                    }
+                    if (p2_ret == ESP_OK)
+                    {
+                        ESP_LOGI(TAG, "STC_P2 cur=0x%02X ee=0x%02X st=0x%02X stc_st=0x%02X seq=%u port=J%u",
+                                 (unsigned)p2.current_mask, (unsigned)p2.eeprom_mask,
+                                 (unsigned)p2.state, (unsigned)p2.stc_status,
+                                 (unsigned)p2.ack_seq, p2.active_port ? 1U : 2U);
+                        lissajous_ui_submit_stc_p2(&p2, true);
+                    }
+                    else
+                    {
+                        ESP_LOGW(TAG, "STC_P2 query failed: %s", esp_err_to_name(p2_ret));
+                    }
                 }
             }
             else if ((diag_ch == 'i') || (diag_ch == 'I'))
@@ -843,6 +881,57 @@ static void lower_register_task(void *arg)
                 if (ret == ESP_OK)
                 {
                     next_telem_tick = 0;
+                }
+                break;
+            case UI_CMD_STC_P2_QUERY:
+            case UI_CMD_STC_P2_APPLY:
+            case UI_CMD_STC_P2_SAVE:
+            case UI_CMD_STC_P2_RESET:
+                if (fw_version >= 0x27U)
+                {
+                    const uint8_t p2_cmd =
+                        (cmd.kind == UI_CMD_STC_P2_QUERY) ? LOWER_STC_P2_CMD_QUERY :
+                        (cmd.kind == UI_CMD_STC_P2_APPLY) ? LOWER_STC_P2_CMD_APPLY :
+                        (cmd.kind == UI_CMD_STC_P2_SAVE)  ? LOWER_STC_P2_CMD_SAVE  :
+                                                            LOWER_STC_P2_CMD_RESET;
+                    lower_stc_p2_t p2 = {0};
+                    ret = lower_i2c_link_write_stc_p2(
+                        (uint8_t)(p2_cmd | LOWER_STC_P2_PORT_AUTO), cmd.stc_p2_mask);
+                    if (ret == ESP_OK)
+                    {
+                        for (int attempt = 0; attempt < 15; ++attempt)
+                        {
+                            vTaskDelay(pdMS_TO_TICKS(15U));
+                            ret = lower_i2c_link_read_stc_p2(&p2);
+                            if ((ret != ESP_OK) || ((p2.state & LOWER_STC_P2_ST_BUSY) == 0U))
+                            {
+                                break;
+                            }
+                        }
+                    }
+                    if (ret == ESP_OK)
+                    {
+                        lissajous_ui_submit_stc_p2(&p2, true);
+                        ESP_LOGI(TAG, "STC_P2 cmd=%u cur=0x%02X ee=0x%02X st=0x%02X stc_st=0x%02X port=J%u",
+                                 (unsigned)p2_cmd, (unsigned)p2.current_mask,
+                                 (unsigned)p2.eeprom_mask, (unsigned)p2.state,
+                                 (unsigned)p2.stc_status, p2.active_port ? 1U : 2U);
+                    }
+                    else if (ret == ESP_ERR_INVALID_CRC)
+                    {
+                        online = false;
+                        lissajous_ui_submit_link_state(false, 0);
+                    }
+                    else
+                    {
+                        p2.state = LOWER_STC_P2_ST_ERROR;
+                        lissajous_ui_submit_stc_p2(&p2, true);
+                    }
+                }
+                else
+                {
+                    lower_stc_p2_t p2 = { .state = LOWER_STC_P2_ST_UNSUPPORTED };
+                    lissajous_ui_submit_stc_p2(&p2, true);
                 }
                 break;
             default:

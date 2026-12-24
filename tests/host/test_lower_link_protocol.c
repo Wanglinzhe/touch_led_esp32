@@ -209,6 +209,24 @@ static void test_encoder_and_ttl_wave(void)
 
     buf[50] ^= 0x01U;
     CHECK(lower_parse_ttl_wave(buf, LOWER_TTL_WAVE_LEN, &tw_out) == LOWER_PARSE_BAD_CRC);
+
+    lower_stc_p2_t p2_in = {
+        .current_mask = 0x0DU,
+        .eeprom_mask  = 0x09U,
+        .state        = LOWER_STC_P2_ST_VALID | LOWER_STC_P2_ST_EEPROM_OK,
+        .stc_status   = 0x00U,
+        .ack_seq      = 5U,
+        .active_port  = 0U,
+    };
+    lower_stc_p2_t p2_out;
+    CHECK(LOWER_STC_P2_LEN == 8U);
+    CHECK(lower_encode_stc_p2(&p2_in, buf, sizeof(buf)) == LOWER_STC_P2_LEN);
+    CHECK(lower_parse_stc_p2(buf, LOWER_STC_P2_LEN, &p2_out) == LOWER_PARSE_OK);
+    CHECK(p2_out.current_mask == 0x0DU && p2_out.eeprom_mask == 0x09U &&
+          p2_out.state == p2_in.state && p2_out.ack_seq == 5U &&
+          p2_out.active_port == 0U);
+    buf[2] ^= 0x04U;
+    CHECK(lower_parse_stc_p2(buf, LOWER_STC_P2_LEN, &p2_out) == LOWER_PARSE_BAD_CRC);
 }
 
 int main(void)

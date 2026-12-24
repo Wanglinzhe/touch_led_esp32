@@ -84,6 +84,8 @@ void LowerBoardApp::setDefaults() {
 
     reg_ptr_       = 0U;
     burst_request_ = 1U;
+    stc_p2_cmd_staged_ = 0U;
+    stc_p2_staged_     = false;
 }
 
 void LowerBoardApp::init() {
@@ -891,6 +893,20 @@ void LowerBoardApp::applyPlainWriteByte(unsigned index, uint8_t value) {
             pitch_nm_ = (pitch_nm_staged_ < LOWER_PITCH_NM_MIN) ? LOWER_PITCH_NM_MIN : pitch_nm_staged_;
         }
         break;
+    case LOWER_REG_STC_P2:
+        stc_p2_cmd_staged_ = value;
+        stc_p2_staged_     = true;
+        break;
+    case LOWER_REG_STC_P2 + 1U:
+        if (stc_p2_staged_) {
+            stc_p2_staged_ = false;
+            const bool port_j1 = ((stc_p2_cmd_staged_ & LOWER_STC_P2_PORT_AUTO) != 0U)
+                ? ((work_mode_ & LOWER_MODE_TTL) == 0U)
+                : ((stc_p2_cmd_staged_ & LOWER_STC_P2_PORT_J1) != 0U);
+            const uint8_t cmd_code = stc_p2_cmd_staged_ & LOWER_STC_P2_CMD_MASK;
+            serial_.requestP2Cmd(cmd_code, value, port_j1);
+        }
+        break;
     case LOWER_REG_FIFO_DATA:
         burst_request_ = (value == 0U) ? 1U
                        : (value > LOWER_FIFO_MAX_BURST) ? static_cast<uint8_t>(LOWER_FIFO_MAX_BURST)
@@ -1089,6 +1105,8 @@ size_t LowerBoardApp::prepareInnerRead(uint8_t *dst, size_t max_len) {
     }
     case LOWER_REG_TTL_WAVE:
         return lower_encode_ttl_wave(&ttl_wave_, dst, max_len);
+    case LOWER_REG_STC_P2:
+        return serial_.encodeP2State(dst, max_len);
     case LOWER_REG_CAL_PARAMS:
         return calibrator_.encode(dst, max_len);
     case LOWER_REG_TUNNEL_RX:

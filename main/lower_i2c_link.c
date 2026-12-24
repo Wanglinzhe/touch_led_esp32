@@ -684,6 +684,28 @@ esp_err_t lower_i2c_link_read_ttl_wave(lower_ttl_wave_t *wave)
     return (result == LOWER_PARSE_OK) ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
 }
 
+esp_err_t lower_i2c_link_write_stc_p2(uint8_t cmd_flags, uint8_t mask)
+{
+    const uint8_t payload[2] = { cmd_flags, (uint8_t)(mask & 0x0FU) };
+    return lower_i2c_link_write_reg(LOWER_REG_STC_P2, payload, sizeof(payload));
+}
+
+esp_err_t lower_i2c_link_read_stc_p2(lower_stc_p2_t *state)
+{
+    uint8_t buffer[LOWER_STC_P2_LEN];
+    lower_parse_result_t result;
+
+    ESP_RETURN_ON_FALSE(state != NULL, ESP_ERR_INVALID_ARG, TAG, "stc_p2");
+    ESP_RETURN_ON_ERROR(lower_i2c_link_read_reg(LOWER_REG_STC_P2, buffer, sizeof(buffer)),
+                        TAG, "stc_p2");
+    result = lower_parse_stc_p2(buffer, sizeof(buffer), state);
+    if (result == LOWER_PARSE_BAD_CRC)
+    {
+        return ESP_ERR_INVALID_CRC;
+    }
+    return (result == LOWER_PARSE_OK) ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
+}
+
 esp_err_t lower_i2c_link_tunnel_send(const uint8_t *frame, size_t length)
 {
     return lower_i2c_link_write_reg(LOWER_REG_TUNNEL_TX, frame, length);

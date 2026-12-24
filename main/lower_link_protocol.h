@@ -61,6 +61,7 @@
 #define LOWER_REG_PITCH_NM          0x56U  /* u16 LE: grating pitch in nm (20000)       */
 #define LOWER_REG_CORDIC_TELEM      0x58U  /* LOWER_CORDIC_TELEM_LEN bytes (RO)     */
 #define LOWER_REG_TTL_WAVE          0x5AU  /* LOWER_TTL_WAVE_LEN bytes (RO)         */
+#define LOWER_REG_STC_P2            0x5CU  /* W:[cmd_flags,mask] R:LOWER_STC_P2_LEN */
 #define LOWER_REG_CAL_PARAMS        0x60U  /* LOWER_CAL_PARAMS_LEN bytes (RW)       */
 #define LOWER_REG_TUNNEL_TX         0x70U  /* write one legacy STC request frame    */
 #define LOWER_REG_TUNNEL_RX         0x71U  /* read [len] + legacy response frame    */
@@ -166,6 +167,21 @@ typedef enum
 #define LOWER_TTL_WAVE_Z_SEEN       (1U << 5)
 #define LOWER_TTL_WAVE_A_ACTIVE     (1U << 6)  /* Channel A toggling (>=2 transitions) */
 #define LOWER_TTL_WAVE_B_ACTIVE     (1U << 7)  /* Channel B toggling (>=2 transitions) */
+#define LOWER_STC_P2_LEN            8U   /* cur, ee, state, stc_st, ack_seq, port, crc16 */
+#define LOWER_STC_P2_CMD_MASK       0x0FU
+#define LOWER_STC_P2_CMD_QUERY      0x01U
+#define LOWER_STC_P2_CMD_APPLY      0x02U
+#define LOWER_STC_P2_CMD_SAVE       0x03U
+#define LOWER_STC_P2_CMD_RESET      0x04U
+#define LOWER_STC_P2_PORT_J1        (1U << 4)
+#define LOWER_STC_P2_PORT_AUTO      (1U << 5)
+#define LOWER_STC_P2_ST_VALID       (1U << 0)
+#define LOWER_STC_P2_ST_BUSY        (1U << 1)
+#define LOWER_STC_P2_ST_TIMEOUT     (1U << 2)
+#define LOWER_STC_P2_ST_EEPROM_OK   (1U << 3)
+#define LOWER_STC_P2_ST_EEPROM_SYNC (1U << 4)
+#define LOWER_STC_P2_ST_ERROR       (1U << 5)
+#define LOWER_STC_P2_ST_UNSUPPORTED (1U << 6)
 #define LOWER_CAL_PARAMS_LEN        12U  /* o_s, o_c, g_s, g_c, k_phi (i16), dac_scale (u16) */
 #define LOWER_CAL_Q14_ONE           16384
 #define LOWER_TUNNEL_RX_MAX_LEN     25U  /* [len] + 24-byte legacy response frame */
@@ -266,6 +282,16 @@ typedef struct
     uint8_t  z_bits[LOWER_TTL_WAVE_BYTES]; /* LSB-first bit-packed raw Channel Z waveform   */
 } lower_ttl_wave_t;
 
+typedef struct
+{
+    uint8_t current_mask;  /* bit0=P24(SWL1), bit1=P25(SWL2), bit2=P26(Q), bit3=P27(P) */
+    uint8_t eeprom_mask;   /* Last saved EEPROM P2 mask                                 */
+    uint8_t state;         /* LOWER_STC_P2_ST_* bitmask                                 */
+    uint8_t stc_status;    /* Last ADC_DEBUG_STATUS_* from STC32                        */
+    uint8_t ack_seq;       /* Incremented on completion or timeout                      */
+    uint8_t active_port;   /* 0 = J2 (USART3), 1 = J1 (USART1)                          */
+} lower_stc_p2_t;
+
 /*
  * Heydemann 5-parameter linear calibration (Q14 fixed point: 16384 = 1.0):
  *   s_cal = g_s * (s - o_s) / 16384
@@ -318,6 +344,8 @@ lower_parse_result_t lower_parse_cordic_telem(const uint8_t *buffer, size_t leng
                                               lower_cordic_telem_t *telem);
 lower_parse_result_t lower_parse_ttl_wave(const uint8_t *buffer, size_t length,
                                           lower_ttl_wave_t *wave);
+lower_parse_result_t lower_parse_stc_p2(const uint8_t *buffer, size_t length,
+                                        lower_stc_p2_t *state);
 lower_parse_result_t lower_parse_cal_params(const uint8_t *buffer, size_t length,
                                             lower_cal_params_t *params);
 
@@ -330,6 +358,7 @@ size_t lower_encode_encoder(const lower_encoder_t *encoder, uint8_t *buffer, siz
 size_t lower_encode_ser_stats(const lower_ser_stats_t *stats, uint8_t *buffer, size_t capacity);
 size_t lower_encode_cordic_telem(const lower_cordic_telem_t *telem, uint8_t *buffer, size_t capacity);
 size_t lower_encode_ttl_wave(const lower_ttl_wave_t *wave, uint8_t *buffer, size_t capacity);
+size_t lower_encode_stc_p2(const lower_stc_p2_t *state, uint8_t *buffer, size_t capacity);
 size_t lower_encode_cal_params(const lower_cal_params_t *params, uint8_t *buffer, size_t capacity);
 
 /*

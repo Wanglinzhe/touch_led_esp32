@@ -202,6 +202,44 @@ bool adc_debug_encode_get_diff_batch(uint8_t sequence,
                                 frame_length);
 }
 
+bool adc_debug_encode_get_p2_cfg(uint8_t sequence,
+                                 uint8_t *frame,
+                                 size_t capacity,
+                                 size_t *frame_length)
+{
+    uint8_t payload[ADC_DEBUG_REQUEST_PAYLOAD_LEN] = {0};
+
+    payload[0] = ADC_DEBUG_CMD_GET_P2_CFG;
+    return encode_payload_frame(ADC_DEBUG_TYPE_REQUEST,
+                                sequence,
+                                payload,
+                                ADC_DEBUG_REQUEST_PAYLOAD_LEN,
+                                frame,
+                                capacity,
+                                frame_length);
+}
+
+bool adc_debug_encode_set_p2_cfg(uint8_t sequence,
+                                 uint8_t p2_mask,
+                                 uint8_t action_flags,
+                                 uint8_t *frame,
+                                 size_t capacity,
+                                 size_t *frame_length)
+{
+    uint8_t payload[ADC_DEBUG_REQUEST_PAYLOAD_LEN] = {0};
+
+    payload[0] = ADC_DEBUG_CMD_SET_P2_CFG;
+    payload[1] = (uint8_t)(p2_mask & STC_P2_MASK_ALL);
+    payload[2] = action_flags;
+    return encode_payload_frame(ADC_DEBUG_TYPE_REQUEST,
+                                sequence,
+                                payload,
+                                ADC_DEBUG_REQUEST_PAYLOAD_LEN,
+                                frame,
+                                capacity,
+                                frame_length);
+}
+
 static void parser_reset(adc_debug_parser_t *parser)
 {
     parser->state = PARSER_WAIT_SYNC0;
@@ -308,7 +346,14 @@ bool adc_debug_parser_feed(adc_debug_parser_t *parser,
         response->sequence = parser->header[2];
         response->status = parser->payload[0];
         response->command = parser->payload[1];
-        if (response->command == ADC_DEBUG_CMD_GET_DIFF_BATCH)
+        if ((response->command == ADC_DEBUG_CMD_GET_P2_CFG) ||
+            (response->command == ADC_DEBUG_CMD_SET_P2_CFG))
+        {
+            response->p2_mask        = (uint8_t)(parser->payload[2] & STC_P2_MASK_ALL);
+            response->p2_flags       = parser->payload[3];
+            response->p2_eeprom_mask = (uint8_t)(parser->payload[4] & STC_P2_MASK_ALL);
+        }
+        else if (response->command == ADC_DEBUG_CMD_GET_DIFF_BATCH)
         {
             uint8_t count = parser->payload[2];
             uint8_t k;
@@ -478,11 +523,51 @@ bool adc_debug_protocol_self_test(void)
             break;
         }
     }
+    if (!((index < frame_length) &&
+          (response.command == ADC_DEBUG_CMD_GET_DIFF_BATCH) &&
+          (response.diff_count == 3U) &&
+          (response.sample_id == 0x5AU) &&
+          (response.sin_diff[0] == 300) && (response.cos_diff[0] == -300) &&
+          (response.sin_diff[1] == 600) && (response.cos_diff[1] == 100) &&
+          (response.sin_diff[2] == -600) && (response.cos_diff[2] == 0)))
+    {
+        return false;
+    }
+
+    if (!adc_debug_encode_get_p2_cfg(11U, request_frame, sizeof(request_frame), &request_length) ||
+        (request_length != 16U) ||
+        !adc_debug_encode_set_p2_cfg(12U, STC_P2_SWL_APC | STC_P2_BIT_P_POL,
+                                     ADC_DEBUG_P2_ACT_SAVE_EEPROM,
+                                     request_frame, sizeof(request_frame), &request_length) ||
+        (request_length != 16U))
+    {
+        return false;
+    }
+
+    memset(plain, 0, sizeof(plain));
+    plain[0] = ADC_DEBUG_STATUS_OK;
+    plain[1] = ADC_DEBUG_CMD_SET_P2_CFG;
+    plain[2] = STC_P2_SWL_APC | STC_P2_BIT_P_POL;
+    plain[3] = ADC_DEBUG_P2_FLAG_EEPROM_VALID | ADC_DEBUG_P2_FLAG_EEPROM_SYNC;
+    plain[4] = STC_P2_SWL_APC | STC_P2_BIT_P_POL;
+    if (!encode_payload_frame(ADC_DEBUG_TYPE_RESPONSE, 12U, plain, ADC_DEBUG_RESPONSE_PAYLOAD_LEN,
+                              frame, sizeof(frame), &frame_length))
+    {
+        return false;
+    }
+    adc_debug_parser_init(&parser);
+    memset(&response, 0, sizeof(response));
+    for (index = 0; index < frame_length; index++)
+    {
+        if (adc_debug_parser_feed(&parser, frame[index], &response))
+        {
+            break;
+        }
+    }
     return (index < frame_length) &&
-           (response.command == ADC_DEBUG_CMD_GET_DIFF_BATCH) &&
-           (response.diff_count == 3U) &&
-           (response.sample_id == 0x5AU) &&
-           (response.sin_diff[0] == 300) && (response.cos_diff[0] == -300) &&
-           (response.sin_diff[1] == 600) && (response.cos_diff[1] == 100) &&
-           (response.sin_diff[2] == -600) && (response.cos_diff[2] == 0);
+           (response.command == ADC_DEBUG_CMD_SET_P2_CFG) &&
+           (response.status == ADC_DEBUG_STATUS_OK) &&
+           (response.p2_mask == (STC_P2_SWL_APC | STC_P2_BIT_P_POL)) &&
+           (response.p2_flags == (ADC_DEBUG_P2_FLAG_EEPROM_VALID | ADC_DEBUG_P2_FLAG_EEPROM_SYNC)) &&
+           (response.p2_eeprom_mask == (STC_P2_SWL_APC | STC_P2_BIT_P_POL));
 }
