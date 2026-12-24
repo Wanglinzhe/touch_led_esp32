@@ -152,6 +152,9 @@ static QueueHandle_t s_event_queue;
 static QueueHandle_t s_cmd_queue;
 static volatile bool s_acquiring = false;
 static volatile bool s_debug_entered = false;
+static volatile uint32_t s_ui_timer_ticks = 0U;
+static lissajous_touch_diag_t s_touch_diag;
+static uint8_t s_touch_consec_err = 0U;
 static bool s_trace_gap_pending = false;
 static lissajous_ui_config_t s_config;
 
@@ -1333,6 +1336,9 @@ static void update_z_widgets(bool ttl, uint32_t now_ms)
 
 static void update_telem_widgets(void)
 {
+    if (!s_debug_entered) {
+        return;
+    }
     const uint32_t now_ms = plot_now_ms();
     const bool ttl = is_ttl_mode();
 
@@ -2439,6 +2445,44 @@ static void create_ui(void)
     refresh_p2_page();
 }
 
+static esp_err_t ui_custom_touch_read(esp_lcd_touch_handle_t tp,
+                                      esp_lcd_touch_point_data_t *points,
+                                      uint8_t *count, uint8_t max_count,
+                                      void *user_ctx)
+{
+    (void)user_ctx;
+    esp_err_t err = esp_lcd_touch_read_data(tp);
+    if (err != ESP_OK) {
+        *count = 0U;
+        s_touch_diag.read_err++;
+        s_touch_diag.pressed = false;
+        s_touch_consec_err++;
+        if (s_touch_consec_err >= 8U) {
+            s_touch_consec_err = 0U;
+            ESP_LOGW(TAG, "GT911 read failed 8x (%s), resetting touch", esp_err_to_name(err));
+            (void)waveshare_touch_hw_reset(s_touch_diag.i2c_addr ? s_touch_diag.i2c_addr : 0x5DU);
+            s_touch_diag.recover_cnt++;
+        }
+        return err;
+    }
+
+    s_touch_consec_err = 0U;
+    s_touch_diag.read_ok++;
+    esp_err_t gret = esp_lcd_touch_get_data(tp, points, count, max_count);
+    if ((gret == ESP_OK) && (*count > 0U)) {
+        s_touch_diag.last_x = (int16_t)points[0].x;
+        s_touch_diag.last_y = (int16_t)points[0].y;
+        if (!s_touch_diag.pressed) {
+            s_touch_diag.press_cnt++;
+            ESP_LOGI(TAG, "TOUCH down (%d,%d)", (int)points[0].x, (int)points[0].y);
+        }
+        s_touch_diag.pressed = true;
+    } else {
+        s_touch_diag.pressed = false;
+    }
+    return gret;
+}
+
 static void ui_timer_cb(lv_timer_t *timer)
 {
     ui_event_t event;
@@ -2449,6 +2493,7 @@ static void ui_timer_cb(lv_timer_t *timer)
     bool telem_dirty = false;
 
     (void)timer;
+    s_ui_timer_ticks++;
     while (xQueueReceive(s_event_queue, &event, 0) == pdTRUE) {
         if (event.break_trace) {
             s_has_previous_point = false;
@@ -2658,12 +2703,17 @@ esp_err_t lissajous_ui_init(esp_lcd_panel_handle_t panel_handle,
         return ESP_FAIL;
     }
 
+    memset(&s_touch_diag, 0, sizeof(s_touch_diag));
+    s_touch_diag.i2c_addr = waveshare_touch_get_i2c_addr();
+    s_touch_consec_err = 0U;
     if (touch_handle != NULL) {
         esp_lv_adapter_touch_config_t touch_config =
             ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(s_display, touch_handle);
+        touch_config.callbacks.custom_touch_read = ui_custom_touch_read;
         if (esp_lv_adapter_register_touch(&touch_config) == NULL) {
             return ESP_FAIL;
         }
+        s_touch_diag.registered = true;
     }
 
     /* Build the dark UI and opaque #081020 boot splash BEFORE starting the LVGL
@@ -3064,4 +3114,13 @@ bool lissajous_ui_request_exit_debug(void)
     }
     esp_lv_adapter_unlock();
     return true;
+}
+
+void lissajous_ui_get_touch_diag(lissajous_touch_diag_t *out)
+{
+    if (out == NULL) {
+        return;
+    }
+    *out = s_touch_diag;
+    out->ui_timer_ticks = s_ui_timer_ticks;
 }

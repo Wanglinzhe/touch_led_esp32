@@ -11,9 +11,12 @@
 #include "esp_lcd_touch_gt911.h"
 #include "esp_log.h"
 #include "esp_rom_sys.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 static const char *TAG = "lcd_port";
 static bool s_i2c_ready = false;
+static uint8_t s_touch_i2c_addr = 0U;
 
 #define CH422G_MODE_REG             0x24
 #define CH422G_OUTPUT_REG           0x38
@@ -31,12 +34,49 @@ static bool s_i2c_ready = false;
 static uint8_t s_exio_output = CH422G_BIT_TP_RST |
                                CH422G_BIT_LCD_RST | CH422G_BIT_SD_CS;
 
+static void i2c_bus_recover_if_stuck(void)
+{
+    const gpio_config_t od_conf = {
+        .pin_bit_mask = (1ULL << I2C_MASTER_SDA_IO) | (1ULL << I2C_MASTER_SCL_IO),
+        .mode = GPIO_MODE_INPUT_OUTPUT_OD,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    (void)gpio_config(&od_conf);
+    (void)gpio_set_level(I2C_MASTER_SDA_IO, 1);
+    (void)gpio_set_level(I2C_MASTER_SCL_IO, 1);
+    esp_rom_delay_us(10);
+
+    if (gpio_get_level(I2C_MASTER_SDA_IO) == 0) {
+        ESP_LOGW(TAG, "I2C0 SDA held low before init, issuing 9-clock bus recovery");
+        for (int i = 0; i < 9; ++i) {
+            (void)gpio_set_level(I2C_MASTER_SCL_IO, 0);
+            esp_rom_delay_us(5);
+            (void)gpio_set_level(I2C_MASTER_SCL_IO, 1);
+            esp_rom_delay_us(5);
+            if (gpio_get_level(I2C_MASTER_SDA_IO) != 0) {
+                break;
+            }
+        }
+        /* Generate STOP condition: SDA low -> SCL high -> SDA high */
+        (void)gpio_set_level(I2C_MASTER_SDA_IO, 0);
+        esp_rom_delay_us(5);
+        (void)gpio_set_level(I2C_MASTER_SCL_IO, 1);
+        esp_rom_delay_us(5);
+        (void)gpio_set_level(I2C_MASTER_SDA_IO, 1);
+        esp_rom_delay_us(5);
+    }
+}
+
 #if CONFIG_EXAMPLE_LCD_TOUCH_CONTROLLER_GT911
 static esp_err_t i2c_master_init_if_needed(void)
 {
     if (s_i2c_ready) {
         return ESP_OK;
     }
+
+    i2c_bus_recover_if_stuck();
 
     const i2c_config_t i2c_conf = {
         .mode = I2C_MODE_MASTER,
@@ -118,26 +158,75 @@ static esp_err_t waveshare_lcd_release_reset(void)
     return ESP_OK;
 }
 
-static esp_err_t waveshare_esp32_s3_touch_reset(void)
+esp_err_t waveshare_touch_hw_reset(uint8_t target_addr)
 {
-    esp_err_t ret = touch_reset_gpio_init();
+    esp_err_t ret = i2c_master_init_if_needed();
     if (ret != ESP_OK) {
         return ret;
     }
+    ret = ch422g_init_for_output();
+    if (ret != ESP_OK) {
+        return ret;
+    }
+
+    const uint32_t int_level = (target_addr == ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS_BACKUP) ? 1U : 0U;
+    ret = touch_reset_gpio_init();
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    (void)gpio_set_level(EXAMPLE_TOUCH_RESET_GPIO, int_level);
 
     ret = ch422g_write_output((uint8_t)(s_exio_output & ~CH422G_BIT_TP_RST));
     if (ret != ESP_OK) {
         return ret;
     }
-    esp_rom_delay_us(10 * 1000);
-    gpio_set_level(EXAMPLE_TOUCH_RESET_GPIO, 0);
-    esp_rom_delay_us(100 * 1000);
+    vTaskDelay(pdMS_TO_TICKS(15));
+    (void)gpio_set_level(EXAMPLE_TOUCH_RESET_GPIO, int_level);
+    vTaskDelay(pdMS_TO_TICKS(5));
+
     ret = ch422g_write_output((uint8_t)(s_exio_output | CH422G_BIT_TP_RST));
     if (ret != ESP_OK) {
         return ret;
     }
-    esp_rom_delay_us(200 * 1000);
+    /* Wait for GT911 to latch its I2C address from INT (GPIO4). */
+    vTaskDelay(pdMS_TO_TICKS(10));
+
+    /* Release GPIO4 to floating input so ESP32 never fights GT911 push-pull INT output. */
+    const gpio_config_t int_input_conf = {
+        .pin_bit_mask = GPIO_INPUT_PIN_SEL,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    (void)gpio_config(&int_input_conf);
+
+    /* Wait for GT911 firmware startup before I2C transactions. */
+    vTaskDelay(pdMS_TO_TICKS(60));
     return ESP_OK;
+}
+
+uint8_t waveshare_touch_get_i2c_addr(void)
+{
+    return s_touch_i2c_addr;
+}
+
+esp_err_t waveshare_i2c_probe_addr(uint8_t addr_7bit)
+{
+    esp_err_t ret = i2c_master_init_if_needed();
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    i2c_cmd_handle_t cmd = i2c_cmd_link_create();
+    if (cmd == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+    (void)i2c_master_start(cmd);
+    (void)i2c_master_write_byte(cmd, (uint8_t)((addr_7bit << 1) | I2C_MASTER_WRITE), true);
+    (void)i2c_master_stop(cmd);
+    ret = i2c_master_cmd_begin(I2C_MASTER_NUM, cmd, pdMS_TO_TICKS(20));
+    i2c_cmd_link_delete(cmd);
+    return ret;
 }
 #endif
 
@@ -196,7 +285,7 @@ esp_err_t waveshare_rgb_lcd_backlight_on(void)
     if (ret != ESP_OK) {
         return ret;
     }
-    return ch422g_write_output((uint8_t)(s_exio_output | CH422G_BIT_DISP | CH422G_BIT_LCD_RST));
+    return ch422g_write_output((uint8_t)(s_exio_output | CH422G_BIT_DISP | CH422G_BIT_LCD_RST | CH422G_BIT_TP_RST));
 }
 
 esp_err_t waveshare_esp32_s3_rgb_lcd_init(esp_lv_adapter_tear_avoid_mode_t tear_mode,
@@ -290,26 +379,19 @@ esp_err_t waveshare_esp32_s3_rgb_lcd_init(esp_lv_adapter_tear_avoid_mode_t tear_
     }
 
 #if CONFIG_EXAMPLE_LCD_TOUCH_CONTROLLER_GT911
+    s_touch_i2c_addr = 0U;
+    *touch_handle = NULL;
+
     ret = i2c_master_init_if_needed();
-    if (ret == ESP_OK) {
-        ret = waveshare_esp32_s3_touch_reset();
-    }
     if (ret != ESP_OK) {
-        ESP_LOGW(TAG, "touch reset skipped: %s", esp_err_to_name(ret));
+        ESP_LOGW(TAG, "touch I2C init skipped: %s", esp_err_to_name(ret));
         return ESP_OK;
     }
 
-    esp_lcd_panel_io_handle_t tp_io_handle = NULL;
-    esp_lcd_panel_io_i2c_config_t tp_io_config = ESP_LCD_TOUCH_IO_I2C_GT911_CONFIG();
-    tp_io_config.scl_speed_hz = 0;
-    ESP_LOGI(TAG, "Initialize I2C panel IO");
-    ret = esp_lcd_new_panel_io_i2c((esp_lcd_i2c_bus_handle_t)I2C_MASTER_NUM, &tp_io_config, &tp_io_handle);
-    if (ret != ESP_OK) {
-        ESP_LOGW(TAG, "touch IO skipped: %s", esp_err_to_name(ret));
-        return ESP_OK;
-    }
-
-    ESP_LOGI(TAG, "Initialize touch controller GT911");
+    static const uint8_t k_gt911_addrs[2] = {
+        ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS,
+        ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS_BACKUP,
+    };
     const esp_lcd_touch_config_t tp_cfg = {
         .x_max = EXAMPLE_LCD_H_RES,
         .y_max = EXAMPLE_LCD_V_RES,
@@ -325,10 +407,41 @@ esp_err_t waveshare_esp32_s3_rgb_lcd_init(esp_lv_adapter_tear_avoid_mode_t tear_
             .mirror_y = 0,
         },
     };
-    ret = esp_lcd_touch_new_i2c_gt911(tp_io_handle, &tp_cfg, touch_handle);
-    if (ret != ESP_OK) {
-        ESP_LOGW(TAG, "GT911 skipped: %s", esp_err_to_name(ret));
-        *touch_handle = NULL;
+
+    for (int attempt = 1; attempt <= 3 && *touch_handle == NULL; ++attempt) {
+        ret = waveshare_touch_hw_reset(ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS);
+        if (ret != ESP_OK) {
+            ESP_LOGW(TAG, "touch reset attempt %d failed: %s", attempt, esp_err_to_name(ret));
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
+        for (size_t i = 0U; i < sizeof(k_gt911_addrs); ++i) {
+            const uint8_t cand_addr = k_gt911_addrs[i];
+            esp_lcd_panel_io_handle_t tp_io_handle = NULL;
+            esp_lcd_panel_io_i2c_config_t tp_io_config = ESP_LCD_TOUCH_IO_I2C_GT911_CONFIG();
+            tp_io_config.dev_addr = cand_addr;
+            tp_io_config.scl_speed_hz = 0;
+            ret = esp_lcd_new_panel_io_i2c((esp_lcd_i2c_bus_handle_t)I2C_MASTER_NUM,
+                                           &tp_io_config, &tp_io_handle);
+            if (ret != ESP_OK) {
+                continue;
+            }
+            ret = esp_lcd_touch_new_i2c_gt911(tp_io_handle, &tp_cfg, touch_handle);
+            if (ret == ESP_OK && *touch_handle != NULL) {
+                s_touch_i2c_addr = cand_addr;
+                ESP_LOGI(TAG, "GT911 ready at I2C 0x%02X (attempt %d)", (unsigned)cand_addr, attempt);
+                break;
+            }
+            (void)esp_lcd_panel_io_del(tp_io_handle);
+            tp_io_handle = NULL;
+            *touch_handle = NULL;
+        }
+        if (*touch_handle == NULL) {
+            vTaskDelay(pdMS_TO_TICKS(50));
+        }
+    }
+    if (*touch_handle == NULL) {
+        ESP_LOGW(TAG, "GT911 unavailable after 3 attempts");
     }
 #endif
 

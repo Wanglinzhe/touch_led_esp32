@@ -722,6 +722,28 @@ static void lower_register_task(void *arg)
                     }
                 }
             }
+            else if ((diag_ch == 't') || (diag_ch == 'T'))
+            {
+                static const uint8_t k_addrs[] = { 0x14U, 0x24U, 0x38U, 0x42U, 0x5DU };
+                bool ack_5d = false, ack_14 = false;
+                ESP_LOGI(TAG, "I2C0 probe:");
+                for (size_t k = 0U; k < (sizeof(k_addrs) / sizeof(k_addrs[0])); ++k)
+                {
+                    const uint8_t a = k_addrs[k];
+                    const esp_err_t pr = waveshare_i2c_probe_addr(a);
+                    ESP_LOGI(TAG, "  0x%02X: %s", (unsigned)a, (pr == ESP_OK) ? "ACK" : esp_err_to_name(pr));
+                    if (a == 0x5DU && pr == ESP_OK) { ack_5d = true; }
+                    if (a == 0x14U && pr == ESP_OK) { ack_14 = true; }
+                }
+                if (!ack_5d && !ack_14)
+                {
+                    ESP_LOGW(TAG, "GT911 missing (0x5D/0x14 NACK), issuing HW reset...");
+                    (void)waveshare_touch_hw_reset(0x5DU);
+                    ESP_LOGI(TAG, "  re-probe 0x5D: %s, 0x14: %s",
+                             (waveshare_i2c_probe_addr(0x5DU) == ESP_OK) ? "ACK" : "NACK",
+                             (waveshare_i2c_probe_addr(0x14U) == ESP_OK) ? "ACK" : "NACK");
+                }
+            }
             else if ((diag_ch == 'i') || (diag_ch == 'I'))
             {
                 uint8_t io_st = 0U;
@@ -791,6 +813,16 @@ static void lower_register_task(void *arg)
                                       &last_telem, telem_valid, &last_enc, enc_valid,
                                       &last_sample, sample_valid,
                                       response_count, bus_error_count, crc_error_count, gap_count);
+                {
+                    lissajous_touch_diag_t td;
+                    lissajous_ui_get_touch_diag(&td);
+                    ESP_LOGI(TAG, "TOUCH reg=%u addr=0x%02X ok=%" PRIu32 " err=%" PRIu32 " rec=%" PRIu32
+                             " press=%" PRIu32 " last=(%d,%d) p=%u ui_ticks=%" PRIu32,
+                             td.registered ? 1U : 0U, (unsigned)td.i2c_addr,
+                             td.read_ok, td.read_err, td.recover_cnt,
+                             td.press_cnt, (int)td.last_x, (int)td.last_y,
+                             td.pressed ? 1U : 0U, td.ui_timer_ticks);
+                }
             }
         }
 #endif
@@ -955,11 +987,11 @@ static void lower_register_task(void *arg)
             continue;
         }
 
-        /* Poll telemetry & encoder every 50 ms in BOTH RUN and IDLE for responsive ZERO LED */
+        /* Poll telemetry & encoder every 50 ms on Debug view (RUN/IDLE), 250 ms on Setup */
         if ((fw_version >= 0x22U) && (xTaskGetTickCount() >= next_telem_tick))
         {
             lower_cordic_telem_t telem;
-            const uint32_t period_ms = LOWER_TELEM_PERIOD_MS;
+            const uint32_t period_ms = (acquiring || lissajous_ui_is_debug_entered()) ? LOWER_TELEM_PERIOD_MS : 250U;
             next_telem_tick = xTaskGetTickCount() + pdMS_TO_TICKS(period_ms);
             ret = lower_i2c_link_read_cordic_telem(&telem);
             if (ret == ESP_OK)
@@ -1034,6 +1066,16 @@ static void lower_register_task(void *arg)
                                       &last_telem, telem_valid, &last_enc, enc_valid,
                                       &last_sample, sample_valid,
                                       response_count, bus_error_count, crc_error_count, gap_count);
+                {
+                    lissajous_touch_diag_t td;
+                    lissajous_ui_get_touch_diag(&td);
+                    ESP_LOGI(TAG, "TOUCH reg=%u addr=0x%02X ok=%" PRIu32 " err=%" PRIu32 " rec=%" PRIu32
+                             " press=%" PRIu32 " last=(%d,%d) p=%u ui_ticks=%" PRIu32,
+                             td.registered ? 1U : 0U, (unsigned)td.i2c_addr,
+                             td.read_ok, td.read_err, td.recover_cnt,
+                             td.press_cnt, (int)td.last_x, (int)td.last_y,
+                             td.pressed ? 1U : 0U, td.ui_timer_ticks);
+                }
             }
             vTaskDelay(pdMS_TO_TICKS(LOWER_POLL_PERIOD_MS));
             continue;

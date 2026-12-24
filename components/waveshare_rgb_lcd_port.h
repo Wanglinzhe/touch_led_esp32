@@ -76,4 +76,9 @@ esp_err_t waveshare_rgb_lcd_backlight_off(void);
 /* Installs I2C0 (GPIO8/9, shared by GT911, CH422G and external devices) once. */
 esp_err_t waveshare_i2c_bus_init(void);
 
+/* Hardware-resets GT911 via CH422G TP_RST + GPIO4 INT latch, then releases GPIO4. */
+esp_err_t waveshare_touch_hw_reset(uint8_t target_addr);
+uint8_t waveshare_touch_get_i2c_addr(void);
+esp_err_t waveshare_i2c_probe_addr(uint8_t addr_7bit);
+
 #endif

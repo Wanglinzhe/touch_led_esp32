@@ -101,4 +101,20 @@ bool lissajous_ui_request_select_mode(bool ttl_mode);
 bool lissajous_ui_request_enter_debug(void);
 bool lissajous_ui_request_exit_debug(void);
 
+typedef struct
+{
+    bool     registered;
+    uint8_t  i2c_addr;
+    uint32_t read_ok;
+    uint32_t read_err;
+    uint32_t press_cnt;
+    uint32_t recover_cnt;
+    int16_t  last_x;
+    int16_t  last_y;
+    bool     pressed;
+    uint32_t ui_timer_ticks;
+} lissajous_touch_diag_t;
+
+void lissajous_ui_get_touch_diag(lissajous_touch_diag_t *out);
+
 #endif
