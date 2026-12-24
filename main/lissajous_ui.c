@@ -42,14 +42,14 @@
 #define LISSAJOUS_EDGE_1VPP_UV       1500000
 #define LISSAJOUS_EDGE_TTL_UV        1500000
 
-/* Dot-mode sliding persistence: 1Vpp = 2 s, TTL = 60 s (1 min) */
-#define PLOT_PERSIST_1VPP_MS         2000U
-#define PLOT_FADE_MID_1VPP_MS        700U
-#define PLOT_FADE_OLD_1VPP_MS        1500U
+/* Dot-mode sliding persistence: 1Vpp = 0.5 s, TTL = 60 s (1 min) */
+#define PLOT_PERSIST_1VPP_MS         500U
+#define PLOT_FADE_MID_1VPP_MS        175U
+#define PLOT_FADE_OLD_1VPP_MS        375U
 #define PLOT_PERSIST_TTL_MS          60000U
 #define PLOT_FADE_MID_TTL_MS         20000U
 #define PLOT_FADE_OLD_TTL_MS         45000U
-#define PLOT_SWEEP_ROWS_PER_TICK     38U
+#define PLOT_SWEEP_ROWS_PER_TICK     76U
 
 #define UI_REFRESH_PERIOD_MS         20U
 #define UI_EVENT_QUEUE_LENGTH        128U
@@ -406,7 +406,7 @@ static void draw_plot_background(void)
     draw_canvas_line(s_canvas, lv_color_hex(0x203854), 2, b_left, 2);
     draw_canvas_line(s_canvas, lv_color_hex(0x203854), 2, b_right, 2);
 
-    /* Snapshot clean background so expired (1Vpp 2 s / TTL 60 s) dots restore axes & rings cleanly */
+    /* Snapshot clean background so expired (1Vpp 0.5 s / TTL 60 s) dots restore axes & rings cleanly */
     if (s_plot_bg_buf != NULL) {
         memcpy(s_plot_bg_buf, s_canvas_buffer, PLOT_WIDTH * PLOT_HEIGHT * sizeof(lv_color_t));
     }
@@ -501,7 +501,7 @@ static void draw_live_cursor(lv_point_t pt)
     s_has_live_cursor = true;
 }
 
-/* Dot-mode Lissajous plotting: stamps a crisp 5-pixel dot with expiry timestamp (1Vpp 2 s / TTL 60 s). */
+/* Dot-mode Lissajous plotting: stamps a crisp 5-pixel dot with expiry timestamp (1Vpp 0.5 s / TTL 60 s). */
 static void draw_sample(const lissajous_sample_t *sample, uint32_t now_ms)
 {
     static const int8_t k_dot[5][2] = {
@@ -530,7 +530,7 @@ static void draw_sample(const lissajous_sample_t *sample, uint32_t now_ms)
     s_has_previous_point = true;
 }
 
-/* Incremental background sweep: expires dots (1Vpp 2 s / TTL 60 s) and applies gentle persistence fade. */
+/* Incremental background sweep: expires dots (1Vpp 0.5 s / TTL 60 s) and applies gentle persistence fade. */
 static bool sweep_expired_dots(uint32_t now_ms)
 {
     if ((s_plot_ts_ms == NULL) || (s_plot_bg_buf == NULL)) {
