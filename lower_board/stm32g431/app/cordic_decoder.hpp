@@ -48,6 +48,8 @@ public:
         uint32_t amp_window_samples;  /* Peak-to-peak refresh window (25000 = 0.5 s)  */
         uint32_t idle_timeout_samples;/* Motion stop timeout (2500 = 50 ms @ 50 kHz)  */
         uint8_t  vpp_iir_shift;       /* IIR alpha = 1 / 2^shift (5 @ 50kHz, 2 @ 50Hz)*/
+        uint16_t vpp_comp_thresh_mv;  /* Apply additive comp only when raw vpp >= thresh (0 = off) */
+        uint16_t vpp_comp_add_mv;     /* Additive comp in vpp units (TTL: 2*150=300mV -> +0.15V R) */
     };
 
     static constexpr int32_t  kDirHysteresisQ31 = (1 << 24); /* 1/256 cycle (~1.4 deg) */
@@ -65,7 +67,9 @@ public:
             7800,     /* ~95% of +-8192 14-bit span     */
             25000U,   /* 0.5 s @ 50 kHz                 */
             2500U,    /* 50 ms @ 50 kHz                 */
-            5U        /* alpha = 1/32 (~0.64 ms @ 50kHz)*/
+            5U,       /* alpha = 1/32 (~0.64 ms @ 50kHz)*/
+            0U,       /* No offset compensation in 1Vpp */
+            0U        /* No offset compensation in 1Vpp */
         };
     }
 
@@ -86,7 +90,9 @@ public:
             3900,     /* ~95% of +-4095 12-bit diff     */
             500U,     /* 0.5 s @ 1 ms smoothed tick     */
             50U,      /* 50 ms @ 1 ms tick              */
-            3U        /* alpha = 1/8 (~8 ms IIR)        */
+            3U,       /* alpha = 1/8 (~8 ms IIR)        */
+            800U,     /* Gate: raw R >= 400 mV (0.40 V) -> 2*400 = 800 mVpp */
+            300U      /* Comp: +150 mV (+0.15 V) on R   -> 2*150 = 300 mVpp */
         };
     }
 
@@ -164,7 +170,7 @@ public:
         hal.cordicPhaseModulus(cos_val, sin_val, phase_q31, radius);
 
         radius_counts_ = radius;
-        const uint16_t inst_vpp_mv = radiusToVppMv(radius);
+        const uint16_t inst_vpp_mv = applyAmplitudeComp(radiusToVppMv(radius));
 
         /* Rate-matched IIR smoothing (alpha = 1/2^vpp_iir_shift) for steady yet responsive readout */
         if (vpp_iir_q8_ == 0U) {
@@ -250,7 +256,7 @@ public:
      */
     void updateAmplitudeFromRadius(uint16_t radius_counts, bool clipped) {
         radius_counts_ = radius_counts;
-        const uint16_t inst_vpp_mv = radiusToVppMv(radius_counts);
+        const uint16_t inst_vpp_mv = applyAmplitudeComp(radiusToVppMv(radius_counts));
         if (vpp_iir_q8_ == 0U) {
             vpp_iir_q8_ = static_cast<uint32_t>(inst_vpp_mv) << 8U;
         } else {
@@ -400,6 +406,16 @@ public:
         const uint64_t mv = (static_cast<uint64_t>(radius_counts) *
                              static_cast<uint64_t>(radius_to_mv_q16_) + 32768ULL) >> 16U;
         return (mv > 65535ULL) ? 65535U : static_cast<uint16_t>(mv);
+    }
+
+    /** Apply conditional additive amplitude compensation (0 when raw_vpp_mv < threshold). */
+    uint16_t applyAmplitudeComp(uint16_t raw_vpp_mv) const {
+        if ((cfg_.vpp_comp_add_mv == 0U) || (raw_vpp_mv < cfg_.vpp_comp_thresh_mv)) {
+            return raw_vpp_mv;
+        }
+        const uint32_t comp = static_cast<uint32_t>(raw_vpp_mv) +
+                              static_cast<uint32_t>(cfg_.vpp_comp_add_mv);
+        return (comp > 65535U) ? 65535U : static_cast<uint16_t>(comp);
     }
 
     /** Convert peak-to-peak ADC span (max - min) to input-referred mVpp (Q16 fixed-point). */
