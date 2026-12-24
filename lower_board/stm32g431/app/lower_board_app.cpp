@@ -42,6 +42,21 @@ void LowerBoardApp::setDefaults() {
     ttl_rate_prev_ms_  = 0U;
     ttl_rate_primed_   = false;
     ttl_edge_rate_hz_  = 0U;
+    vel_edges_s_       = 0;
+    std::memset(ttl_cnt_hist_, 0, sizeof(ttl_cnt_hist_));
+    ttl_hist_idx_      = 0U;
+    ttl_hist_primed_   = false;
+    ttl_sim_phase_u16_ = 0U;
+    ttl_pair_r0_       = 0U;
+    ttl_pair_ph0_      = 0U;
+    ttl_pair_staged_   = false;
+    std::memset(&ttl_wave_, 0, sizeof(ttl_wave_));
+    std::memset(stc_win_sum_, 0, sizeof(stc_win_sum_));
+    std::memset(stc_win_cnt_, 0, sizeof(stc_win_cnt_));
+    stc_win_total_sum_ = 0ULL;
+    stc_win_total_cnt_ = 0U;
+    stc_win_idx_       = 0U;
+    stc_win_clipped_   = false;
 
     cordic_.reset();
     stc_cordic_.reset();
@@ -90,10 +105,18 @@ void LowerBoardApp::resetAccumulator() {
     acc_[0] = 0;
     acc_[1] = 0;
     acc_count_ = 0U;
+    polar_staged_ = false;
+    ttl_pair_staged_ = false;
 }
 
 void LowerBoardApp::updateDrdy() {
-    const uint32_t threshold = (drdy_th_ == 0U) ? 1U : drdy_th_;
+    uint32_t threshold = (drdy_th_ == 0U) ? 1U : drdy_th_;
+    if ((work_mode_ & LOWER_MODE_TTL) != 0U) {
+        if (threshold > 8U) { threshold = 8U; }
+    } else {
+        threshold = (threshold + 1U) / 2U;
+        if (threshold == 0U) { threshold = 1U; }
+    }
     const bool should_assert = fifo_.count() >= threshold;
     if (should_assert != drdy_asserted_) {
         drdy_asserted_ = should_assert;
@@ -207,6 +230,11 @@ void LowerBoardApp::zeroAllPositions() {
     ttl_rate_prev_cnt_ = 0;
     ttl_rate_primed_   = false;
     ttl_edge_rate_hz_  = 0U;
+    vel_edges_s_       = 0;
+    std::memset(ttl_cnt_hist_, 0, sizeof(ttl_cnt_hist_));
+    ttl_hist_idx_      = 0U;
+    ttl_hist_primed_   = false;
+    ttl_sim_phase_u16_ = 0U;
 }
 
 lower_cordic_telem_t LowerBoardApp::cordicTelem() const {
@@ -282,14 +310,32 @@ void LowerBoardApp::onAdcSample(int16_t raw_sin, int16_t raw_cos, int32_t j2_cou
     }
 
     const int32_t rounding = (avg_log2_ == 0U) ? 0 : static_cast<int32_t>(1L << (avg_log2_ - 1U));
-    const uint32_t ucnt = static_cast<uint32_t>(last_enc_count_);
+    const int16_t avg_sin = static_cast<int16_t>((acc_[0] + rounding) >> avg_log2_);
+    const int16_t avg_cos = static_cast<int16_t>((acc_[1] + rounding) >> avg_log2_);
+    acc_[0] = 0;
+    acc_[1] = 0;
+    acc_count_ = 0U;
+
+    /* Compute polar (R_mv, phase_u16) directly on STM32 & pack 2 points per FIFO record */
+    int32_t ph_q31 = 0;
+    uint16_t rad_cnt = 0U;
+    hal_.cordicPhaseModulus(avg_cos, avg_sin, ph_q31, rad_cnt);
+    const uint16_t r_mv = cordic_.radiusToVppMv(rad_cnt);
+    const uint16_t ph_u16 = static_cast<uint16_t>(static_cast<uint32_t>(ph_q31) >> 16U);
+
+    if (!polar_staged_) {
+        polar_r0_ = r_mv;
+        polar_ph0_ = ph_u16;
+        polar_staged_ = true;
+        return;
+    }
+    polar_staged_ = false;
     const int16_t ch[LOWER_CHANNEL_COUNT] = {
-        static_cast<int16_t>((acc_[0] + rounding) >> avg_log2_),
-        static_cast<int16_t>((acc_[1] + rounding) >> avg_log2_),
-        static_cast<int16_t>(static_cast<uint16_t>(ucnt & 0xFFFFU)),
-        static_cast<int16_t>(static_cast<uint16_t>(ucnt >> 16)),
+        static_cast<int16_t>(polar_r0_),
+        static_cast<int16_t>(polar_ph0_),
+        static_cast<int16_t>(r_mv),
+        static_cast<int16_t>(ph_u16),
     };
-    resetAccumulator();
     pushSampleRecord(ch);
 }
 
@@ -381,19 +427,104 @@ void LowerBoardApp::tickStc(uint32_t now_ms) {
     }
 }
 
+void LowerBoardApp::onMillisTick(uint32_t now_ms, int32_t j2_count) {
+    encoder_.j2_count = j2_count;
+
+    /* 1. 20 ms sliding millisecond-window smoother for STC32 amplitude (used ONLY for radius) */
+    if (stc_win_total_cnt_ > 0U) {
+        const uint16_t mean_rad = static_cast<uint16_t>(
+            (stc_win_total_sum_ + (stc_win_total_cnt_ / 2U)) / stc_win_total_cnt_);
+        stc_cordic_.updateAmplitudeFromRadius(mean_rad, stc_win_clipped_);
+    }
+    stc_win_idx_ = static_cast<uint8_t>((stc_win_idx_ + 1U) % kStcWinMs);
+    stc_win_total_sum_ -= stc_win_sum_[stc_win_idx_];
+    stc_win_total_cnt_ -= stc_win_cnt_[stc_win_idx_];
+    stc_win_sum_[stc_win_idx_] = 0U;
+    stc_win_cnt_[stc_win_idx_] = 0U;
+    stc_win_clipped_ = false;
+
+    /* 2. 20 ms sliding signed TTL velocity (edges/s) from TIM2 hardware counter */
+    if (!ttl_hist_primed_) {
+        for (size_t i = 0U; i < kTtlVelWinMs; ++i) {
+            ttl_cnt_hist_[i] = j2_count;
+        }
+        ttl_hist_primed_ = true;
+        vel_edges_s_ = 0;
+        ttl_edge_rate_hz_ = 0U;
+    } else {
+        const int32_t old_cnt = ttl_cnt_hist_[ttl_hist_idx_];
+        ttl_cnt_hist_[ttl_hist_idx_] = j2_count;
+        ttl_hist_idx_ = static_cast<uint8_t>((ttl_hist_idx_ + 1U) % kTtlVelWinMs);
+
+        const int64_t delta20 = static_cast<int64_t>(j2_count) - static_cast<int64_t>(old_cnt);
+        const int64_t vel = delta20 * static_cast<int64_t>(1000U / kTtlVelWinMs);
+        vel_edges_s_ = (vel > INT32_MAX) ? INT32_MAX
+                     : (vel < INT32_MIN) ? INT32_MIN
+                     : static_cast<int32_t>(vel);
+        ttl_edge_rate_hz_ = (vel < 0) ? static_cast<uint32_t>(-vel) : static_cast<uint32_t>(vel);
+        if (vel > 0) {
+            dir_ttl_ = LOWER_DIR_FORWARD;
+        } else if (vel < 0) {
+            dir_ttl_ = LOWER_DIR_REVERSE;
+        } else {
+            dir_ttl_ = LOWER_DIR_STOPPED;
+        }
+    }
+
+    /* 3. Velocity-driven synthetic TTL Lissajous circle (500 pts/s = 250 packed FIFO records/s) */
+    if (((ctrl_ & LOWER_CTRL_RUN) != 0U) && ((work_mode_ & LOWER_MODE_TTL) != 0U) &&
+        ((now_ms & 1U) == 0U)) {
+        int32_t step = 0;
+        if (vel_edges_s_ != 0) {
+            uint64_t mag = (static_cast<uint64_t>(ttl_edge_rate_hz_) * 65536ULL) / 2000ULL;
+            if (mag < 64ULL)  { mag = 64ULL; }   /* >= 0.35 deg / 2ms -> smooth dense circle */
+            if (mag > 910ULL) { mag = 910ULL; }  /* <= 5.0  deg / 2ms -> >= 72 pts/rev       */
+            step = (vel_edges_s_ > 0) ? static_cast<int32_t>(mag) : -static_cast<int32_t>(mag);
+        }
+        ttl_sim_phase_u16_ = static_cast<uint16_t>(
+            static_cast<int32_t>(ttl_sim_phase_u16_) + step);
+        stc_cordic_.setDisplayPhase(ttl_sim_phase_u16_, vel_edges_s_ != 0);
+
+        const uint16_t r_ttl_mv = static_cast<uint16_t>((stc_cordic_.vppAvgMv() + 1U) / 2U);
+        if (!ttl_pair_staged_) {
+            ttl_pair_r0_ = r_ttl_mv;
+            ttl_pair_ph0_ = ttl_sim_phase_u16_;
+            ttl_pair_staged_ = true;
+        } else {
+            ttl_pair_staged_ = false;
+            const int16_t ch[LOWER_CHANNEL_COUNT] = {
+                static_cast<int16_t>(ttl_pair_r0_),
+                static_cast<int16_t>(ttl_pair_ph0_),
+                static_cast<int16_t>(r_ttl_mv),
+                static_cast<int16_t>(ttl_sim_phase_u16_),
+            };
+            pushSampleRecord(ch);
+        }
+    }
+}
+
+void LowerBoardApp::updateTtlWave(const lower_ttl_wave_t &wave) {
+    ttl_wave_ = wave;
+}
+
 void LowerBoardApp::onStcRxByte(bool port_j1, uint8_t byte) {
-    int16_t ch[LOWER_CHANNEL_COUNT]{};
-    if (serial_.onRxByte(port_j1, byte, ctrl_, src_sel_, ch)) {
-        /* Feed STC32 differential bridge ADC (A+-A-, B+-B-) into hardware CORDIC
-         * so TTL mode has real-time Lissajous amplitude, phase & quality telemetry. */
-        const int16_t stc_sin = static_cast<int16_t>(
-            static_cast<int32_t>(static_cast<uint16_t>(ch[0])) -
-            static_cast<int32_t>(static_cast<uint16_t>(ch[1])));
-        const int16_t stc_cos = static_cast<int16_t>(
-            static_cast<int32_t>(static_cast<uint16_t>(ch[2])) -
-            static_cast<int32_t>(static_cast<uint16_t>(ch[3])));
-        stc_cordic_.update(stc_sin, stc_cos, hal_);
-        pushSampleRecord(ch);
+    int16_t sin_d[ADC_DEBUG_MAX_DIFF_BATCH]{};
+    int16_t cos_d[ADC_DEBUG_MAX_DIFF_BATCH]{};
+    uint8_t count = 0U;
+    if (serial_.onRxByteDiff(port_j1, byte, ctrl_, src_sel_, sin_d, cos_d, count)) {
+        for (uint8_t k = 0U; k < count; ++k) {
+            int32_t ph_q31 = 0;
+            uint16_t rad_cnt = 0U;
+            hal_.cordicPhaseModulus(cos_d[k], sin_d[k], ph_q31, rad_cnt);
+            stc_win_sum_[stc_win_idx_] += rad_cnt;
+            stc_win_cnt_[stc_win_idx_]++;
+            stc_win_total_sum_ += rad_cnt;
+            stc_win_total_cnt_++;
+            if ((sin_d[k] >= 3900) || (sin_d[k] <= -3900) ||
+                (cos_d[k] >= 3900) || (cos_d[k] <= -3900)) {
+                stc_win_clipped_ = true;
+            }
+        }
     }
 }
 
@@ -790,6 +921,8 @@ size_t LowerBoardApp::prepareInnerRead(uint8_t *dst, size_t max_len) {
         const lower_cordic_telem_t telem = cordicTelem();
         return lower_encode_cordic_telem(&telem, dst, max_len);
     }
+    case LOWER_REG_TTL_WAVE:
+        return lower_encode_ttl_wave(&ttl_wave_, dst, max_len);
     case LOWER_REG_CAL_PARAMS:
         return calibrator_.encode(dst, max_len);
     case LOWER_REG_TUNNEL_RX:

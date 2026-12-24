@@ -75,6 +75,7 @@ void lissajous_ui_submit_counters(const lissajous_ui_counters_t *counters);
 void lissajous_ui_submit_gap(const lissajous_ui_counters_t *counters);
 void lissajous_ui_submit_power(const lower_power_t *power, bool valid);
 void lissajous_ui_submit_telem(const lower_cordic_telem_t *telem, bool valid);
+void lissajous_ui_submit_ttl_wave(const lower_ttl_wave_t *wave, bool valid);
 void lissajous_ui_submit_link_state(bool online, uint8_t fw_version);
 
 /* Non-blocking dequeue of user touchscreen commands for the I2C host task. */

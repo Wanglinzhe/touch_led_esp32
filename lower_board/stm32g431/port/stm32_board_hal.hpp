@@ -6,6 +6,7 @@
 
 extern "C" {
 #include "board_pins.h"
+#include "lower_link_protocol.h"
 }
 
 #include "board_hal.hpp"
@@ -26,6 +27,7 @@ public:
     static constexpr size_t kAdcDmaHalfLen     = 16U;
     static constexpr size_t kAdcWordsPerSample = 2U;
     static constexpr size_t kAdcHalfWords      = kAdcDmaHalfLen * kAdcWordsPerSample;
+    static constexpr size_t kTtlCapLen         = 256U;
     static constexpr size_t kUartTxBufLen      = 32U;
 
     struct Raw1VppSnapshot {
@@ -54,6 +56,8 @@ public:
     void pollI2cWatchdog(uint32_t now_ms);
     uint32_t i2cRecoverCount() const { return i2c_recover_cnt_; }
     Raw1VppSnapshot raw1VppSnapshot() const { return raw_1vpp_snap_; }
+    bool pollTtlWaveCapture(uint32_t now_ms, bool ttl_active, uint32_t edge_rate_hz,
+                            int32_t vel_edges_s, lower_ttl_wave_t &out_wave);
     void pollUsb();
     void feedWatchdog();
     void sleepUntilEvent();
@@ -102,6 +106,7 @@ private:
     void initClocksAndVref();
     void initGpio();
     void initTimers();
+    void initTtlCapture();
     void initAnalog();
     void initCordic();
     void initRng();
@@ -122,6 +127,8 @@ private:
     ADC_HandleTypeDef hadc1_{};
     ADC_HandleTypeDef hadc2_{};
     DMA_HandleTypeDef hdma_adc1_{};
+    DMA_HandleTypeDef hdma_ttl_a_{};
+    DMA_HandleTypeDef hdma_ttl_b_{};
     DAC_HandleTypeDef hdac1_{};
     I2C_HandleTypeDef hi2c2_{};
     DMA_HandleTypeDef hdma_i2c2_tx_{};
@@ -135,6 +142,12 @@ private:
 
     uint32_t adc_cdr_[kAdcHalfWords * 2U]{};
     Raw1VppSnapshot raw_1vpp_snap_{};
+    uint16_t ttl_cap_a_[kTtlCapLen]{};
+    uint16_t ttl_cap_b_[kTtlCapLen]{};
+    bool ttl_cap_busy_       = false;
+    uint32_t ttl_cap_start_ms_ = 0U;
+    uint32_t ttl_cap_next_ms_  = 0U;
+    uint32_t ttl_cap_fs_hz_    = 4000U;
     uint8_t i2c_rx_byte_       = 0U;
     unsigned i2c_rx_idx_       = 0U;
     const uint8_t *i2c_tx_ptr_ = nullptr;

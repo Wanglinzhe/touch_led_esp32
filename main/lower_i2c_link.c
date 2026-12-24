@@ -668,6 +668,22 @@ esp_err_t lower_i2c_link_read_cordic_telem(lower_cordic_telem_t *telem)
     return (result == LOWER_PARSE_OK) ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
 }
 
+esp_err_t lower_i2c_link_read_ttl_wave(lower_ttl_wave_t *wave)
+{
+    uint8_t buffer[LOWER_TTL_WAVE_LEN];
+    lower_parse_result_t result;
+
+    ESP_RETURN_ON_FALSE(wave != NULL, ESP_ERR_INVALID_ARG, TAG, "ttl_wave");
+    ESP_RETURN_ON_ERROR(lower_i2c_link_read_reg(LOWER_REG_TTL_WAVE, buffer, sizeof(buffer)),
+                        TAG, "ttl_wave");
+    result = lower_parse_ttl_wave(buffer, sizeof(buffer), wave);
+    if (result == LOWER_PARSE_BAD_CRC)
+    {
+        return ESP_ERR_INVALID_CRC;
+    }
+    return (result == LOWER_PARSE_OK) ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
+}
+
 esp_err_t lower_i2c_link_tunnel_send(const uint8_t *frame, size_t length)
 {
     return lower_i2c_link_write_reg(LOWER_REG_TUNNEL_TX, frame, length);

@@ -35,7 +35,9 @@ namespace grating::lower {
  */
 class LowerBoardApp {
 public:
-    static constexpr uint8_t  kFwVersion       = 0x24U; /* v2.4: Q16 CORDIC fast path, I2C abort/OCP, HW RNG */
+    static constexpr uint8_t  kFwVersion       = 0x25U; /* v2.5: polar 2x/pkt FIFO, STC diff-batch, TIM3 TTL wave */
+    static constexpr size_t   kStcWinMs        = 20U;
+    static constexpr size_t   kTtlVelWinMs     = 20U;
     static constexpr size_t   kFifoDepth       = 1024U;
     static constexpr uint16_t kRateDivMin      = 19U;   /* 50 kHz max trigger (20 us period) */
     static constexpr uint16_t kRateDivDefault  = 19U;
@@ -68,6 +70,10 @@ public:
     /* Main-loop periodic updates */
     void updateIoStatus(uint8_t io_status);
     void updatePeriodicMetrics(uint32_t now_ms, int32_t j2_count);
+    void onMillisTick(uint32_t now_ms, int32_t j2_count);
+    void updateTtlWave(const lower_ttl_wave_t &wave);
+    int32_t ttlVelocityEdgesS() const { return vel_edges_s_; }
+    uint32_t ttlEdgeRateHz() const { return ttl_edge_rate_hz_; }
     bool prepareStcTx(uint32_t now_ms, StcSerialHost::TxFrame &out);
     void tickStc(uint32_t now_ms); /* Convenience for PC tests: prepare + hal_.uartSend */
     void updatePowerRailCode14(int32_t code14, uint32_t vref_mv, uint32_t ratio_milli);
@@ -156,11 +162,31 @@ private:
     uint32_t ttl_rate_prev_ms_   = 0U;
     bool     ttl_rate_primed_    = false;
     uint32_t ttl_edge_rate_hz_   = 0U;
+    int32_t  vel_edges_s_        = 0;
+    int32_t  ttl_cnt_hist_[kTtlVelWinMs]{};
+    uint8_t  ttl_hist_idx_       = 0U;
+    bool     ttl_hist_primed_    = false;
+    uint16_t ttl_sim_phase_u16_  = 0U;
+    uint16_t ttl_pair_r0_        = 0U;
+    uint16_t ttl_pair_ph0_       = 0U;
+    bool     ttl_pair_staged_    = false;
+    lower_ttl_wave_t ttl_wave_{};
+
+    /* 20 ms millisecond sliding window smoother for STC32 differential modulus */
+    uint32_t stc_win_sum_[kStcWinMs]{};
+    uint16_t stc_win_cnt_[kStcWinMs]{};
+    uint64_t stc_win_total_sum_  = 0ULL;
+    uint32_t stc_win_total_cnt_  = 0U;
+    uint8_t  stc_win_idx_        = 0U;
+    bool     stc_win_clipped_    = false;
 
     /* Averaging & sequence state */
     int32_t acc_[2]{};
     int32_t last_enc_count_ = 0;
     uint16_t acc_count_     = 0U;
+    uint16_t polar_r0_      = 0U;
+    uint16_t polar_ph0_     = 0U;
+    bool     polar_staged_  = false;
     uint32_t seq_           = 0U;
     lower_sample_t latest_{};
 

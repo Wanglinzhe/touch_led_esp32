@@ -161,18 +161,33 @@ int main() {
         last_tick_ms = now;
 
         const uint8_t io_now = hal.sampleIoStatus();
+        const int32_t j2_cnt_tick = hal.readTtlEncoderCount();
         StcSerialHost::TxFrame tx_frame{};
         bool has_tx = false;
+        bool ttl_active = false;
+        uint32_t ttl_rate_hz = 0U;
+        int32_t ttl_vel = 0;
 
         {
             IrqGuard lock;
             app.updateIoStatus(io_now);
+            app.onMillisTick(now, j2_cnt_tick);
             has_tx = app.prepareStcTx(now, tx_frame);
+            ttl_active = (app.workMode() & LOWER_MODE_TTL) != 0U;
+            ttl_rate_hz = app.ttlEdgeRateHz();
+            ttl_vel = app.ttlVelocityEdgesS();
         }
 
         /* Non-blocking interrupt-driven UART TX outside IrqGuard */
         if (has_tx && (tx_frame.len > 0U)) {
             hal.uartSend(tx_frame.port_j1, tx_frame.data, tx_frame.len);
+        }
+
+        /* Zero-CPU TIM3+DMA raw TTL A/B/Z waveform capture & phase measurement */
+        lower_ttl_wave_t ttl_wave{};
+        if (hal.pollTtlWaveCapture(now, ttl_active, ttl_rate_hz, ttl_vel, ttl_wave)) {
+            IrqGuard lock;
+            app.updateTtlWave(ttl_wave);
         }
 
         /* Refresh TTL pulse density (Hz) & TIM2 count every 50 ms. */

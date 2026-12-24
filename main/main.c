@@ -283,6 +283,58 @@ static void stc_frame_task(void *arg)
 
 #if CONFIG_ADC_LINK_LOWER_I2C
 
+/* Fast 256-entry Q15 sine table (0..360 deg) for zero-float polar Lissajous plotting */
+static const int16_t k_sin_q15[256] = {
+         0,    804,   1608,   2410,   3212,   4011,   4808,   5602,
+      6393,   7179,   7962,   8739,   9512,  10278,  11039,  11793,
+     12539,  13279,  14010,  14732,  15446,  16151,  16846,  17530,
+     18204,  18868,  19519,  20159,  20787,  21403,  22005,  22594,
+     23170,  23731,  24279,  24811,  25329,  25832,  26319,  26790,
+     27245,  27683,  28105,  28510,  28898,  29268,  29621,  29956,
+     30273,  30571,  30852,  31113,  31356,  31580,  31785,  31971,
+     32137,  32285,  32412,  32521,  32609,  32678,  32728,  32757,
+     32767,  32757,  32728,  32678,  32609,  32521,  32412,  32285,
+     32137,  31971,  31785,  31580,  31356,  31113,  30852,  30571,
+     30273,  29956,  29621,  29268,  28898,  28510,  28105,  27683,
+     27245,  26790,  26319,  25832,  25329,  24811,  24279,  23731,
+     23170,  22594,  22005,  21403,  20787,  20159,  19519,  18868,
+     18204,  17530,  16846,  16151,  15446,  14732,  14010,  13279,
+     12539,  11793,  11039,  10278,   9512,   8739,   7962,   7179,
+      6393,   5602,   4808,   4011,   3212,   2410,   1608,    804,
+         0,   -804,  -1608,  -2410,  -3212,  -4011,  -4808,  -5602,
+     -6393,  -7179,  -7962,  -8739,  -9512, -10278, -11039, -11793,
+    -12539, -13279, -14010, -14732, -15446, -16151, -16846, -17530,
+    -18204, -18868, -19519, -20159, -20787, -21403, -22005, -22594,
+    -23170, -23731, -24279, -24811, -25329, -25832, -26319, -26790,
+    -27245, -27683, -28105, -28510, -28898, -29268, -29621, -29956,
+    -30273, -30571, -30852, -31113, -31356, -31580, -31785, -31971,
+    -32137, -32285, -32412, -32521, -32609, -32678, -32728, -32757,
+    -32767, -32757, -32728, -32678, -32609, -32521, -32412, -32285,
+    -32137, -31971, -31785, -31580, -31356, -31113, -30852, -30571,
+    -30273, -29956, -29621, -29268,  -28898, -28510, -28105, -27683,
+    -27245, -26790, -26319, -25832, -25329, -24811, -24279, -23731,
+    -23170, -22594, -22005, -21403, -20787, -20159, -19519, -18868,
+    -18204, -17530, -16846, -16151, -15446, -14732, -14010, -13279,
+    -12539, -11793, -11039, -10278,  -9512,  -8739,  -7962,  -7179,
+     -6393,  -5602,  -4808,  -4011,  -3212,  -2410,  -1608,   -804
+};
+
+static lissajous_sample_t polar_to_ui_sample(uint32_t sample_id, uint16_t r_mv, uint16_t phase_u16)
+{
+    const uint8_t idx = (uint8_t)(phase_u16 >> 8);
+    const int32_t s = k_sin_q15[idx];
+    const int32_t c = k_sin_q15[(uint8_t)(idx + 64U)];
+    const int64_t r_uv = (int64_t)r_mv * 1000LL;
+    lissajous_sample_t ui_sample = {
+        .sample_id = sample_id,
+        .status = 0,
+        .x_uv = (int32_t)((r_uv * s) >> 15),
+        .y_uv = (int32_t)((r_uv * c) >> 15),
+        .raw = {r_mv, phase_u16, 0, 0},
+    };
+    return ui_sample;
+}
+
 static lissajous_sample_t lower_to_ui_sample(const lower_sample_t *sample, bool ttl_stc_mode)
 {
     if (ttl_stc_mode)
@@ -483,9 +535,11 @@ static void lower_register_task(void *arg)
     static lower_sample_t samples[LOWER_FIFO_MAX_BURST];
     lower_power_t last_power = {0};
     lower_cordic_telem_t last_telem = {0};
+    lower_ttl_wave_t last_ttl_wave = {0};
     lower_sample_t last_sample = {0};
     bool power_valid = false;
     bool telem_valid = false;
+    bool ttl_wave_valid = false;
     bool sample_valid = false;
     uint32_t response_count = 0;
     uint32_t bus_error_count = 0;
@@ -523,6 +577,8 @@ static void lower_register_task(void *arg)
             {
                 lissajous_ui_submit_power(NULL, false);
                 lissajous_ui_submit_telem(NULL, false);
+                lissajous_ui_submit_ttl_wave(NULL, false);
+                ttl_wave_valid = false;
                 vTaskDelay(pdMS_TO_TICKS(LOWER_RETRY_PERIOD_MS));
                 continue;
             }
@@ -612,6 +668,12 @@ static void lower_register_task(void *arg)
                 {
                     telem_valid = true;
                 }
+                if (fw_version >= 0x25U &&
+                    ((wm & LOWER_MODE_TTL) != 0U) &&
+                    lower_i2c_link_read_ttl_wave(&last_ttl_wave) == ESP_OK)
+                {
+                    ttl_wave_valid = true;
+                }
                 (void)lower_i2c_link_read_io_status(&io_st);
                 (void)lower_i2c_link_read_head_power(&hpwr);
                 (void)lower_i2c_link_read_work_mode(&wm, &n1, &nttl, &pitch);
@@ -624,6 +686,20 @@ static void lower_register_task(void *arg)
                          ser_st.ok_count, ser_st.timeout_count,
                          ser_st.crc_error_count, ser_st.format_error_count,
                          (unsigned)ser_cfg);
+                if (ttl_wave_valid)
+                {
+                    const int dph = (int)last_ttl_wave.phase_diff_ddeg;
+                    const int dph_frac = (dph < 0) ? -(dph % 10) : (dph % 10);
+                    ESP_LOGI(TAG, "TTL_WAVE dPh=%d.%ddeg DA=%u.%u%% DB=%u.%u%% vel=%" PRId32 "Hz Fs=%" PRIu32 "Hz flags=0x%02X",
+                             dph / 10, dph_frac,
+                             (unsigned)(last_ttl_wave.duty_a_permille / 10U),
+                             (unsigned)(last_ttl_wave.duty_a_permille % 10U),
+                             (unsigned)(last_ttl_wave.duty_b_permille / 10U),
+                             (unsigned)(last_ttl_wave.duty_b_permille % 10U),
+                             last_ttl_wave.vel_edges_s,
+                             last_ttl_wave.sample_rate_hz,
+                             (unsigned)last_ttl_wave.flags);
+                }
                 lower_log_status_line(acquiring, fw_version, &last_power, power_valid,
                                       &last_telem, telem_valid, &last_sample, sample_valid,
                                       response_count, bus_error_count, crc_error_count, gap_count);
@@ -752,6 +828,16 @@ static void lower_register_task(void *arg)
                 last_telem = telem;
                 telem_valid = true;
                 lissajous_ui_submit_telem(&telem, true);
+                if ((fw_version >= 0x25U) && ((active_work_mode & LOWER_MODE_TTL) != 0U))
+                {
+                    lower_ttl_wave_t tw;
+                    if (lower_i2c_link_read_ttl_wave(&tw) == ESP_OK)
+                    {
+                        last_ttl_wave = tw;
+                        ttl_wave_valid = true;
+                        lissajous_ui_submit_ttl_wave(&tw, true);
+                    }
+                }
             }
             else if (ret == ESP_ERR_INVALID_CRC)
             {
@@ -868,8 +954,6 @@ static void lower_register_task(void *arg)
             }
             for (index = 0; index < sample_count; index++)
             {
-                const lissajous_sample_t ui_sample = lower_to_ui_sample(&samples[index], is_ttl_stc);
-
                 if (have_expected && (samples[index].seq != expected_seq))
                 {
                     gap_count++;
@@ -884,7 +968,25 @@ static void lower_register_task(void *arg)
                 response_count++;
                 counters = make_counters(response_count, bus_error_count, crc_error_count,
                                          gap_count, false);
-                lissajous_ui_submit_sample(&ui_sample, &counters);
+
+                if (fw_version >= 0x25U)
+                {
+                    const lissajous_sample_t pt0 = polar_to_ui_sample(
+                        samples[index].seq * 2U,
+                        (uint16_t)samples[index].ch[0],
+                        (uint16_t)samples[index].ch[1]);
+                    const lissajous_sample_t pt1 = polar_to_ui_sample(
+                        samples[index].seq * 2U + 1U,
+                        (uint16_t)samples[index].ch[2],
+                        (uint16_t)samples[index].ch[3]);
+                    lissajous_ui_submit_sample(&pt0, &counters);
+                    lissajous_ui_submit_sample(&pt1, &counters);
+                }
+                else
+                {
+                    const lissajous_sample_t ui_sample = lower_to_ui_sample(&samples[index], is_ttl_stc);
+                    lissajous_ui_submit_sample(&ui_sample, &counters);
+                }
             }
             if (sample_count < requested)
             {

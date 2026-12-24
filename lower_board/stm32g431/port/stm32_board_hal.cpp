@@ -49,6 +49,7 @@ void Stm32BoardHal::initCorePeripherals() {
     initGpio();
     initTimers();
     initAnalog();
+    initTtlCapture();
     initCordic();
     initRng();
 }
@@ -459,6 +460,218 @@ void Stm32BoardHal::initUsb() {
     CRS->CR |= CRS_CR_AUTOTRIMEN | CRS_CR_CEN;
 
     usb_cdc_init();
+}
+
+void Stm32BoardHal::initTtlCapture() {
+    __HAL_RCC_TIM3_CLK_ENABLE();
+    __HAL_RCC_DMA1_CLK_ENABLE();
+    __HAL_RCC_DMAMUX1_CLK_ENABLE();
+
+    /* DMA1 Ch3: TIM3_UP -> GPIOA->IDR (captures PA15 = J2_A) */
+    hdma_ttl_a_.Instance                 = DMA1_Channel3;
+    hdma_ttl_a_.Init.Request             = DMA_REQUEST_TIM3_UP;
+    hdma_ttl_a_.Init.Direction           = DMA_PERIPH_TO_MEMORY;
+    hdma_ttl_a_.Init.PeriphInc           = DMA_PINC_DISABLE;
+    hdma_ttl_a_.Init.MemInc              = DMA_MINC_ENABLE;
+    hdma_ttl_a_.Init.PeriphDataAlignment = DMA_PDATAALIGN_HALFWORD;
+    hdma_ttl_a_.Init.MemDataAlignment    = DMA_MDATAALIGN_HALFWORD;
+    hdma_ttl_a_.Init.Mode                = DMA_NORMAL;
+    hdma_ttl_a_.Init.Priority            = DMA_PRIORITY_MEDIUM;
+    (void)HAL_DMA_Init(&hdma_ttl_a_);
+
+    /* DMA1 Ch4: TIM3_CH1 -> GPIOB->IDR (captures PB3 = J2_B & PB9 = J2_Z) */
+    hdma_ttl_b_.Instance                 = DMA1_Channel4;
+    hdma_ttl_b_.Init.Request             = DMA_REQUEST_TIM3_CH1;
+    hdma_ttl_b_.Init.Direction           = DMA_PERIPH_TO_MEMORY;
+    hdma_ttl_b_.Init.PeriphInc           = DMA_PINC_DISABLE;
+    hdma_ttl_b_.Init.MemInc              = DMA_MINC_ENABLE;
+    hdma_ttl_b_.Init.PeriphDataAlignment = DMA_PDATAALIGN_HALFWORD;
+    hdma_ttl_b_.Init.MemDataAlignment    = DMA_MDATAALIGN_HALFWORD;
+    hdma_ttl_b_.Init.Mode                = DMA_NORMAL;
+    hdma_ttl_b_.Init.Priority            = DMA_PRIORITY_MEDIUM;
+    (void)HAL_DMA_Init(&hdma_ttl_b_);
+
+    TIM3->CR1   = 0U;
+    TIM3->DIER  = 0U;
+    TIM3->CCMR1 = 0U;
+    TIM3->CCER  = 0U;
+}
+
+bool Stm32BoardHal::pollTtlWaveCapture(uint32_t now_ms, bool ttl_active,
+                                       uint32_t edge_rate_hz, int32_t vel_edges_s,
+                                       lower_ttl_wave_t &out_wave) {
+    if (!ttl_active) {
+        if (ttl_cap_busy_) {
+            TIM3->CR1  = 0U;
+            TIM3->DIER = 0U;
+            (void)HAL_DMA_Abort(&hdma_ttl_a_);
+            (void)HAL_DMA_Abort(&hdma_ttl_b_);
+            ttl_cap_busy_ = false;
+        }
+        return false;
+    }
+
+    if (ttl_cap_busy_) {
+        const uint32_t rem_a = DMA1_Channel3->CNDTR;
+        const uint32_t rem_b = DMA1_Channel4->CNDTR;
+        if ((rem_a != 0U) || (rem_b != 0U)) {
+            if ((now_ms - ttl_cap_start_ms_) < 120U) {
+                return false;
+            }
+            /* Safety abort on timeout (e.g. DMA stalled) */
+            TIM3->CR1  = 0U;
+            TIM3->DIER = 0U;
+            (void)HAL_DMA_Abort(&hdma_ttl_a_);
+            (void)HAL_DMA_Abort(&hdma_ttl_b_);
+            ttl_cap_busy_    = false;
+            ttl_cap_next_ms_ = now_ms + 40U;
+            return false;
+        }
+
+        /* Capture complete: stop TIM3 & process 256 samples */
+        TIM3->CR1  = 0U;
+        TIM3->DIER = 0U;
+        (void)HAL_DMA_Abort(&hdma_ttl_a_);
+        (void)HAL_DMA_Abort(&hdma_ttl_b_);
+        ttl_cap_busy_    = false;
+        ttl_cap_next_ms_ = now_ms + 40U;
+
+        std::memset(&out_wave, 0, sizeof(out_wave));
+        out_wave.sample_rate_hz = ttl_cap_fs_hz_;
+        out_wave.vel_edges_s    = vel_edges_s;
+        out_wave.sample_count   = static_cast<uint8_t>(LOWER_TTL_WAVE_SAMPLES);
+
+        uint8_t flags = 0U;
+        uint32_t high_a = 0U;
+        uint32_t high_b = 0U;
+        bool z_seen = false;
+        for (size_t i = 0U; i < kTtlCapLen; ++i) {
+            if ((ttl_cap_a_[i] & PIN_J2_A) != 0U) { high_a++; }
+            if ((ttl_cap_b_[i] & PIN_J2_B) != 0U) { high_b++; }
+            if ((ttl_cap_b_[i] & PIN_J2_Z) != 0U) { z_seen = true; }
+        }
+        if ((GPIOA->IDR & PIN_J2_A) != 0U) { flags |= LOWER_TTL_WAVE_A_LEVEL; }
+        if ((GPIOB->IDR & PIN_J2_B) != 0U) { flags |= LOWER_TTL_WAVE_B_LEVEL; }
+        if ((GPIOB->IDR & PIN_J2_Z) != 0U) { flags |= LOWER_TTL_WAVE_Z_LEVEL; }
+        if (z_seen)                        { flags |= LOWER_TTL_WAVE_Z_SEEN; }
+
+        /* Trigger on first A rising edge in [1..127] so 128 displayed samples start aligned */
+        size_t trig_idx = 0U;
+        bool triggered = false;
+        for (size_t i = 1U; i <= kTtlCapLen - LOWER_TTL_WAVE_SAMPLES; ++i) {
+            const bool prev_a = (ttl_cap_a_[i - 1U] & PIN_J2_A) != 0U;
+            const bool curr_a = (ttl_cap_a_[i] & PIN_J2_A) != 0U;
+            if (!prev_a && curr_a) {
+                trig_idx = i;
+                triggered = true;
+                break;
+            }
+        }
+        if (triggered) {
+            flags |= LOWER_TTL_WAVE_TRIGGERED;
+        }
+
+        for (size_t i = 0U; i < LOWER_TTL_WAVE_SAMPLES; ++i) {
+            const size_t idx = trig_idx + i;
+            if ((ttl_cap_a_[idx] & PIN_J2_A) != 0U) {
+                out_wave.a_bits[i >> 3] |= static_cast<uint8_t>(1U << (i & 7U));
+            }
+            if ((ttl_cap_b_[idx] & PIN_J2_B) != 0U) {
+                out_wave.b_bits[i >> 3] |= static_cast<uint8_t>(1U << (i & 7U));
+            }
+        }
+
+        out_wave.duty_a_permille = static_cast<uint16_t>((high_a * 1000U + kTtlCapLen / 2U) / kTtlCapLen);
+        out_wave.duty_b_permille = static_cast<uint16_t>((high_b * 1000U + kTtlCapLen / 2U) / kTtlCapLen);
+
+        /* Compute averaged signed A->B phase difference in 0.1 deg (-1800..+1800) */
+        size_t a_rises[8]{};
+        size_t n_a_rises = 0U;
+        for (size_t i = 1U; (i < kTtlCapLen) && (n_a_rises < 8U); ++i) {
+            if (((ttl_cap_a_[i - 1U] & PIN_J2_A) == 0U) && ((ttl_cap_a_[i] & PIN_J2_A) != 0U)) {
+                a_rises[n_a_rises++] = i;
+            }
+        }
+        int32_t ddeg_sum = 0;
+        uint32_t ddeg_cnt = 0U;
+        if (n_a_rises >= 2U) {
+            for (size_t r = 0U; r + 1U < n_a_rises; ++r) {
+                const size_t i0 = a_rises[r];
+                const size_t i1 = a_rises[r + 1U];
+                const size_t period = i1 - i0;
+                if (period < 4U) { continue; }
+                for (size_t j = i0; j < i1; ++j) {
+                    const size_t prev_j = (j == 0U) ? 0U : (j - 1U);
+                    if ((j > 0U) &&
+                        ((ttl_cap_b_[prev_j] & PIN_J2_B) == 0U) &&
+                        ((ttl_cap_b_[j] & PIN_J2_B) != 0U)) {
+                        int32_t ddeg = static_cast<int32_t>(
+                            ((static_cast<int64_t>(j - i0) * 3600LL) + static_cast<int64_t>(period / 2U)) /
+                            static_cast<int64_t>(period));
+                        if (ddeg > 1800) { ddeg -= 3600; }
+                        ddeg_sum += ddeg;
+                        ddeg_cnt++;
+                        break;
+                    }
+                }
+            }
+        }
+        if (ddeg_cnt > 0U) {
+            out_wave.phase_diff_ddeg = static_cast<int16_t>(
+                (ddeg_sum >= 0)
+                    ? ((ddeg_sum + static_cast<int32_t>(ddeg_cnt / 2U)) / static_cast<int32_t>(ddeg_cnt))
+                    : ((ddeg_sum - static_cast<int32_t>(ddeg_cnt / 2U)) / static_cast<int32_t>(ddeg_cnt)));
+            flags |= LOWER_TTL_WAVE_PHASE_VALID;
+        }
+        out_wave.flags = flags;
+        return true;
+    }
+
+    if (static_cast<int32_t>(now_ms - ttl_cap_next_ms_) < 0) {
+        return false;
+    }
+
+    /* Adaptive capture rate targeting ~64 samples per full quadrature cycle (4 kHz .. 4.0 MHz) */
+    const uint32_t cyc_hz = edge_rate_hz / 4U;
+    uint32_t target_fs = (cyc_hz > 0U) ? (cyc_hz * 64U) : 4000U;
+    if (target_fs < 4000U)    { target_fs = 4000U; }
+    if (target_fs > 4000000U) { target_fs = 4000000U; }
+
+    /* Compute 170 MHz / (PSC+1) / (ARR+1) */
+    constexpr uint32_t kTimClkHz = 170000000U;
+    uint32_t div = (kTimClkHz + (target_fs / 2U)) / target_fs;
+    if (div < 42U) { div = 42U; } /* cap at ~4.05 MHz */
+    uint32_t psc = 0U;
+    uint32_t arr = div - 1U;
+    while (arr > 65535U) {
+        psc++;
+        arr = (div / (psc + 1U)) - 1U;
+    }
+    if (arr < 1U) { arr = 1U; }
+    ttl_cap_fs_hz_ = kTimClkHz / ((psc + 1U) * (arr + 1U));
+
+    /* Safe TIM3+DMA start order: clear DIER before EGR=UG so no spurious DMA request fires */
+    TIM3->CR1  = 0U;
+    TIM3->DIER = 0U;
+    TIM3->PSC  = psc;
+    TIM3->ARR  = arr;
+    TIM3->CCR1 = 1U;
+    TIM3->CNT  = 0U;
+    TIM3->EGR  = TIM_EGR_UG;
+    TIM3->SR   = 0U;
+
+    /* Check both DMA channels complete (and clear flags on abort) */
+    (void)HAL_DMA_Start(&hdma_ttl_a_, reinterpret_cast<uint32_t>(&GPIOA->IDR),
+                        reinterpret_cast<uint32_t>(ttl_cap_a_), kTtlCapLen);
+    (void)HAL_DMA_Start(&hdma_ttl_b_, reinterpret_cast<uint32_t>(&GPIOB->IDR),
+                        reinterpret_cast<uint32_t>(ttl_cap_b_), kTtlCapLen);
+
+    TIM3->DIER = TIM_DIER_UDE | TIM_DIER_CC1DE;
+    TIM3->CR1  = TIM_CR1_CEN;
+
+    ttl_cap_busy_     = true;
+    ttl_cap_start_ms_ = now_ms;
+    return false;
 }
 
 void Stm32BoardHal::pollUsb() {

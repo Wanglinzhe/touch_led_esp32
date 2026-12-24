@@ -21,7 +21,7 @@ namespace grating::lower {
  */
 class StcSerialHost {
 public:
-    static constexpr uint8_t  kDefaultPollMs     = 2U;
+    static constexpr uint8_t  kDefaultPollMs     = 1U;
     static constexpr uint32_t kResponseTimeoutMs = 20U;
     static constexpr uint8_t  kSerCfgSwapTxRx    = LOWER_SER_CFG_SWAP_TXRX; /* Optional USART_CR2.SWAP */
 
@@ -47,6 +47,7 @@ public:
         tunnel_tx_rdy_ = false;
         tunnel_rx_len_ = 0U;
         cfg_dirty_     = false;
+        use_diff_batch_ = true;
     }
 
     static uint32_t baudFromIndex(uint8_t ser_cfg) {
@@ -157,7 +158,10 @@ public:
             size_t len = 0U;
             pending_seq_ = seq_++;
             next_poll_ms_ = now_ms + poll_ms_;
-            if (adc_debug_encode_get_adc(pending_seq_, out.data, sizeof(out.data), &len)) {
+            const bool ok = use_diff_batch_
+                ? adc_debug_encode_get_diff_batch(pending_seq_, out.data, sizeof(out.data), &len)
+                : adc_debug_encode_get_adc(pending_seq_, out.data, sizeof(out.data), &len);
+            if (ok) {
                 out.port_j1 = activePortIsJ1(ctrl, src_sel);
                 out.len = len;
                 pending_ = true;
@@ -205,6 +209,52 @@ public:
         return false;
     }
 
+    bool onRxByteDiff(bool port_j1, uint8_t byte, uint8_t ctrl, uint8_t src_sel,
+                      int16_t out_sin[ADC_DEBUG_MAX_DIFF_BATCH],
+                      int16_t out_cos[ADC_DEBUG_MAX_DIFF_BATCH],
+                      uint8_t &out_count) {
+        out_count = 0U;
+        if (port_j1 != activePortIsJ1(ctrl, src_sel)) {
+            return false;
+        }
+
+        if ((ctrl & LOWER_CTRL_TUNNEL) != 0U) {
+            if (tunnel_rx_len_ < sizeof(tunnel_rx_)) {
+                tunnel_rx_[tunnel_rx_len_++] = byte;
+            }
+            return false;
+        }
+
+        adc_debug_response_t resp{};
+        const bool got = adc_debug_parser_feed(&parser_, byte, &resp);
+        stats_.crc_error_count    = parser_.crc_error_count;
+        stats_.format_error_count = parser_.format_error_count;
+        if (!got || !pending_ || (resp.sequence != pending_seq_)) {
+            return false;
+        }
+
+        pending_ = false;
+        if ((resp.status == ADC_DEBUG_STATUS_UNKNOWN_CMD) && use_diff_batch_) {
+            /* Seamless fallback for older STC32 firmware supporting only CMD=0x01 */
+            use_diff_batch_ = false;
+            return false;
+        }
+        if ((resp.status == ADC_DEBUG_STATUS_OK) && (resp.diff_count > 0U)) {
+            uint8_t n = resp.diff_count;
+            if (n > ADC_DEBUG_MAX_DIFF_BATCH) {
+                n = ADC_DEBUG_MAX_DIFF_BATCH;
+            }
+            for (uint8_t k = 0U; k < n; ++k) {
+                out_sin[k] = resp.sin_diff[k];
+                out_cos[k] = resp.cos_diff[k];
+            }
+            out_count = n;
+            stats_.ok_count++;
+            return true;
+        }
+        return false;
+    }
+
     const lower_ser_stats_t &stats() const { return stats_; }
 
     size_t encodeStats(uint8_t *buf, size_t capacity) const {
@@ -228,6 +278,7 @@ private:
     uint8_t tunnel_rx_[ADC_DEBUG_MAX_FRAME_LEN]{};
     uint8_t tunnel_rx_len_ = 0U;
     bool cfg_dirty_        = false;
+    bool use_diff_batch_   = true;
 };
 
 }  // namespace grating::lower

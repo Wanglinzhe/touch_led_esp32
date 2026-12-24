@@ -364,6 +364,48 @@ size_t lower_encode_cordic_telem(const lower_cordic_telem_t *telem, uint8_t *buf
     return LOWER_CORDIC_TELEM_LEN;
 }
 
+lower_parse_result_t lower_parse_ttl_wave(const uint8_t *buffer, size_t length,
+                                          lower_ttl_wave_t *wave)
+{
+    if ((buffer == NULL) || (wave == NULL) || (length != LOWER_TTL_WAVE_LEN))
+    {
+        return LOWER_PARSE_BAD_LENGTH;
+    }
+    if (!crc_matches(buffer, LOWER_TTL_WAVE_LEN - 2U))
+    {
+        return LOWER_PARSE_BAD_CRC;
+    }
+    wave->sample_rate_hz  = load_le32(buffer + 0);
+    wave->vel_edges_s     = (int32_t)load_le32(buffer + 4);
+    wave->phase_diff_ddeg = (int16_t)load_le16(buffer + 8);
+    wave->duty_a_permille = load_le16(buffer + 10);
+    wave->duty_b_permille = load_le16(buffer + 12);
+    wave->sample_count    = buffer[14];
+    wave->flags           = buffer[15];
+    memcpy(wave->a_bits, buffer + 16, LOWER_TTL_WAVE_BYTES);
+    memcpy(wave->b_bits, buffer + 32, LOWER_TTL_WAVE_BYTES);
+    return LOWER_PARSE_OK;
+}
+
+size_t lower_encode_ttl_wave(const lower_ttl_wave_t *wave, uint8_t *buffer, size_t capacity)
+{
+    if ((wave == NULL) || (buffer == NULL) || (capacity < LOWER_TTL_WAVE_LEN))
+    {
+        return 0;
+    }
+    store_le32(buffer + 0,  wave->sample_rate_hz);
+    store_le32(buffer + 4,  (uint32_t)wave->vel_edges_s);
+    store_le16(buffer + 8,  (uint16_t)wave->phase_diff_ddeg);
+    store_le16(buffer + 10, wave->duty_a_permille);
+    store_le16(buffer + 12, wave->duty_b_permille);
+    buffer[14] = wave->sample_count;
+    buffer[15] = wave->flags;
+    memcpy(buffer + 16, wave->a_bits, LOWER_TTL_WAVE_BYTES);
+    memcpy(buffer + 32, wave->b_bits, LOWER_TTL_WAVE_BYTES);
+    append_crc(buffer, LOWER_TTL_WAVE_LEN - 2U);
+    return LOWER_TTL_WAVE_LEN;
+}
+
 lower_parse_result_t lower_parse_cal_params(const uint8_t *buffer, size_t length,
                                             lower_cal_params_t *params)
 {

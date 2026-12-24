@@ -11,7 +11,9 @@
 #define ADC_DEBUG_TYPE_REQUEST         0x10U
 #define ADC_DEBUG_TYPE_RESPONSE        0x90U
 
-#define ADC_DEBUG_CMD_GET_ADC_ONCE     0x01U
+#define ADC_DEBUG_CMD_GET_ADC_ONCE      0x01U
+#define ADC_DEBUG_CMD_GET_DIFF_BATCH    0x02U
+#define ADC_DEBUG_MAX_DIFF_BATCH        3U
 
 #define ADC_DEBUG_STATUS_OK             0x00U
 #define ADC_DEBUG_STATUS_UNKNOWN_CMD    0x01U
@@ -32,6 +34,9 @@ typedef struct
     uint16_t adc10;
     uint16_t adc9;
     uint16_t adc8;
+    uint8_t diff_count;
+    int16_t sin_diff[ADC_DEBUG_MAX_DIFF_BATCH];
+    int16_t cos_diff[ADC_DEBUG_MAX_DIFF_BATCH];
 } adc_debug_response_t;
 
 typedef struct
@@ -53,6 +58,10 @@ bool adc_debug_encode_get_adc(uint8_t sequence,
                               uint8_t *frame,
                               size_t capacity,
                               size_t *frame_length);
+bool adc_debug_encode_get_diff_batch(uint8_t sequence,
+                                     uint8_t *frame,
+                                     size_t capacity,
+                                     size_t *frame_length);
 bool adc_debug_parser_feed(adc_debug_parser_t *parser,
                            uint8_t byte,
                            adc_debug_response_t *response);

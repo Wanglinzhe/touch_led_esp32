@@ -20,19 +20,19 @@
 #define UI_WIDTH                     800
 #define UI_HEIGHT                    480
 
-/* Left column: 1:1 Lissajous canvas + bottom amplitude / TTL density strip */
-#define PLOT_X                       12
+/* Left column: 1:1 Lissajous canvas (360x360) + bottom 64px TTL scope / 1Vpp gauge strip */
+#define PLOT_X                       22
 #define PLOT_Y                       42
-#define PLOT_WIDTH                   380
-#define PLOT_HEIGHT                  380
+#define PLOT_WIDTH                   360
+#define PLOT_HEIGHT                  360
 #define PLOT_CENTER_X                (PLOT_WIDTH / 2)
 #define PLOT_CENTER_Y                (PLOT_HEIGHT / 2)
-#define PLOT_DRAW_RADIUS             176
+#define PLOT_DRAW_RADIUS             166
 
 #define STRIP_X                      12
-#define STRIP_Y                      428
+#define STRIP_Y                      408
 #define STRIP_WIDTH                  380
-#define STRIP_HEIGHT                 44
+#define STRIP_HEIGHT                 64
 
 /* Right column cards (x = 404..788, width = 384) */
 #define RIGHT_X                      404
@@ -49,13 +49,13 @@
 #define PLOT_PERSIST_TTL_MS          60000U
 #define PLOT_FADE_MID_TTL_MS         20000U
 #define PLOT_FADE_OLD_TTL_MS         45000U
-#define PLOT_SWEEP_ROWS_PER_TICK     76U
+#define PLOT_SWEEP_ROWS_PER_TICK     72U
 #define PLOT_CAPTURE_1VPP_MS         5000U
 #define PLOT_TS_LOCKED               0xFFFFFFFFU
 #define PLOT_COLOR_CAPTURED_HEX      0xFFD24DU
 
 #define UI_REFRESH_PERIOD_MS         20U
-#define UI_EVENT_QUEUE_LENGTH        128U
+#define UI_EVENT_QUEUE_LENGTH        256U
 #define UI_COUNTER_QUEUE_RESERVE     8U
 #define UI_CMD_QUEUE_LENGTH          16U
 
@@ -81,6 +81,7 @@ typedef enum
     UI_EVENT_SAMPLE,
     UI_EVENT_POWER,
     UI_EVENT_TELEM,
+    UI_EVENT_TTL_WAVE,
     UI_EVENT_LINK,
 } ui_event_kind_t;
 
@@ -94,6 +95,7 @@ typedef struct
     lissajous_sample_t sample;
     lower_power_t power;
     lower_cordic_telem_t telem;
+    lower_ttl_wave_t ttl_wave;
     lissajous_ui_counters_t counters;
 } ui_event_t;
 
@@ -129,6 +131,8 @@ static size_t   s_ttl_idx      = 0U; /* 5 -> T0020: 20um / 4 / 5 = 1 um */
 static uint16_t s_pitch_nm     = LOWER_PITCH_NM_DEFAULT;
 static bool     s_telem_valid  = false;
 static lower_cordic_telem_t s_last_telem;
+static bool     s_ttl_wave_valid = false;
+static lower_ttl_wave_t s_last_ttl_wave;
 
 /* LVGL widgets */
 static lv_display_t *s_display;
@@ -682,7 +686,7 @@ static void redraw_bottom_strip(void)
             } else {
                 rect.bg_color = lv_color_hex(0xA67518);
             }
-            lv_canvas_draw_rect(s_strip_canvas, 2, 22, fill_w, 18, &rect);
+            lv_canvas_draw_rect(s_strip_canvas, 2, 26, fill_w, 30, &rect);
         }
 
         /* 1000 mV ideal radius centerline tick */
@@ -699,71 +703,122 @@ static void redraw_bottom_strip(void)
             lv_label_set_text(s_strip_label, "1Vpp R: ---- mV (waiting STM32)");
         }
     } else {
-        /* TTL Signal Density Oscilloscope Strip:
-         * Number of cycles drawn across the strip reflects subdivision N and live rate,
-         * while waveform color & height reflect STC32 Lissajous amplitude quality. */
-        const uint16_t n_sub   = current_interp_ttl();
+        /* Real Hardware-Captured Raw TTL A/B Oscilloscope Strip (380x64) */
         const uint32_t rate_hz = s_telem_valid ? s_last_telem.ttl_edge_rate_hz : 0U;
-        const uint8_t  qual    = s_telem_valid ? s_last_telem.signal_quality : 0U;
-        lv_color_t wave_a_col  = lv_color_hex(0x3CF29C);
-        lv_color_t wave_b_col  = lv_color_hex(0x28D7FE);
+        const uint16_t r_mv = s_telem_valid ? telem_radius_mv(s_last_telem.vpp_avg_mv, true) : 0U;
+        const lv_coord_t x0_wave = 16;
+        const lv_coord_t wave_w  = STRIP_WIDTH - 20;
+        const lv_coord_t y_a_hi = 22, y_a_lo = 38;
+        const lv_coord_t y_b_hi = 44, y_b_lo = 60;
+        lv_color_t wave_a_col = lv_color_hex(0x3CF29C);
+        lv_color_t wave_b_col = lv_color_hex(0x28D7FE);
 
-        if (qual & LOWER_SIG_LOST) {
+        if (s_telem_valid && (s_last_telem.signal_quality & LOWER_SIG_LOST)) {
             wave_a_col = lv_color_hex(0x556475);
             wave_b_col = lv_color_hex(0x445261);
-        } else if (qual & LOWER_SIG_CLIP) {
+        } else if (s_telem_valid && (s_last_telem.signal_quality & LOWER_SIG_CLIP)) {
             wave_a_col = lv_color_hex(0xFF5A5A);
             wave_b_col = lv_color_hex(0xFF9C40);
-        } else if (qual & LOWER_SIG_WEAK) {
+        } else if (s_telem_valid && (s_last_telem.signal_quality & LOWER_SIG_WEAK)) {
             wave_a_col = lv_color_hex(0xF5C242);
             wave_b_col = lv_color_hex(0xD69E2E);
         }
 
-        /* Visual cycle count across 376 px: scales smoothly from 8 cycles (N=5) up to 48 cycles */
-        uint32_t vis_cycles = 8U;
-        if (n_sub >= 2500U)     { vis_cycles = 44U; }
-        else if (n_sub >= 500U) { vis_cycles = 36U; }
-        else if (n_sub >= 100U) { vis_cycles = 28U; }
-        else if (n_sub >= 25U)  { vis_cycles = 18U; }
-        else if (n_sub >= 10U)  { vis_cycles = 12U; }
+        if (s_ttl_wave_valid && (s_last_ttl_wave.sample_count > 1U)) {
+            const uint32_t n = (s_last_ttl_wave.sample_count > LOWER_TTL_WAVE_SAMPLES)
+                                   ? LOWER_TTL_WAVE_SAMPLES : s_last_ttl_wave.sample_count;
+            int first_a_rise = -1;
+            int first_b_rise = -1;
 
-        if (rate_hz >= 50000U && vis_cycles < 48U) { vis_cycles += 8U; }
-        else if (rate_hz >= 5000U && vis_cycles < 44U) { vis_cycles += 4U; }
+            /* Find first A rising edge & matching B rising edge for phase-gap bar */
+            for (uint32_t i = 1U; i < n; ++i) {
+                const uint8_t pa = (s_last_ttl_wave.a_bits[(i - 1U) >> 3] >> ((i - 1U) & 7U)) & 1U;
+                const uint8_t ca = (s_last_ttl_wave.a_bits[i >> 3] >> (i & 7U)) & 1U;
+                if (!pa && ca) {
+                    const lv_coord_t rx = (lv_coord_t)(x0_wave + (int32_t)((i * (uint32_t)wave_w) / (n - 1U)));
+                    lv_point_t guide[] = {{rx, 20}, {rx, STRIP_HEIGHT - 3}};
+                    draw_canvas_line(s_strip_canvas, lv_color_hex(0x284664), 1, guide, 2);
+                    if (first_a_rise < 0) { first_a_rise = (int)rx; }
+                }
+                const uint8_t pb = (s_last_ttl_wave.b_bits[(i - 1U) >> 3] >> ((i - 1U) & 7U)) & 1U;
+                const uint8_t cb = (s_last_ttl_wave.b_bits[i >> 3] >> (i & 7U)) & 1U;
+                if (!pb && cb && (first_a_rise >= 0) && (first_b_rise < 0)) {
+                    first_b_rise = (int)(x0_wave + (int32_t)((i * (uint32_t)wave_w) / (n - 1U)));
+                }
+            }
 
-        const lv_coord_t y_a_hi = 20, y_a_lo = 29;
-        const lv_coord_t y_b_hi = 32, y_b_lo = 40;
-        const uint32_t span_px = STRIP_WIDTH - 8U;
-        uint32_t c;
-        for (c = 0U; c < vis_cycles; ++c) {
-            const lv_coord_t x0 = (lv_coord_t)(4U + (c * span_px) / vis_cycles);
-            const lv_coord_t x1 = (lv_coord_t)(4U + ((c * 4U + 1U) * span_px) / (vis_cycles * 4U));
-            const lv_coord_t x2 = (lv_coord_t)(4U + ((c * 4U + 2U) * span_px) / (vis_cycles * 4U));
-            const lv_coord_t x3 = (lv_coord_t)(4U + ((c * 4U + 3U) * span_px) / (vis_cycles * 4U));
-            const lv_coord_t x4 = (lv_coord_t)(4U + ((c + 1U) * span_px) / vis_cycles);
+            /* Highlight measured A->B phase difference gap in amber */
+            if ((first_a_rise >= 0) && (first_b_rise > first_a_rise)) {
+                rect.bg_color = lv_color_hex(0xF59E0B);
+                lv_canvas_draw_rect(s_strip_canvas, (lv_coord_t)first_a_rise, 40,
+                                    (lv_coord_t)(first_b_rise - first_a_rise), 3, &rect);
+            }
 
-            /* Channel A square wave */
-            lv_point_t pa[] = {{x0, y_a_lo}, {x0, y_a_hi}, {x2, y_a_hi}, {x2, y_a_lo}, {x4, y_a_lo}};
-            draw_canvas_line(s_strip_canvas, wave_a_col, 1, pa, 5);
+            /* Render raw hardware-captured A & B square waveforms */
+            lv_coord_t prev_x = x0_wave;
+            lv_coord_t prev_ya = ((s_last_ttl_wave.a_bits[0] & 1U) != 0U) ? y_a_hi : y_a_lo;
+            lv_coord_t prev_yb = ((s_last_ttl_wave.b_bits[0] & 1U) != 0U) ? y_b_hi : y_b_lo;
+            for (uint32_t i = 1U; i < n; ++i) {
+                const lv_coord_t x = (lv_coord_t)(x0_wave + (int32_t)((i * (uint32_t)wave_w) / (n - 1U)));
+                const lv_coord_t ya = ((s_last_ttl_wave.a_bits[i >> 3] >> (i & 7U)) & 1U) ? y_a_hi : y_a_lo;
+                const lv_coord_t yb = ((s_last_ttl_wave.b_bits[i >> 3] >> (i & 7U)) & 1U) ? y_b_hi : y_b_lo;
+                lv_point_t sa_h[] = {{prev_x, prev_ya}, {x, prev_ya}};
+                lv_point_t sb_h[] = {{prev_x, prev_yb}, {x, prev_yb}};
+                draw_canvas_line(s_strip_canvas, wave_a_col, 1, sa_h, 2);
+                draw_canvas_line(s_strip_canvas, wave_b_col, 1, sb_h, 2);
+                if (ya != prev_ya) {
+                    lv_point_t sa_v[] = {{x, prev_ya}, {x, ya}};
+                    draw_canvas_line(s_strip_canvas, wave_a_col, 1, sa_v, 2);
+                }
+                if (yb != prev_yb) {
+                    lv_point_t sb_v[] = {{x, prev_yb}, {x, yb}};
+                    draw_canvas_line(s_strip_canvas, wave_b_col, 1, sb_v, 2);
+                }
+                prev_x = x;
+                prev_ya = ya;
+                prev_yb = yb;
+            }
 
-            /* Channel B (90-deg quadrature shifted) */
-            lv_point_t pb[] = {{x0, y_b_lo}, {x1, y_b_lo}, {x1, y_b_hi}, {x3, y_b_hi}, {x3, y_b_lo}, {x4, y_b_lo}};
-            draw_canvas_line(s_strip_canvas, wave_b_col, 1, pb, 6);
-        }
+            /* Crisp tiny A / B baseline indicators on left margin */
+            rect.bg_color = wave_a_col;
+            lv_canvas_draw_rect(s_strip_canvas, 4, 24, 7, 12, &rect);
+            rect.bg_color = wave_b_col;
+            lv_canvas_draw_rect(s_strip_canvas, 4, 46, 7, 12, &rect);
 
-        const uint16_t r_mv = s_telem_valid ? telem_radius_mv(s_last_telem.vpp_avg_mv, true) : 0U;
-        if (rate_hz >= 1000U) {
-            lv_label_set_text_fmt(s_strip_label,
-                                  "TTL Density: %u.%02ukHz | 4N=%u/20um | R %umV",
-                                  (unsigned)(rate_hz / 1000U),
-                                  (unsigned)((rate_hz % 1000U) / 10U),
-                                  (unsigned)((uint32_t)n_sub * LOWER_TTL_QUAD_FACTOR),
-                                  (unsigned)r_mv);
+            if (s_last_ttl_wave.flags & LOWER_TTL_WAVE_PHASE_VALID) {
+                const int dph = (int)s_last_ttl_wave.phase_diff_ddeg;
+                const int dph_abs = (dph < 0) ? -dph : dph;
+                const char dph_sgn = (dph < 0) ? '-' : '+';
+                if (rate_hz >= 1000U) {
+                    lv_label_set_text_fmt(s_strip_label,
+                                          "TTL dPh:%c%d.%ddeg  DA:%u.%u%% DB:%u.%u%%  %u.%uk",
+                                          dph_sgn, dph_abs / 10, dph_abs % 10,
+                                          (unsigned)(s_last_ttl_wave.duty_a_permille / 10U),
+                                          (unsigned)(s_last_ttl_wave.duty_a_permille % 10U),
+                                          (unsigned)(s_last_ttl_wave.duty_b_permille / 10U),
+                                          (unsigned)(s_last_ttl_wave.duty_b_permille % 10U),
+                                          (unsigned)(rate_hz / 1000U),
+                                          (unsigned)((rate_hz % 1000U) / 100U));
+                } else {
+                    lv_label_set_text_fmt(s_strip_label,
+                                          "TTL dPh:%c%d.%ddeg  DA:%u.%u%% DB:%u.%u%%  %" PRIu32 "Hz",
+                                          dph_sgn, dph_abs / 10, dph_abs % 10,
+                                          (unsigned)(s_last_ttl_wave.duty_a_permille / 10U),
+                                          (unsigned)(s_last_ttl_wave.duty_a_permille % 10U),
+                                          (unsigned)(s_last_ttl_wave.duty_b_permille / 10U),
+                                          (unsigned)(s_last_ttl_wave.duty_b_permille % 10U),
+                                          rate_hz);
+                }
+            } else {
+                const unsigned la = (s_last_ttl_wave.flags & LOWER_TTL_WAVE_A_LEVEL) ? 1U : 0U;
+                const unsigned lb = (s_last_ttl_wave.flags & LOWER_TTL_WAVE_B_LEVEL) ? 1U : 0U;
+                const unsigned lz = (s_last_ttl_wave.flags & LOWER_TTL_WAVE_Z_LEVEL) ? 1U : 0U;
+                lv_label_set_text_fmt(s_strip_label,
+                                      "TTL STATIC  A:%u B:%u Z:%u  R:%umV  Vel:0",
+                                      la, lb, lz, (unsigned)r_mv);
+            }
         } else {
-            lv_label_set_text_fmt(s_strip_label,
-                                  "TTL Density: %" PRIu32 "Hz | 4N=%u/20um | R %umV",
-                                  rate_hz,
-                                  (unsigned)((uint32_t)n_sub * LOWER_TTL_QUAD_FACTOR),
-                                  (unsigned)r_mv);
+            lv_label_set_text(s_strip_label, "TTL Scope: waiting TIM3 capture...");
         }
     }
 
@@ -1033,23 +1088,53 @@ static void update_telem_widgets(void)
                           (unsigned)r_avg_mv,
                           (unsigned)(deg_x10 / 10U),
                           (unsigned)(deg_x10 % 10U));
-    lv_label_set_text_fmt(s_amp_sub1_label, "SINpp:%4u mV  COSpp:%4u mV",
-                          (unsigned)t->sin_vpp_mv, (unsigned)t->cos_vpp_mv);
-
-    /* Include X/Y balance ratio if plot has samples */
-    if (s_shape_metrics.valid &&
-        (s_shape_metrics.max_y > s_shape_metrics.min_y) &&
-        (s_shape_metrics.max_x > s_shape_metrics.min_x)) {
-        const uint32_t xpp = (uint32_t)(s_shape_metrics.max_x - s_shape_metrics.min_x);
-        const uint32_t ypp = (uint32_t)(s_shape_metrics.max_y - s_shape_metrics.min_y);
-        const uint32_t ratio = (uint32_t)(((uint64_t)xpp * 1000U + (ypp / 2U)) / ypp);
-        lv_label_set_text_fmt(s_amp_sub2_label, "R:%u..%u mV  X/Y:%u.%02u",
-                              (unsigned)r_min_mv, (unsigned)r_max_mv,
-                              (unsigned)(ratio / 1000U), (unsigned)((ratio % 1000U) / 10U));
+    if (ttl) {
+        if (s_ttl_wave_valid && (s_last_ttl_wave.flags & LOWER_TTL_WAVE_PHASE_VALID)) {
+            const int dph = (int)s_last_ttl_wave.phase_diff_ddeg;
+            const int dph_abs = (dph < 0) ? -dph : dph;
+            const char dph_sgn = (dph < 0) ? '-' : '+';
+            lv_label_set_text_fmt(s_amp_sub1_label, "dPh:%c%d.%d deg  DA:%u.%u%% DB:%u.%u%%",
+                                  dph_sgn, dph_abs / 10, dph_abs % 10,
+                                  (unsigned)(s_last_ttl_wave.duty_a_permille / 10U),
+                                  (unsigned)(s_last_ttl_wave.duty_a_permille % 10U),
+                                  (unsigned)(s_last_ttl_wave.duty_b_permille / 10U),
+                                  (unsigned)(s_last_ttl_wave.duty_b_permille % 10U));
+        } else if (s_ttl_wave_valid) {
+            lv_label_set_text_fmt(s_amp_sub1_label, "dPh: ---.- deg  A:%u B:%u Z:%u",
+                                  (unsigned)((s_last_ttl_wave.flags & LOWER_TTL_WAVE_A_LEVEL) ? 1U : 0U),
+                                  (unsigned)((s_last_ttl_wave.flags & LOWER_TTL_WAVE_B_LEVEL) ? 1U : 0U),
+                                  (unsigned)((s_last_ttl_wave.flags & LOWER_TTL_WAVE_Z_LEVEL) ? 1U : 0U));
+        } else {
+            lv_label_set_text(s_amp_sub1_label, "dPh: ---.- deg  (waiting TTL wave)");
+        }
+        const int64_t vel_nm_s = (s_ttl_wave_valid ? (int64_t)s_last_ttl_wave.vel_edges_s : 0LL) *
+                                 (int64_t)s_pitch_nm /
+                                 (int64_t)((uint32_t)current_interp_ttl() * LOWER_TTL_QUAD_FACTOR);
+        const int64_t vel_abs = (vel_nm_s < 0) ? -vel_nm_s : vel_nm_s;
+        const char vel_sgn = (vel_nm_s < 0) ? '-' : '+';
+        const uint32_t vel_um_s = (uint32_t)(vel_abs / 1000LL);
+        lv_label_set_text_fmt(s_amp_sub2_label, "Vel:%c%" PRIu32 ".%02" PRIu32 "mm/s  R:%u..%u mV",
+                              vel_sgn, vel_um_s / 1000U, (vel_um_s % 1000U) / 10U,
+                              (unsigned)r_min_mv, (unsigned)r_max_mv);
     } else {
-        lv_label_set_text_fmt(s_amp_sub2_label, "Rmin..max: %u..%u mV  Rad:%u",
-                              (unsigned)r_min_mv, (unsigned)r_max_mv,
-                              (unsigned)t->radius_counts);
+        lv_label_set_text_fmt(s_amp_sub1_label, "SINpp:%4u mV  COSpp:%4u mV",
+                              (unsigned)t->sin_vpp_mv, (unsigned)t->cos_vpp_mv);
+
+        /* Include X/Y balance ratio if plot has samples */
+        if (s_shape_metrics.valid &&
+            (s_shape_metrics.max_y > s_shape_metrics.min_y) &&
+            (s_shape_metrics.max_x > s_shape_metrics.min_x)) {
+            const uint32_t xpp = (uint32_t)(s_shape_metrics.max_x - s_shape_metrics.min_x);
+            const uint32_t ypp = (uint32_t)(s_shape_metrics.max_y - s_shape_metrics.min_y);
+            const uint32_t ratio = (uint32_t)(((uint64_t)xpp * 1000U + (ypp / 2U)) / ypp);
+            lv_label_set_text_fmt(s_amp_sub2_label, "R:%u..%u mV  X/Y:%u.%02u",
+                                  (unsigned)r_min_mv, (unsigned)r_max_mv,
+                                  (unsigned)(ratio / 1000U), (unsigned)((ratio % 1000U) / 10U));
+        } else {
+            lv_label_set_text_fmt(s_amp_sub2_label, "Rmin..max: %u..%u mV  Rad:%u",
+                                  (unsigned)r_min_mv, (unsigned)r_max_mv,
+                                  (unsigned)t->radius_counts);
+        }
     }
 
     /* Signal quality badge */
@@ -1079,15 +1164,24 @@ static void update_sample_footer(const ui_event_t *event)
     const lissajous_ui_counters_t *c = &event->counters;
 
     if (is_ttl_mode()) {
-        lv_label_set_text_fmt(s_footer_raw_label,
-                              "A+:%" PRId32 " A-:%" PRId32 " B+:%" PRId32 " B-:%" PRId32,
-                              s->raw[0], s->raw[1], s->raw[2], s->raw[3]);
+        if (s_ttl_wave_valid) {
+            lv_label_set_text_fmt(s_footer_raw_label,
+                                  "TTL A:%u B:%u Z:%u  Fs:%ukHz  Vel:%+" PRId32 "Hz",
+                                  (unsigned)((s_last_ttl_wave.flags & LOWER_TTL_WAVE_A_LEVEL) ? 1U : 0U),
+                                  (unsigned)((s_last_ttl_wave.flags & LOWER_TTL_WAVE_B_LEVEL) ? 1U : 0U),
+                                  (unsigned)((s_last_ttl_wave.flags & LOWER_TTL_WAVE_Z_LEVEL) ? 1U : 0U),
+                                  (unsigned)(s_last_ttl_wave.sample_rate_hz / 1000U),
+                                  s_last_ttl_wave.vel_edges_s);
+        } else {
+            lv_label_set_text(s_footer_raw_label, "TTL A:- B:- Z:-  Fs:--kHz  Vel:--");
+        }
     } else {
-        const int32_t j2 = (int32_t)((uint32_t)(uint16_t)s->raw[2] |
-                                     ((uint32_t)(uint16_t)s->raw[3] << 16));
+        const uint32_t deg_x10 = ((uint32_t)(uint16_t)s->raw[1] * 3600U) / 65536U;
         lv_label_set_text_fmt(s_footer_raw_label,
-                              "SIN:%+" PRId32 "  COS:%+" PRId32 "  J2:%+" PRId32,
-                              s->raw[0], s->raw[1], j2);
+                              "R:%4u mV  Ph:%3u.%u deg  (Polar 2x/pkt)",
+                              (unsigned)(uint16_t)s->raw[0],
+                              (unsigned)(deg_x10 / 10U),
+                              (unsigned)(deg_x10 % 10U));
     }
     lv_label_set_text_fmt(s_footer_cnt_label,
                           "pkt:%" PRIu32 " err:%" PRIu32 " crc:%" PRIu32 " gap:%" PRIu32,
@@ -1714,6 +1808,13 @@ static void ui_timer_cb(lv_timer_t *timer)
             }
             telem_dirty = true;
             break;
+        case UI_EVENT_TTL_WAVE:
+            s_ttl_wave_valid = event.valid;
+            if (event.valid) {
+                s_last_ttl_wave = event.ttl_wave;
+            }
+            telem_dirty = true;
+            break;
         case UI_EVENT_LINK:
             if (event.online) {
                 if (event.fw_version >= 0x23U) {
@@ -1967,6 +2068,24 @@ void lissajous_ui_submit_telem(const lower_cordic_telem_t *telem, bool valid)
     };
     if (telem != NULL) {
         event.telem = *telem;
+    }
+    (void)xQueueSend(s_event_queue, &event, 0);
+}
+
+void lissajous_ui_submit_ttl_wave(const lower_ttl_wave_t *wave, bool valid)
+{
+    if (s_event_queue == NULL) {
+        return;
+    }
+    if (uxQueueSpacesAvailable(s_event_queue) < UI_COUNTER_QUEUE_RESERVE) {
+        return;
+    }
+    ui_event_t event = {
+        .kind = UI_EVENT_TTL_WAVE,
+        .valid = valid && (wave != NULL),
+    };
+    if (wave != NULL) {
+        event.ttl_wave = *wave;
     }
     (void)xQueueSend(s_event_queue, &event, 0);
 }

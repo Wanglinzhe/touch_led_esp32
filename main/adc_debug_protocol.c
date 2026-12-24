@@ -185,6 +185,23 @@ bool adc_debug_encode_get_adc(uint8_t sequence,
                                 frame_length);
 }
 
+bool adc_debug_encode_get_diff_batch(uint8_t sequence,
+                                     uint8_t *frame,
+                                     size_t capacity,
+                                     size_t *frame_length)
+{
+    uint8_t payload[ADC_DEBUG_REQUEST_PAYLOAD_LEN] = {0};
+
+    payload[0] = ADC_DEBUG_CMD_GET_DIFF_BATCH;
+    return encode_payload_frame(ADC_DEBUG_TYPE_REQUEST,
+                                sequence,
+                                payload,
+                                ADC_DEBUG_REQUEST_PAYLOAD_LEN,
+                                frame,
+                                capacity,
+                                frame_length);
+}
+
 static void parser_reset(adc_debug_parser_t *parser)
 {
     parser->state = PARSER_WAIT_SYNC0;
@@ -287,19 +304,49 @@ bool adc_debug_parser_feed(adc_debug_parser_t *parser,
         }
 
         xtea_crypt_payload(parser->payload, parser->payload_length, false);
+        memset(response, 0, sizeof(*response));
         response->sequence = parser->header[2];
         response->status = parser->payload[0];
         response->command = parser->payload[1];
-        response->sample_id = (uint16_t)(((uint16_t)parser->payload[2] << 8) |
-                                         parser->payload[3]);
-        response->adc11 = (uint16_t)(((uint16_t)parser->payload[4] << 8) |
-                                     parser->payload[5]);
-        response->adc10 = (uint16_t)(((uint16_t)parser->payload[6] << 8) |
-                                     parser->payload[7]);
-        response->adc9 = (uint16_t)(((uint16_t)parser->payload[8] << 8) |
-                                    parser->payload[9]);
-        response->adc8 = (uint16_t)(((uint16_t)parser->payload[10] << 8) |
-                                    parser->payload[11]);
+        if (response->command == ADC_DEBUG_CMD_GET_DIFF_BATCH)
+        {
+            uint8_t count = parser->payload[2];
+            uint8_t k;
+
+            if (count > ADC_DEBUG_MAX_DIFF_BATCH)
+            {
+                count = ADC_DEBUG_MAX_DIFF_BATCH;
+            }
+            response->diff_count = count;
+            response->sample_id = parser->payload[3];
+            for (k = 0; k < count; k++)
+            {
+                const uint8_t off = (uint8_t)(4U + (k * 4U));
+                response->sin_diff[k] = (int16_t)(((uint16_t)parser->payload[off] << 8) |
+                                                  parser->payload[off + 1U]);
+                response->cos_diff[k] = (int16_t)(((uint16_t)parser->payload[off + 2U] << 8) |
+                                                  parser->payload[off + 3U]);
+            }
+        }
+        else
+        {
+            response->sample_id = (uint16_t)(((uint16_t)parser->payload[2] << 8) |
+                                             parser->payload[3]);
+            response->adc11 = (uint16_t)(((uint16_t)parser->payload[4] << 8) |
+                                         parser->payload[5]);
+            response->adc10 = (uint16_t)(((uint16_t)parser->payload[6] << 8) |
+                                         parser->payload[7]);
+            response->adc9 = (uint16_t)(((uint16_t)parser->payload[8] << 8) |
+                                        parser->payload[9]);
+            response->adc8 = (uint16_t)(((uint16_t)parser->payload[10] << 8) |
+                                        parser->payload[11]);
+            if (response->status == ADC_DEBUG_STATUS_OK)
+            {
+                response->diff_count = 1U;
+                response->sin_diff[0] = (int16_t)((int32_t)response->adc11 - (int32_t)response->adc10);
+                response->cos_diff[0] = (int16_t)((int32_t)response->adc9 - (int32_t)response->adc8);
+            }
+        }
         parser->frame_count++;
         parser_reset(parser);
         return true;
@@ -385,11 +432,57 @@ bool adc_debug_protocol_self_test(void)
         }
     }
 
+    if (!((index < frame_length) &&
+          (response.sequence == 7U) &&
+          (response.sample_id == 0x1234U) &&
+          (response.adc11 == 0x0102U) &&
+          (response.adc10 == 0x0304U) &&
+          (response.adc9 == 0x0506U) &&
+          (response.adc8 == 0x0708U) &&
+          (response.diff_count == 1U) &&
+          (response.sin_diff[0] == (int16_t)(0x0102 - 0x0304)) &&
+          (response.cos_diff[0] == (int16_t)(0x0506 - 0x0708))))
+    {
+        return false;
+    }
+
+    if (!adc_debug_encode_get_diff_batch(9U, request_frame, sizeof(request_frame), &request_length) ||
+        (request_length != 16U))
+    {
+        return false;
+    }
+
+    memset(plain, 0, sizeof(plain));
+    plain[0] = ADC_DEBUG_STATUS_OK;
+    plain[1] = ADC_DEBUG_CMD_GET_DIFF_BATCH;
+    plain[2] = 3U;
+    plain[3] = 0x5AU;
+    plain[4] = 0x01; plain[5] = 0x2C;   /* +300 */
+    plain[6] = 0xFE; plain[7] = 0xD4;   /* -300 */
+    plain[8] = 0x02; plain[9] = 0x58;   /* +600 */
+    plain[10] = 0x00; plain[11] = 0x64; /* +100 */
+    plain[12] = 0xFD; plain[13] = 0xA8; /* -600 */
+    plain[14] = 0x00; plain[15] = 0x00; /* 0 */
+
+    if (!encode_payload_frame(ADC_DEBUG_TYPE_RESPONSE, 9U, plain, ADC_DEBUG_RESPONSE_PAYLOAD_LEN,
+                              frame, sizeof(frame), &frame_length))
+    {
+        return false;
+    }
+    adc_debug_parser_init(&parser);
+    memset(&response, 0, sizeof(response));
+    for (index = 0; index < frame_length; index++)
+    {
+        if (adc_debug_parser_feed(&parser, frame[index], &response))
+        {
+            break;
+        }
+    }
     return (index < frame_length) &&
-           (response.sequence == 7U) &&
-           (response.sample_id == 0x1234U) &&
-           (response.adc11 == 0x0102U) &&
-           (response.adc10 == 0x0304U) &&
-           (response.adc9 == 0x0506U) &&
-           (response.adc8 == 0x0708U);
+           (response.command == ADC_DEBUG_CMD_GET_DIFF_BATCH) &&
+           (response.diff_count == 3U) &&
+           (response.sample_id == 0x5AU) &&
+           (response.sin_diff[0] == 300) && (response.cos_diff[0] == -300) &&
+           (response.sin_diff[1] == 600) && (response.cos_diff[1] == 100) &&
+           (response.sin_diff[2] == -600) && (response.cos_diff[2] == 0);
 }

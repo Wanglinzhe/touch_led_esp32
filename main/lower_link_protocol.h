@@ -22,6 +22,10 @@
  *     [n] [n records] [(N - n) zero records] [crc16 over all preceding bytes]
  *   n is the number of valid records (n <= N). Every record is
  *     seq16, ch1, ch2, ch3, ch4   (5 x 16-bit little-endian, channels signed)
+ *   For fw_version >= 0x25, each FIFO record packs 2 polar Lissajous points
+ *   in both 1Vpp and TTL modes:
+ *     ch[0] = r0_mv (u16), ch[1] = phase0_u16 (u16),
+ *     ch[2] = r1_mv (u16), ch[3] = phase1_u16 (u16).
  */
 
 #include <stdbool.h>
@@ -56,6 +60,7 @@
 #define LOWER_REG_INTERP_TTL        0x54U  /* u16 LE: TTL interp N (res=pitch/4/N)      */
 #define LOWER_REG_PITCH_NM          0x56U  /* u16 LE: grating pitch in nm (20000)       */
 #define LOWER_REG_CORDIC_TELEM      0x58U  /* LOWER_CORDIC_TELEM_LEN bytes (RO)     */
+#define LOWER_REG_TTL_WAVE          0x5AU  /* LOWER_TTL_WAVE_LEN bytes (RO)         */
 #define LOWER_REG_CAL_PARAMS        0x60U  /* LOWER_CAL_PARAMS_LEN bytes (RW)       */
 #define LOWER_REG_TUNNEL_TX         0x70U  /* write one legacy STC request frame    */
 #define LOWER_REG_TUNNEL_RX         0x71U  /* read [len] + legacy response frame    */
@@ -150,6 +155,15 @@ typedef enum
 #define LOWER_ENCODER_LEN           18U  /* j2_cnt32, j2_idx32, j2_idx_cnt16, j1_z_seq32, j1_z_cnt8, flags8, crc16 */
 #define LOWER_SER_STATS_LEN         18U  /* ok32, timeout32, crc32, fmt32, crc16 */
 #define LOWER_CORDIC_TELEM_LEN      48U  /* i64 + 4*i32 + u32 + 7*u16 + 2*i8 + 2*u8 + crc16 */
+#define LOWER_TTL_WAVE_SAMPLES      128U
+#define LOWER_TTL_WAVE_BYTES        (LOWER_TTL_WAVE_SAMPLES / 8U)
+#define LOWER_TTL_WAVE_LEN          50U  /* u32 + i32 + 3*u16 + u8 + u8 + 16B A + 16B B + crc16 */
+#define LOWER_TTL_WAVE_TRIGGERED    (1U << 0)
+#define LOWER_TTL_WAVE_PHASE_VALID  (1U << 1)
+#define LOWER_TTL_WAVE_A_LEVEL      (1U << 2)
+#define LOWER_TTL_WAVE_B_LEVEL      (1U << 3)
+#define LOWER_TTL_WAVE_Z_LEVEL      (1U << 4)
+#define LOWER_TTL_WAVE_Z_SEEN       (1U << 5)
 #define LOWER_CAL_PARAMS_LEN        12U  /* o_s, o_c, g_s, g_c, k_phi (i16), dac_scale (u16) */
 #define LOWER_CAL_Q14_ONE           16384
 #define LOWER_TUNNEL_RX_MAX_LEN     25U  /* [len] + 24-byte legacy response frame */
@@ -228,6 +242,19 @@ typedef struct
     uint8_t  mode_echo;        /* Persistent LOWER_REG_WORK_MODE bits                  */
 } lower_cordic_telem_t;
 
+typedef struct
+{
+    uint32_t sample_rate_hz;           /* Actual TIM3+DMA capture rate (Hz)                 */
+    int32_t  vel_edges_s;              /* Smoothed signed TTL velocity (edges/s)            */
+    int16_t  phase_diff_ddeg;          /* Signed A->B phase difference in 0.1 deg (-1800..+1800) */
+    uint16_t duty_a_permille;          /* Channel A duty cycle in 0.1% (0..1000)            */
+    uint16_t duty_b_permille;          /* Channel B duty cycle in 0.1% (0..1000)            */
+    uint8_t  sample_count;             /* Valid waveform bits (0..128)                      */
+    uint8_t  flags;                    /* LOWER_TTL_WAVE_* bitmask                          */
+    uint8_t  a_bits[LOWER_TTL_WAVE_BYTES]; /* LSB-first bit-packed raw Channel A waveform   */
+    uint8_t  b_bits[LOWER_TTL_WAVE_BYTES]; /* LSB-first bit-packed raw Channel B waveform   */
+} lower_ttl_wave_t;
+
 /*
  * Heydemann 5-parameter linear calibration (Q14 fixed point: 16384 = 1.0):
  *   s_cal = g_s * (s - o_s) / 16384
@@ -278,6 +305,8 @@ lower_parse_result_t lower_parse_ser_stats(const uint8_t *buffer, size_t length,
                                            lower_ser_stats_t *stats);
 lower_parse_result_t lower_parse_cordic_telem(const uint8_t *buffer, size_t length,
                                               lower_cordic_telem_t *telem);
+lower_parse_result_t lower_parse_ttl_wave(const uint8_t *buffer, size_t length,
+                                          lower_ttl_wave_t *wave);
 lower_parse_result_t lower_parse_cal_params(const uint8_t *buffer, size_t length,
                                             lower_cal_params_t *params);
 
@@ -289,6 +318,7 @@ size_t lower_encode_power(const lower_power_t *power, uint8_t *buffer, size_t ca
 size_t lower_encode_encoder(const lower_encoder_t *encoder, uint8_t *buffer, size_t capacity);
 size_t lower_encode_ser_stats(const lower_ser_stats_t *stats, uint8_t *buffer, size_t capacity);
 size_t lower_encode_cordic_telem(const lower_cordic_telem_t *telem, uint8_t *buffer, size_t capacity);
+size_t lower_encode_ttl_wave(const lower_ttl_wave_t *wave, uint8_t *buffer, size_t capacity);
 size_t lower_encode_cal_params(const lower_cal_params_t *params, uint8_t *buffer, size_t capacity);
 
 /*

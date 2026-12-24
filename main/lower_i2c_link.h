@@ -55,6 +55,7 @@ esp_err_t lower_i2c_link_set_pitch_nm(uint16_t pitch_nm);
 esp_err_t lower_i2c_link_zero_position(uint8_t current_work_mode);
 esp_err_t lower_i2c_link_reset_amp_stats(uint8_t current_work_mode);
 esp_err_t lower_i2c_link_read_cordic_telem(lower_cordic_telem_t *telem);
+esp_err_t lower_i2c_link_read_ttl_wave(lower_ttl_wave_t *wave);
 
 /* Legacy STC frame tunnel: send one request frame, read one response frame. */
 esp_err_t lower_i2c_link_tunnel_send(const uint8_t *frame, size_t length);

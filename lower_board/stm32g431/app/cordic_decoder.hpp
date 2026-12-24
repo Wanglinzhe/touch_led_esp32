@@ -84,9 +84,9 @@ public:
             2700U,    /* TTL OK upper bound             */
             2700U,    /* > 2700 mVpp -> CLIP (1350 mV r)*/
             3900,     /* ~95% of +-4095 12-bit diff     */
-            250U,     /* 0.5 s @ 500 Hz STC poll        */
-            25U,      /* 50 ms @ 500 Hz STC poll        */
-            3U        /* alpha = 1/8                    */
+            500U,     /* 0.5 s @ 1 ms smoothed tick     */
+            50U,      /* 50 ms @ 1 ms tick              */
+            3U        /* alpha = 1/8 (~8 ms IIR)        */
         };
     }
 
@@ -242,6 +242,39 @@ public:
                 idle_samples_ = 0U;
             }
         }
+    }
+
+    /**
+     * Amplitude-only update for TTL mode: feeds a millisecond-window-smoothed
+     * STC32 modulus radius without relying on STC32 phase.
+     */
+    void updateAmplitudeFromRadius(uint16_t radius_counts, bool clipped) {
+        radius_counts_ = radius_counts;
+        const uint16_t inst_vpp_mv = radiusToVppMv(radius_counts);
+        if (vpp_iir_q8_ == 0U) {
+            vpp_iir_q8_ = static_cast<uint32_t>(inst_vpp_mv) << 8U;
+        } else {
+            const int32_t target_q8 = static_cast<int32_t>(static_cast<uint32_t>(inst_vpp_mv) << 8U);
+            const int32_t diff = target_q8 - static_cast<int32_t>(vpp_iir_q8_);
+            vpp_iir_q8_ = static_cast<uint32_t>(
+                static_cast<int32_t>(vpp_iir_q8_) + (diff >> cfg_.vpp_iir_shift));
+        }
+        vpp_avg_mv_ = static_cast<uint16_t>((vpp_iir_q8_ + 128U) >> 8U);
+        adc_clipped_ = clipped;
+
+        cur_win_.feed(0, 0, inst_vpp_mv, clipped);
+        if (cur_win_.count >= cfg_.amp_window_samples) {
+            prev_win_ = cur_win_;
+            has_prev_win_ = true;
+            cur_win_.reset();
+        }
+        locked_ = (radius_counts >= cfg_.min_lock_counts);
+    }
+
+    /** Override display phase and motion flag (used for velocity-simulated TTL circle). */
+    void setDisplayPhase(uint16_t phase_u16, bool moving) {
+        phase_u16_ = phase_u16;
+        moving_ = moving;
     }
 
     /** Relative interpolated 1Vpp count (0 immediately after zeroPosition()). */
