@@ -50,7 +50,7 @@
 #define PLOT_CAPTURE_MS              5000U
 #define PLOT_TS_LOCKED               0xFFFFFFFFU
 #define PLOT_COLOR_CAPTURED_HEX      0xFFD24DU
-#define Z_FLASH_HOLD_MS              600U
+#define Z_FLASH_HOLD_MS              500U
 
 #define UI_REFRESH_PERIOD_MS         20U
 #define UI_EVENT_QUEUE_LENGTH        512U
@@ -167,6 +167,8 @@ static lower_encoder_t s_last_enc;
 static uint32_t s_z_flash_until_ms = 0U;
 static uint8_t  s_prev_j1_z_cnt = 0U;
 static uint16_t s_prev_j2_z_cnt = 0U;
+static bool     s_enc_cnt_primed = false;
+static bool     s_prev_z_lvl = false;
 static bool     s_ttl_wave_valid = false;
 static lower_ttl_wave_t s_last_ttl_wave;
 
@@ -196,6 +198,7 @@ static lv_obj_t *s_strip_label;
 
 static lv_obj_t *s_pos_title_label;
 static lv_obj_t *s_z_badge;
+static lv_obj_t *s_z_led;
 static lv_obj_t *s_z_badge_label;
 static lv_obj_t *s_dir_badge;
 static lv_obj_t *s_dir_badge_label;
@@ -812,7 +815,7 @@ static void redraw_bottom_strip(void)
         draw_canvas_line(s_strip_canvas, lv_color_hex(0x7CF5B5), 1, tick, 2);
 
         /* Bottom Z pulse indicator bar (y=54..60) */
-        rect.bg_color = (z_flashing || z_lvl) ? lv_color_hex(0xE879F9) : lv_color_hex(0x1B162C);
+        rect.bg_color = z_flashing ? lv_color_hex(0x22C55E) : lv_color_hex(0x262E38);
         lv_canvas_draw_rect(s_strip_canvas, 2, 54, STRIP_WIDTH - 4, 6, &rect);
 
         lv_obj_set_style_text_color(s_strip_label, lv_color_hex(0xE0F2FF), LV_PART_MAIN);
@@ -1311,25 +1314,29 @@ static void update_z_widgets(bool ttl, uint32_t now_ms)
     get_active_z_state(ttl, now_ms, &z_lvl, &z_cnt, &z_valid, &z_flashing);
 
     if (z_flashing) {
-        lv_obj_set_style_bg_color(s_z_badge, lv_color_hex(0xD946EF), LV_PART_MAIN);
-        if (z_cnt > 0U) {
-            lv_label_set_text_fmt(s_z_badge_label, "Z:HIT %" PRIu32, z_cnt);
-        } else {
-            lv_label_set_text(s_z_badge_label, "Z:HIT");
+        lv_obj_set_style_bg_color(s_z_badge, lv_color_hex(0x14532D), LV_PART_MAIN);
+        lv_obj_set_style_border_color(s_z_badge, lv_color_hex(0x22C55E), LV_PART_MAIN);
+        if (s_z_led != NULL) {
+            lv_obj_set_style_bg_color(s_z_led, lv_color_hex(0x22C55E), LV_PART_MAIN);
+            lv_obj_set_style_border_color(s_z_led, lv_color_hex(0xBBF7D0), LV_PART_MAIN);
         }
-    } else if (z_lvl) {
-        lv_obj_set_style_bg_color(s_z_badge, lv_color_hex(0x9333EA), LV_PART_MAIN);
-        if (z_cnt > 0U) {
-            lv_label_set_text_fmt(s_z_badge_label, "Z:1 (%" PRIu32 ")", z_cnt);
-        } else {
-            lv_label_set_text(s_z_badge_label, "Z:HIGH");
+        lv_label_set_text(s_z_badge_label, "ZERO");
+        lv_obj_set_style_text_color(s_z_badge_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+        if (s_z_info_label != NULL) {
+            lv_obj_set_style_text_color(s_z_info_label, lv_color_hex(0x4ADE80), LV_PART_MAIN);
         }
-    } else if (z_cnt > 0U) {
-        lv_obj_set_style_bg_color(s_z_badge, lv_color_hex(0x3B2854), LV_PART_MAIN);
-        lv_label_set_text_fmt(s_z_badge_label, "Z:0 (%" PRIu32 ")", z_cnt);
     } else {
-        lv_obj_set_style_bg_color(s_z_badge, lv_color_hex(0x263445), LV_PART_MAIN);
-        lv_label_set_text(s_z_badge_label, "Z:0");
+        lv_obj_set_style_bg_color(s_z_badge, lv_color_hex(0x262E38), LV_PART_MAIN);
+        lv_obj_set_style_border_color(s_z_badge, lv_color_hex(0x4B5563), LV_PART_MAIN);
+        if (s_z_led != NULL) {
+            lv_obj_set_style_bg_color(s_z_led, lv_color_hex(0x6B7280), LV_PART_MAIN);
+            lv_obj_set_style_border_color(s_z_led, lv_color_hex(0x9CA3AF), LV_PART_MAIN);
+        }
+        lv_label_set_text(s_z_badge_label, "ZERO");
+        lv_obj_set_style_text_color(s_z_badge_label, lv_color_hex(0x9CA3AF), LV_PART_MAIN);
+        if (s_z_info_label != NULL) {
+            lv_obj_set_style_text_color(s_z_info_label, lv_color_hex(0x98B0C6), LV_PART_MAIN);
+        }
     }
 
     if (s_z_info_label != NULL) {
@@ -1708,6 +1715,8 @@ static void button_event_cb(lv_event_t *event)
         s_capture_active = false;
         s_capture_has_data = false;
         s_has_previous_point = false;
+        s_enc_cnt_primed = false;
+        s_z_flash_until_ms = 0U;
         if (s_pwd_overlay != NULL) { lv_obj_add_flag(s_pwd_overlay, LV_OBJ_FLAG_HIDDEN); }
         if (s_p2_page != NULL)     { lv_obj_add_flag(s_p2_page, LV_OBJ_FLAG_HIDDEN); }
         enqueue_command(UI_CMD_EXIT_DEBUG);
@@ -1816,6 +1825,8 @@ static void button_event_cb(lv_event_t *event)
         break;
     case ACT_SETUP_ENTER:
         s_debug_entered = true;
+        s_enc_cnt_primed = false;
+        s_z_flash_until_ms = 0U;
         clear_plot();
         refresh_control_styles();
         update_telem_widgets();
@@ -2023,7 +2034,33 @@ static void create_ui(void)
     lv_obj_set_style_text_font(s_pos_title_label, &lv_font_montserrat_14, LV_PART_MAIN);
     lv_obj_set_pos(s_pos_title_label, 12, 8);
 
-    s_z_badge   = create_badge(pos_card, "Z:0",  RIGHT_W - 188, 5, 86, 24, &s_z_badge_label);
+    /* Zero (Z) signal lamp indicator: gray when idle, bright green for 500 ms on Z pulse */
+    s_z_badge = lv_obj_create(pos_card);
+    lv_obj_set_pos(s_z_badge, RIGHT_W - 188, 5);
+    lv_obj_set_size(s_z_badge, 86, 24);
+    lv_obj_clear_flag(s_z_badge, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_color(s_z_badge, lv_color_hex(0x262E38), LV_PART_MAIN);
+    lv_obj_set_style_border_color(s_z_badge, lv_color_hex(0x4B5563), LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_z_badge, 1, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_z_badge, 6, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(s_z_badge, 0, LV_PART_MAIN);
+
+    s_z_led = lv_obj_create(s_z_badge);
+    lv_obj_remove_style_all(s_z_led);
+    lv_obj_set_size(s_z_led, 14, 14);
+    lv_obj_align(s_z_led, LV_ALIGN_LEFT_MID, 8, 0);
+    lv_obj_set_style_radius(s_z_led, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_z_led, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_z_led, lv_color_hex(0x6B7280), LV_PART_MAIN);
+    lv_obj_set_style_border_color(s_z_led, lv_color_hex(0x9CA3AF), LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_z_led, 1, LV_PART_MAIN);
+    lv_obj_clear_flag(s_z_led, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+
+    s_z_badge_label = lv_label_create(s_z_badge);
+    lv_label_set_text(s_z_badge_label, "ZERO");
+    lv_obj_set_style_text_font(s_z_badge_label, &lv_font_montserrat_14, LV_PART_MAIN);
+    lv_obj_set_style_text_color(s_z_badge_label, lv_color_hex(0x9CA3AF), LV_PART_MAIN);
+    lv_obj_align(s_z_badge_label, LV_ALIGN_LEFT_MID, 28, 0);
     s_dir_badge = create_badge(pos_card, "STOP", RIGHT_W - 96,  5, 86, 24, &s_dir_badge_label);
 
     s_pos_val_label = lv_label_create(pos_card);
@@ -2034,7 +2071,7 @@ static void create_ui(void)
 
     s_z_info_label = lv_label_create(pos_card);
     lv_label_set_text(s_z_info_label, "Z: L=0  Cnt:0");
-    lv_obj_set_style_text_color(s_z_info_label, lv_color_hex(0xE9B5FF), LV_PART_MAIN);
+    lv_obj_set_style_text_color(s_z_info_label, lv_color_hex(0x98B0C6), LV_PART_MAIN);
     lv_obj_set_style_text_font(s_z_info_label, &lv_font_montserrat_14, LV_PART_MAIN);
     lv_obj_set_pos(s_z_info_label, 196, 40);
 
@@ -2498,19 +2535,39 @@ static void ui_timer_cb(lv_timer_t *timer)
             break;
         case UI_EVENT_ENCODER:
             s_enc_valid = event.valid;
-            if (event.valid) {
+            if (!event.valid) {
+                s_enc_cnt_primed = false;
+                s_prev_z_lvl = false;
+                s_z_flash_until_ms = 0U;
+            } else {
                 const bool ttl = is_ttl_mode();
                 const bool latch_hit = ttl
                     ? ((event.u.encoder.flags & LOWER_ENC_FLAG_J2_Z_LATCH) != 0U)
                     : ((event.u.encoder.flags & LOWER_ENC_FLAG_J1_Z_LATCH) != 0U);
-                const bool cnt_inc = ttl
-                    ? (event.u.encoder.j2_index_count > s_prev_j2_z_cnt)
-                    : (event.u.encoder.j1_z_count > s_prev_j1_z_cnt);
+                bool cnt_inc = false;
+                if (s_enc_cnt_primed) {
+                    if (ttl) {
+                        const uint16_t d = (uint16_t)(event.u.encoder.j2_index_count - s_prev_j2_z_cnt);
+                        cnt_inc = (d > 0U) && (d < 0x8000U);
+                    } else {
+                        const uint8_t d = (uint8_t)(event.u.encoder.j1_z_count - s_prev_j1_z_cnt);
+                        cnt_inc = (d > 0U) && (d < 0x80U);
+                    }
+                }
+                const bool cur_z_lvl = ttl
+                    ? ((event.u.encoder.flags & LOWER_ENC_FLAG_J2_Z_LEVEL) != 0U)
+                    : ((event.u.encoder.flags & LOWER_ENC_FLAG_J1_Z_LEVEL) != 0U);
+                const bool rise_hit = s_enc_cnt_primed && cur_z_lvl && !s_prev_z_lvl;
                 s_prev_j1_z_cnt = event.u.encoder.j1_z_count;
                 s_prev_j2_z_cnt = event.u.encoder.j2_index_count;
+                s_prev_z_lvl = cur_z_lvl;
+                s_enc_cnt_primed = true;
                 s_last_enc = event.u.encoder;
-                if (latch_hit || cnt_inc) {
+                if (latch_hit || cnt_inc || rise_hit) {
                     s_z_flash_until_ms = now_ms + Z_FLASH_HOLD_MS;
+                    if (s_z_flash_until_ms == 0U) {
+                        s_z_flash_until_ms = 1U;
+                    }
                 }
             }
             telem_dirty = true;
