@@ -3,6 +3,7 @@
 #include <cstring>
 #include <new>
 
+#include "hilbert_phase.hpp"
 #include "lower_board_app.hpp"
 #include "usb_cdc.h"
 
@@ -166,15 +167,21 @@ void Stm32BoardHal::initGpio() {
     g.Pin  = PIN_J2_Q;
     HAL_GPIO_Init(PIN_J2_Q_PORT, &g);
 
-    /* J1 Z (PB0 EXTI0) & J2 Z (PB9 EXTI9_5) from AM26LV32E */
-    g.Mode = GPIO_MODE_IT_RISING_FALLING;
+    /* J1 Z (PB0 EXTI0 rising-edge active-HIGH) from AM26LV32E Ch4 */
+    g.Mode = GPIO_MODE_IT_RISING;
     g.Pull = GPIO_NOPULL;
-    g.Pin  = PIN_J1_Z | PIN_J2_Z;
+    g.Pin  = PIN_J1_Z;
     HAL_GPIO_Init(GPIOB, &g);
     HAL_NVIC_SetPriority(EXTI0_IRQn, 2, 0);
     HAL_NVIC_EnableIRQ(EXTI0_IRQn);
-    HAL_NVIC_SetPriority(EXTI9_5_IRQn, 2, 0);
-    HAL_NVIC_EnableIRQ(EXTI9_5_IRQn);
+
+    /* J2 Z (PB9 TIM4_CH4 AF2 falling-edge active-LOW) from AM26LV32E Ch3 */
+    g.Mode      = GPIO_MODE_AF_PP;
+    g.Pull      = GPIO_PULLUP;
+    g.Speed     = GPIO_SPEED_FREQ_VERY_HIGH;
+    g.Alternate = GPIO_AF2_TIM4;
+    g.Pin       = PIN_J2_Z;
+    HAL_GPIO_Init(GPIOB, &g);
 
     /* TIM2 quadrature encoder A (PA15 AF1) / B (PB3 AF1) */
     g.Mode      = GPIO_MODE_AF_PP;
@@ -209,6 +216,7 @@ void Stm32BoardHal::initTimers() {
     TIM_MasterConfigTypeDef master{};
 
     __HAL_RCC_TIM2_CLK_ENABLE();
+    __HAL_RCC_TIM4_CLK_ENABLE();
     __HAL_RCC_TIM6_CLK_ENABLE();
 
     /* TIM2: 32-bit x4 quadrature encoder for J2 */
@@ -243,6 +251,23 @@ void Stm32BoardHal::initTimers() {
     if (HAL_TIMEx_MasterConfigSynchronization(&htim6_, &master) != HAL_OK) {
         enterSafeFaultState();
     }
+
+    /* TIM4_CH4 (PB9 AF2): hardware falling-edge capture for active-LOW J2 TTL Z pulses.
+     * At 170 MHz (5.88 ns/tick), IC4F=1 (2-cycle filter ~11.8 ns) latches every KS20-N
+     * pulse >= 15 ns in silicon with zero CPU/IRQ-latency dependence. */
+    TIM4->CR1   = 0U;
+    TIM4->DIER  = 0U;
+    TIM4->CCER  = 0U;
+    TIM4->PSC   = 0U;
+    TIM4->ARR   = 0xFFFFU;
+    TIM4->CCMR2 = TIM_CCMR2_CC4S_0 | (1U << TIM_CCMR2_IC4F_Pos);
+    TIM4->CCER  = TIM_CCER_CC4E | TIM_CCER_CC4P;
+    TIM4->EGR   = TIM_EGR_UG;
+    TIM4->SR    = 0U;
+    TIM4->DIER  = TIM_DIER_CC4IE;
+    TIM4->CR1   = TIM_CR1_CEN;
+    HAL_NVIC_SetPriority(TIM4_IRQn, 2, 0);
+    HAL_NVIC_EnableIRQ(TIM4_IRQn);
 }
 
 void Stm32BoardHal::initAnalog() {
@@ -499,6 +524,7 @@ void Stm32BoardHal::initTtlCapture() {
 
 bool Stm32BoardHal::pollTtlWaveCapture(uint32_t now_ms, bool ttl_active,
                                        uint32_t edge_rate_hz, int32_t vel_edges_s,
+                                       HilbertPhaseEstimator &hilbert,
                                        lower_ttl_wave_t &out_wave) {
     if (!ttl_active) {
         if (ttl_cap_busy_) {
@@ -547,18 +573,24 @@ bool Stm32BoardHal::pollTtlWaveCapture(uint32_t now_ms, bool ttl_active,
         uint32_t trans_a = 0U;
         uint32_t trans_b = 0U;
         bool z_seen = false;
+        /* U7 Ch2 (J2_B=PB3) & Ch3 (J2_Z=PB9) are inverted on PCB: 0 = active high. */
         for (size_t i = 0U; i < kTtlCapLen; ++i) {
-            if ((ttl_cap_a_[i] & PIN_J2_A) != 0U) { high_a++; }
-            if ((ttl_cap_b_[i] & PIN_J2_B) != 0U) { high_b++; }
-            if ((ttl_cap_b_[i] & PIN_J2_Z) != 0U) { z_seen = true; }
+            const bool a_hi = (ttl_cap_a_[i] & PIN_J2_A) != 0U;
+            const bool b_hi = (ttl_cap_b_[i] & PIN_J2_B) == 0U;
+            const bool z_hi = (ttl_cap_b_[i] & PIN_J2_Z) == 0U;
+            if (a_hi) { high_a++; }
+            if (b_hi) { high_b++; }
+            if (z_hi) { z_seen = true; }
             if (i > 0U) {
-                if (((ttl_cap_a_[i] ^ ttl_cap_a_[i - 1U]) & PIN_J2_A) != 0U) { trans_a++; }
-                if (((ttl_cap_b_[i] ^ ttl_cap_b_[i - 1U]) & PIN_J2_B) != 0U) { trans_b++; }
+                const bool pa_hi = (ttl_cap_a_[i - 1U] & PIN_J2_A) != 0U;
+                const bool pb_hi = (ttl_cap_b_[i - 1U] & PIN_J2_B) == 0U;
+                if (a_hi != pa_hi) { trans_a++; }
+                if (b_hi != pb_hi) { trans_b++; }
             }
         }
         if ((GPIOA->IDR & PIN_J2_A) != 0U) { flags |= LOWER_TTL_WAVE_A_LEVEL; }
-        if ((GPIOB->IDR & PIN_J2_B) != 0U) { flags |= LOWER_TTL_WAVE_B_LEVEL; }
-        if ((GPIOB->IDR & PIN_J2_Z) != 0U) { flags |= LOWER_TTL_WAVE_Z_LEVEL; }
+        if ((GPIOB->IDR & PIN_J2_B) == 0U) { flags |= LOWER_TTL_WAVE_B_LEVEL; }
+        if ((GPIOB->IDR & PIN_J2_Z) == 0U) { flags |= LOWER_TTL_WAVE_Z_LEVEL; }
         if (z_seen)                        { flags |= LOWER_TTL_WAVE_Z_SEEN; }
         if (trans_a >= 2U)                 { flags |= LOWER_TTL_WAVE_A_ACTIVE; }
         if (trans_b >= 2U)                 { flags |= LOWER_TTL_WAVE_B_ACTIVE; }
@@ -577,8 +609,8 @@ bool Stm32BoardHal::pollTtlWaveCapture(uint32_t now_ms, bool ttl_active,
         }
         if (!triggered && (trans_b >= 2U)) {
             for (size_t i = 1U; i <= kTtlCapLen - LOWER_TTL_WAVE_SAMPLES; ++i) {
-                const bool prev_b = (ttl_cap_b_[i - 1U] & PIN_J2_B) != 0U;
-                const bool curr_b = (ttl_cap_b_[i] & PIN_J2_B) != 0U;
+                const bool prev_b = (ttl_cap_b_[i - 1U] & PIN_J2_B) == 0U;
+                const bool curr_b = (ttl_cap_b_[i] & PIN_J2_B) == 0U;
                 if (!prev_b && curr_b) {
                     trig_idx = i;
                     triggered = true;
@@ -595,10 +627,10 @@ bool Stm32BoardHal::pollTtlWaveCapture(uint32_t now_ms, bool ttl_active,
             if ((ttl_cap_a_[idx] & PIN_J2_A) != 0U) {
                 out_wave.a_bits[i >> 3] |= static_cast<uint8_t>(1U << (i & 7U));
             }
-            if ((ttl_cap_b_[idx] & PIN_J2_B) != 0U) {
+            if ((ttl_cap_b_[idx] & PIN_J2_B) == 0U) {
                 out_wave.b_bits[i >> 3] |= static_cast<uint8_t>(1U << (i & 7U));
             }
-            if ((ttl_cap_b_[idx] & PIN_J2_Z) != 0U) {
+            if ((ttl_cap_b_[idx] & PIN_J2_Z) == 0U) {
                 out_wave.z_bits[i >> 3] |= static_cast<uint8_t>(1U << (i & 7U));
             }
         }
@@ -606,43 +638,13 @@ bool Stm32BoardHal::pollTtlWaveCapture(uint32_t now_ms, bool ttl_active,
         out_wave.duty_a_permille = static_cast<uint16_t>((high_a * 1000U + kTtlCapLen / 2U) / kTtlCapLen);
         out_wave.duty_b_permille = static_cast<uint16_t>((high_b * 1000U + kTtlCapLen / 2U) / kTtlCapLen);
 
-        /* Compute averaged signed A->B phase difference in 0.1 deg (-1800..+1800) */
-        size_t a_rises[8]{};
-        size_t n_a_rises = 0U;
-        for (size_t i = 1U; (i < kTtlCapLen) && (n_a_rises < 8U); ++i) {
-            if (((ttl_cap_a_[i - 1U] & PIN_J2_A) == 0U) && ((ttl_cap_a_[i] & PIN_J2_A) != 0U)) {
-                a_rises[n_a_rises++] = i;
-            }
-        }
-        int32_t ddeg_sum = 0;
-        uint32_t ddeg_cnt = 0U;
-        if (n_a_rises >= 2U) {
-            for (size_t r = 0U; r + 1U < n_a_rises; ++r) {
-                const size_t i0 = a_rises[r];
-                const size_t i1 = a_rises[r + 1U];
-                const size_t period = i1 - i0;
-                if (period < 4U) { continue; }
-                for (size_t j = i0; j < i1; ++j) {
-                    const size_t prev_j = (j == 0U) ? 0U : (j - 1U);
-                    if ((j > 0U) &&
-                        ((ttl_cap_b_[prev_j] & PIN_J2_B) == 0U) &&
-                        ((ttl_cap_b_[j] & PIN_J2_B) != 0U)) {
-                        int32_t ddeg = static_cast<int32_t>(
-                            ((static_cast<int64_t>(j - i0) * 3600LL) + static_cast<int64_t>(period / 2U)) /
-                            static_cast<int64_t>(period));
-                        if (ddeg > 1800) { ddeg -= 3600; }
-                        ddeg_sum += ddeg;
-                        ddeg_cnt++;
-                        break;
-                    }
-                }
-            }
-        }
-        if ((trans_a >= 2U) && (trans_b >= 2U) && (ddeg_cnt > 0U)) {
-            out_wave.phase_diff_ddeg = static_cast<int16_t>(
-                (ddeg_sum >= 0)
-                    ? ((ddeg_sum + static_cast<int32_t>(ddeg_cnt / 2U)) / static_cast<int32_t>(ddeg_cnt))
-                    : ((ddeg_sum - static_cast<int32_t>(ddeg_cnt / 2U)) / static_cast<int32_t>(ddeg_cnt)));
+        /* Compute signed A->B phase difference via discrete Hilbert transform (0.1 deg) */
+        HilbertPhaseEstimator::Result hres{};
+        if ((trans_a >= 4U) && (trans_b >= 4U) &&
+            hilbert.estimateTtlSquare(ttl_cap_a_, PIN_J2_A, ttl_cap_b_, PIN_J2_B,
+                                      true, kTtlCapLen, hres) &&
+            hres.valid) {
+            out_wave.phase_diff_ddeg = hres.signed_dph_ddeg;
             flags |= LOWER_TTL_WAVE_PHASE_VALID;
         }
         out_wave.flags = flags;
@@ -653,9 +655,9 @@ bool Stm32BoardHal::pollTtlWaveCapture(uint32_t now_ms, bool ttl_active,
         return false;
     }
 
-    /* Adaptive capture rate targeting ~64 samples per full quadrature cycle (8 kHz .. 4.0 MHz) */
+    /* Adaptive capture rate targeting ~48 samples/cycle (~5.3 full cycles in 256 pts) */
     const uint32_t cyc_hz = edge_rate_hz / 4U;
-    uint32_t target_fs = (cyc_hz > 0U) ? (cyc_hz * 64U) : 8000U;
+    uint32_t target_fs = (cyc_hz > 0U) ? (cyc_hz * 48U) : 8000U;
     if (target_fs < 8000U)    { target_fs = 8000U; }
     if (target_fs > 4000000U) { target_fs = 4000000U; }
 
@@ -771,10 +773,17 @@ void Stm32BoardHal::writeDac(uint16_t dac_sin, uint16_t dac_cos) {
 }
 
 void Stm32BoardHal::setHeadPower(uint8_t mask) {
+    const bool was_j2 = (last_head_pwr_ & LOWER_HEAD_PWR_J2) != 0U;
+    const bool now_j2 = (mask & LOWER_HEAD_PWR_J2) != 0U;
+    last_head_pwr_ = mask;
+    if (!was_j2 && now_j2) {
+        j2_z_blank_until_ms_ = HAL_GetTick() + 20U;
+        TIM4->SR = 0U;
+    }
     HAL_GPIO_WritePin(PIN_PWR_J1_PORT, PIN_PWR_J1_EN,
                       (mask & LOWER_HEAD_PWR_J1) ? GPIO_PIN_SET : GPIO_PIN_RESET);
     HAL_GPIO_WritePin(PIN_PWR_J2_PORT, PIN_PWR_J2_EN,
-                      (mask & LOWER_HEAD_PWR_J2) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+                      now_j2 ? GPIO_PIN_SET : GPIO_PIN_RESET);
     HAL_GPIO_WritePin(PIN_PWR_J3_PORT, PIN_PWR_J3_EN,
                       (mask & LOWER_HEAD_PWR_J3) ? GPIO_PIN_SET : GPIO_PIN_RESET);
 }
@@ -966,10 +975,11 @@ uint8_t Stm32BoardHal::sampleIoStatus() const {
 void Stm32BoardHal::readTtlAndZeroPins(bool &ttl_a, bool &ttl_b, bool &j1_z, bool &j2_z) const {
     const uint32_t idr_a = GPIOA->IDR;
     const uint32_t idr_b = GPIOB->IDR;
+    /* U7 Ch2 (PB3) & Ch3 (PB9) are inverted relative to J1_Z (PB0). */
     ttl_a = (idr_a & PIN_J2_A) != 0U;
-    ttl_b = (idr_b & PIN_J2_B) != 0U;
+    ttl_b = (idr_b & PIN_J2_B) == 0U;
     j1_z  = (idr_b & PIN_J1_Z) != 0U;
-    j2_z  = (idr_b & PIN_J2_Z) != 0U;
+    j2_z  = (idr_b & PIN_J2_Z) == 0U;
 }
 
 int32_t Stm32BoardHal::readTtlEncoderCount() const {
@@ -1141,6 +1151,26 @@ void Stm32BoardHal::irqUsart3() {
     handleUartIrq(USART3, false, u3_tx_buf_, u3_tx_idx_, u3_tx_rem_);
 }
 
+void Stm32BoardHal::irqTim4() {
+    const uint32_t sr = TIM4->SR;
+    if ((sr & (TIM_SR_CC4IF | TIM_SR_CC4OF)) == 0U) {
+        return;
+    }
+    (void)TIM4->CCR4; /* Clears CC4IF hardware capture flag */
+    TIM4->SR = static_cast<uint32_t>(~TIM_SR_CC4OF);
+    if ((app_ == nullptr) || ((last_head_pwr_ & LOWER_HEAD_PWR_J2) == 0U)) {
+        return;
+    }
+    if (static_cast<int32_t>(HAL_GetTick() - j2_z_blank_until_ms_) < 0) {
+        return;
+    }
+    const int32_t cnt = static_cast<int32_t>(TIM2->CNT);
+    if ((app_->encCtrl() & LOWER_ENC_CTRL_Z_CLEAR) != 0U) {
+        TIM2->CNT = 0U;
+    }
+    app_->onJ2Zero(cnt, true);
+}
+
 void Stm32BoardHal::processAdcBlock(const uint32_t *buf, unsigned count) {
     if ((app_ == nullptr) || (count == 0U)) {
         return;
@@ -1188,7 +1218,7 @@ void Stm32BoardHal::processAdcBlock(const uint32_t *buf, unsigned count) {
     raw_1vpp_snap_.seq++;
     app_->onTtlPinSample(HAL_GetTick(),
                          (GPIOA->IDR & PIN_J2_A) != 0U,
-                         (GPIOB->IDR & PIN_J2_B) != 0U);
+                         (GPIOB->IDR & PIN_J2_B) == 0U);
 }
 
 void Stm32BoardHal::onAdcHalfCplt(ADC_HandleTypeDef *hadc) {
@@ -1217,15 +1247,8 @@ void Stm32BoardHal::onGpioExti(uint16_t pin) {
         return;
     }
     if (pin == PIN_J1_Z) {
-        const bool level = HAL_GPIO_ReadPin(PIN_J1_Z_PORT, PIN_J1_Z) == GPIO_PIN_SET;
-        app_->onJ1Zero(level);
-    } else if (pin == PIN_J2_Z) {
-        const bool level = HAL_GPIO_ReadPin(PIN_J2_Z_PORT, PIN_J2_Z) == GPIO_PIN_SET;
-        const int32_t cnt = static_cast<int32_t>(__HAL_TIM_GET_COUNTER(&htim2_));
-        if (level && ((app_->encCtrl() & LOWER_ENC_CTRL_Z_CLEAR) != 0U)) {
-            __HAL_TIM_SET_COUNTER(&htim2_, 0U);
-        }
-        app_->onJ2Zero(cnt, level);
+        /* PB0 is configured GPIO_MODE_IT_RISING (active-HIGH): latch unconditionally. */
+        app_->onJ1Zero(true);
     }
 }
 

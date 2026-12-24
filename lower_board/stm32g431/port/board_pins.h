@@ -25,7 +25,7 @@
  */
 #define BOARD_J3_DAC_ZERO_OFFSET_COUNTS (-57)
 
-/* J1 Z+- (5V differential) via AM26LV32E Ch4 -> PB0 digital EXTI0 */
+/* J1 Z+- (5V differential) via AM26LV32E Ch4 (4A=J1_Z_P, 4B=J1_Z_N -> active-HIGH) -> PB0 EXTI0 */
 #define PIN_J1_Z_PORT           GPIOB
 #define PIN_J1_Z                GPIO_PIN_0
 
@@ -35,7 +35,14 @@
 #define RAIL_DIV_RATIO_MILLI    3128U   /* (100k + 47k) / 47k x 1000 */
 #define VREF_MV                 2500U
 
-/* J2 quadrature encoder A/B (TIM2 CH1/CH2) and Z (EXTI) */
+/*
+ * J2 quadrature encoder A/B (TIM2 CH1/CH2) and Z (PB9 = TIM4_CH4 AF2).
+ * Verified PCB U7 (AM26LV32E) polarities (ProPrj_touch_lcd_0DRC_FIXED_main):
+ *   Ch1 (PB..->PA15): 1A=J2_A_P, 1B=J2_A_N -> 1Y non-inverted (1 = A+ > A-)
+ *   Ch2 (PB3):        2A=J2_B_N, 2B=J2_B_P -> 2Y INVERTED     (0 = B+ > B-)
+ *   Ch3 (PB9):        3A=J2_Z_N, 3B=J2_Z_P -> 3Y ACTIVE-LOW   (0 = Z+ > Z-, 1 = idle)
+ *   Ch4 (PB0):        4A=J1_Z_P, 4B=J1_Z_N -> 4Y ACTIVE-HIGH  (1 = Z+ > Z-, 0 = idle)
+ */
 #define PIN_J2_A_PORT           GPIOA
 #define PIN_J2_A                GPIO_PIN_15
 #define PIN_J2_B_PORT           GPIOB

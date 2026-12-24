@@ -165,6 +165,7 @@ static lower_cordic_telem_t s_last_telem;
 static bool     s_enc_valid    = false;
 static lower_encoder_t s_last_enc;
 static uint32_t s_z_flash_until_ms = 0U;
+static volatile bool s_z_flash_pending = false;
 static uint8_t  s_prev_j1_z_cnt = 0U;
 static uint16_t s_prev_j2_z_cnt = 0U;
 static bool     s_enc_cnt_primed = false;
@@ -186,8 +187,6 @@ static uint32_t    s_sweep_row;
 static bool        s_has_live_cursor;
 static lv_point_t  s_live_cursor_pt;
 static uint32_t    s_last_sample_ms;
-static lv_obj_t   *s_z_plot_marker;
-static lv_obj_t   *s_z_plot_label;
 static bool        s_capture_active;
 static bool        s_capture_has_data;
 static uint32_t    s_capture_end_ms;
@@ -387,28 +386,17 @@ static void draw_canvas_line(lv_obj_t *canvas, lv_color_t color, uint8_t width,
     lv_canvas_draw_line(canvas, points, count, &dsc);
 }
 
-/* Compact quarter-wave Q15 sine table (0..90 deg, 65 entries) for 1Vpp Z-phase canvas marker */
-static int32_t ui_sin_q15(uint16_t phase_u16)
+/* Format signed Hilbert quadrature phase error relative to 90 deg (0.1 deg, ASCII only). */
+static void format_phase_err(bool valid, int16_t err_ddeg, char *buf, size_t len)
 {
-    static const int16_t k_qsin[65] = {
-            0,   804,  1608,  2410,  3212,  4011,  4808,  5602,
-         6393,  7179,  7962,  8739,  9512, 10278, 11039, 11793,
-        12539, 13279, 14010, 14732, 15446, 16151, 16846, 17530,
-        18204, 18868, 19519, 20159, 20787, 21403, 22005, 22594,
-        23170, 23731, 24279, 24811, 25329, 25832, 26319, 26790,
-        27245, 27683, 28105, 28510, 28898, 29268, 29621, 29956,
-        30273, 30571, 30852, 31113, 31356, 31580, 31785, 31971,
-        32137, 32285, 32412, 32521, 32609, 32678, 32728, 32757,
-        32767
-    };
-    const uint16_t q = phase_u16 >> 14;
-    const uint16_t sub = phase_u16 & 0x3FFFU;
-    const uint16_t a = ((q & 1U) != 0U) ? (uint16_t)(16384U - sub) : sub;
-    const uint8_t idx = (uint8_t)(a >> 8);
-    const uint8_t frac = (uint8_t)(a & 0xFFU);
-    int32_t v = (idx >= 64U) ? (int32_t)k_qsin[64]
-                             : ((int32_t)k_qsin[idx] + ((((int32_t)k_qsin[idx + 1U] - (int32_t)k_qsin[idx]) * (int32_t)frac + 128) >> 8));
-    return (q >= 2U) ? -v : v;
+    if (!valid) {
+        snprintf(buf, len, "---.-");
+        return;
+    }
+    const int e = (int)err_ddeg;
+    const int e_abs = (e < 0) ? -e : e;
+    const char sgn = (e < 0) ? '-' : '+';
+    snprintf(buf, len, "%c%d.%d", sgn, e_abs / 10, e_abs % 10);
 }
 
 static uint32_t plot_now_ms(void)
@@ -532,22 +520,11 @@ static void refresh_capture_button(uint32_t now_ms)
     }
 }
 
-static void hide_z_plot_marker(void)
-{
-    if (s_z_plot_marker != NULL) {
-        lv_obj_add_flag(s_z_plot_marker, LV_OBJ_FLAG_HIDDEN);
-    }
-    if (s_z_plot_label != NULL) {
-        lv_obj_add_flag(s_z_plot_label, LV_OBJ_FLAG_HIDDEN);
-    }
-}
-
 static void clear_plot(void)
 {
     s_capture_active = false;
     s_capture_has_data = false;
     s_capture_last_tenths = 0U;
-    hide_z_plot_marker();
     draw_plot_background();
     reset_shape_metrics();
     refresh_capture_button(plot_now_ms());
@@ -820,12 +797,13 @@ static void redraw_bottom_strip(void)
 
         lv_obj_set_style_text_color(s_strip_label, lv_color_hex(0xE0F2FF), LV_PART_MAIN);
         if (s_telem_valid) {
-            const uint32_t deg_x10 = (uint32_t)s_last_telem.phase_u16 * 3600U / 65536U;
+            char ph_buf[12];
+            format_phase_err((s_last_telem.signal_quality & LOWER_SIG_PHASE_VALID) != 0U,
+                             s_last_telem.phase_err_ddeg, ph_buf, sizeof(ph_buf));
             lv_label_set_text_fmt(s_strip_label,
-                                  "1Vpp R:%umV  Ph:%u.%udeg  Z:%u(#%" PRIu32 ")",
+                                  "1Vpp R:%umV  Ph:%sdeg  Z:%u(#%" PRIu32 ")",
                                   (unsigned)r_mv,
-                                  (unsigned)(deg_x10 / 10U),
-                                  (unsigned)(deg_x10 % 10U),
+                                  ph_buf,
                                   z_lvl ? 1U : 0U, z_cnt);
         } else {
             lv_label_set_text_fmt(s_strip_label,
@@ -1341,10 +1319,8 @@ static void update_z_widgets(bool ttl, uint32_t now_ms)
 
     if (s_z_info_label != NULL) {
         if (!ttl && s_enc_valid && z_valid) {
-            const uint16_t z_ph_u16 = (uint16_t)(s_last_enc.j1_z_seq & 0xFFFFU);
-            const uint32_t z_deg_x10 = ((uint32_t)z_ph_u16 * 3600U) / 65536U;
-            lv_label_set_text_fmt(s_z_info_label, "Z#%" PRIu32 " Ph:%u.%udeg",
-                                  z_cnt, (unsigned)(z_deg_x10 / 10U), (unsigned)(z_deg_x10 % 10U));
+            lv_label_set_text_fmt(s_z_info_label, "Z#%" PRIu32 " L=%u",
+                                  z_cnt, z_lvl ? 1U : 0U);
         } else if (ttl && s_enc_valid && z_valid) {
             lv_label_set_text_fmt(s_z_info_label, "Z#%" PRIu32 " @%+" PRId32,
                                   z_cnt, s_last_enc.j2_index_pos);
@@ -1352,27 +1328,6 @@ static void update_z_widgets(bool ttl, uint32_t now_ms)
             lv_label_set_text_fmt(s_z_info_label, "Z: L=%u  Cnt:%" PRIu32,
                                   z_lvl ? 1U : 0U, z_cnt);
         }
-    }
-
-    /* 1Vpp Z-phase canvas marker */
-    if (!ttl && s_enc_valid && z_valid && (s_z_plot_marker != NULL) && (s_z_plot_label != NULL)) {
-        const uint16_t z_r_mv = (uint16_t)(s_last_enc.j1_z_seq >> 16);
-        const uint16_t z_ph_u16 = (uint16_t)(s_last_enc.j1_z_seq & 0xFFFFU);
-        const int64_t r_uv = (int64_t)z_r_mv * 1000LL;
-        const int32_t x_uv = (int32_t)((r_uv * ui_sin_q15(z_ph_u16)) >> 15);
-        const int32_t y_uv = (int32_t)((r_uv * ui_sin_q15((uint16_t)(z_ph_u16 + 16384U))) >> 15);
-        const lissajous_sample_t z_pt = { .x_uv = x_uv, .y_uv = y_uv };
-        const lv_point_t pt = map_sample(&z_pt);
-        lv_obj_set_pos(s_z_plot_marker, (lv_coord_t)(pt.x - 5), (lv_coord_t)(pt.y - 5));
-        lv_coord_t lx = (lv_coord_t)(pt.x + 8);
-        lv_coord_t ly = (lv_coord_t)(pt.y - 8);
-        if (lx > PLOT_WIDTH - 16) { lx = (lv_coord_t)(pt.x - 16); }
-        if (ly < 2) { ly = 2; }
-        lv_obj_set_pos(s_z_plot_label, lx, ly);
-        lv_obj_clear_flag(s_z_plot_marker, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_clear_flag(s_z_plot_label, LV_OBJ_FLAG_HIDDEN);
-    } else {
-        hide_z_plot_marker();
     }
 }
 
@@ -1453,16 +1408,17 @@ static void update_telem_widgets(void)
         }
     }
 
-    /* Lissajous circle radius & phase card (from STM32 hardware CORDIC) */
-    const uint32_t deg_x10 = ((uint32_t)t->phase_u16 * 3600U) / 65536U;
-    const uint16_t r_avg_mv = telem_radius_mv(t->vpp_avg_mv, ttl);
-    const uint16_t r_min_mv = telem_radius_mv(t->radius_min_mv, ttl);
-    const uint16_t r_max_mv = telem_radius_mv(t->radius_max_mv, ttl);
-    lv_label_set_text_fmt(s_amp_main_label, "R:%4u mV   Ph:%3u.%u deg",
-                          (unsigned)r_avg_mv,
-                          (unsigned)(deg_x10 / 10U),
-                          (unsigned)(deg_x10 % 10U));
-    if (ttl) {
+    /* Lissajous circle radius & Hilbert quadrature phase error card */
+    {
+        const bool ph_valid = (t->signal_quality & LOWER_SIG_PHASE_VALID) != 0U;
+        char ph_buf[12];
+        format_phase_err(ph_valid, t->phase_err_ddeg, ph_buf, sizeof(ph_buf));
+        const uint16_t r_avg_mv = telem_radius_mv(t->vpp_avg_mv, ttl);
+        const uint16_t r_min_mv = telem_radius_mv(t->radius_min_mv, ttl);
+        const uint16_t r_max_mv = telem_radius_mv(t->radius_max_mv, ttl);
+        lv_label_set_text_fmt(s_amp_main_label, "R:%4u mV   Ph:%s deg",
+                              (unsigned)r_avg_mv, ph_buf);
+        if (ttl) {
         if (single_fault) {
             lv_obj_set_style_text_color(s_amp_sub1_label, lv_color_hex(0xFF6B6B), LV_PART_MAIN);
             lv_label_set_text_fmt(s_amp_sub1_label, "1-CH FAULT: %s LOST (No Vel/Plot)",
@@ -1538,6 +1494,7 @@ static void update_telem_widgets(void)
                                   (unsigned)t->radius_counts);
         }
     }
+    }
 
     /* Signal quality badge */
     if (t->signal_quality & LOWER_SIG_LOST) {
@@ -1584,12 +1541,13 @@ static void update_sample_footer(const ui_event_t *event)
                                   z_lvl ? 1U : 0U, z_cnt);
         }
     } else {
-        const uint32_t deg_x10 = ((uint32_t)(uint16_t)s->raw[1] * 3600U) / 65536U;
+        char ph_buf[12];
+        format_phase_err(s_telem_valid && ((s_last_telem.signal_quality & LOWER_SIG_PHASE_VALID) != 0U),
+                         s_telem_valid ? s_last_telem.phase_err_ddeg : 0, ph_buf, sizeof(ph_buf));
         lv_label_set_text_fmt(s_footer_raw_label,
-                              "R:%4u mV  Ph:%3u.%u deg  Z:%u(#%" PRIu32 ")",
+                              "R:%4u mV  Ph:%s deg  Z:%u(#%" PRIu32 ")",
                               (unsigned)(uint16_t)s->raw[0],
-                              (unsigned)(deg_x10 / 10U),
-                              (unsigned)(deg_x10 % 10U),
+                              ph_buf,
                               z_lvl ? 1U : 0U, z_cnt);
     }
     lv_label_set_text_fmt(s_footer_cnt_label,
@@ -1687,8 +1645,8 @@ static void button_event_cb(lv_event_t *event)
         s_last_enc.flags &= (uint8_t)(LOWER_ENC_FLAG_J1_Z_LEVEL | LOWER_ENC_FLAG_J2_Z_LEVEL);
         s_prev_j1_z_cnt = 0U;
         s_prev_j2_z_cnt = 0U;
+        s_z_flash_pending = false;
         s_z_flash_until_ms = 0U;
-        hide_z_plot_marker();
         if (s_telem_valid) {
             s_last_telem.pos_nm = 0;
             s_last_telem.pos_active = 0;
@@ -1716,6 +1674,7 @@ static void button_event_cb(lv_event_t *event)
         s_capture_has_data = false;
         s_has_previous_point = false;
         s_enc_cnt_primed = false;
+        s_z_flash_pending = false;
         s_z_flash_until_ms = 0U;
         if (s_pwd_overlay != NULL) { lv_obj_add_flag(s_pwd_overlay, LV_OBJ_FLAG_HIDDEN); }
         if (s_p2_page != NULL)     { lv_obj_add_flag(s_p2_page, LV_OBJ_FLAG_HIDDEN); }
@@ -1826,6 +1785,7 @@ static void button_event_cb(lv_event_t *event)
     case ACT_SETUP_ENTER:
         s_debug_entered = true;
         s_enc_cnt_primed = false;
+        s_z_flash_pending = false;
         s_z_flash_until_ms = 0U;
         clear_plot();
         refresh_control_styles();
@@ -1988,24 +1948,6 @@ static void create_ui(void)
                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     lv_canvas_set_buffer(s_canvas, s_canvas_buffer, PLOT_WIDTH, PLOT_HEIGHT, LV_IMG_CF_TRUE_COLOR);
     lv_obj_set_pos(s_canvas, PLOT_X, PLOT_Y);
-
-    /* 1Vpp reference zero (Z) phase marker on Lissajous canvas */
-    s_z_plot_marker = lv_obj_create(s_canvas);
-    lv_obj_remove_style_all(s_z_plot_marker);
-    lv_obj_set_size(s_z_plot_marker, 10, 10);
-    lv_obj_set_style_radius(s_z_plot_marker, 5, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(s_z_plot_marker, lv_color_hex(0xE879F9), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(s_z_plot_marker, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_border_color(s_z_plot_marker, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_border_width(s_z_plot_marker, 2, LV_PART_MAIN);
-    lv_obj_clear_flag(s_z_plot_marker, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(s_z_plot_marker, LV_OBJ_FLAG_HIDDEN);
-
-    s_z_plot_label = lv_label_create(s_canvas);
-    lv_label_set_text(s_z_plot_label, "Z");
-    lv_obj_set_style_text_font(s_z_plot_label, &lv_font_montserrat_14, LV_PART_MAIN);
-    lv_obj_set_style_text_color(s_z_plot_label, lv_color_hex(0xF0ABFC), LV_PART_MAIN);
-    lv_obj_add_flag(s_z_plot_label, LV_OBJ_FLAG_HIDDEN);
 
     /* --- Left Bottom Strip: 1Vpp Amp Bar / TTL Density Oscilloscope (380x44) --- */
     s_strip_canvas = lv_canvas_create(screen);
@@ -2621,6 +2563,15 @@ static void ui_timer_cb(lv_timer_t *timer)
         }
     }
 
+    if (s_z_flash_pending) {
+        s_z_flash_pending = false;
+        s_z_flash_until_ms = now_ms + Z_FLASH_HOLD_MS;
+        if (s_z_flash_until_ms == 0U) {
+            s_z_flash_until_ms = 1U;
+        }
+        telem_dirty = true;
+    }
+
     if ((s_z_flash_until_ms != 0U) && ((int32_t)(now_ms - s_z_flash_until_ms) >= 0)) {
         s_z_flash_until_ms = 0U;
         telem_dirty = true;
@@ -2860,8 +2811,13 @@ void lissajous_ui_submit_encoder(const lower_encoder_t *encoder, bool valid)
     if (s_event_queue == NULL) {
         return;
     }
-    if (uxQueueSpacesAvailable(s_event_queue) < UI_COUNTER_QUEUE_RESERVE) {
-        return;
+    if (valid && (encoder != NULL)) {
+        const bool latch_hit = is_ttl_mode()
+            ? ((encoder->flags & LOWER_ENC_FLAG_J2_Z_LATCH) != 0U)
+            : ((encoder->flags & LOWER_ENC_FLAG_J1_Z_LATCH) != 0U);
+        if (latch_hit) {
+            s_z_flash_pending = true;
+        }
     }
     ui_event_t event = {
         .kind = UI_EVENT_ENCODER,
@@ -2870,7 +2826,7 @@ void lissajous_ui_submit_encoder(const lower_encoder_t *encoder, bool valid)
     if (encoder != NULL) {
         event.u.encoder = *encoder;
     }
-    (void)xQueueSend(s_event_queue, &event, 0);
+    enqueue_event(event);
 }
 
 void lissajous_ui_submit_ttl_wave(const lower_ttl_wave_t *wave, bool valid)
@@ -3011,8 +2967,8 @@ bool lissajous_ui_request_zero(void)
     s_last_enc.flags &= (uint8_t)(LOWER_ENC_FLAG_J1_Z_LEVEL | LOWER_ENC_FLAG_J2_Z_LEVEL);
     s_prev_j1_z_cnt = 0U;
     s_prev_j2_z_cnt = 0U;
+    s_z_flash_pending = false;
     s_z_flash_until_ms = 0U;
-    hide_z_plot_marker();
     if (s_telem_valid) {
         s_last_telem.pos_nm = 0;
         s_last_telem.pos_active = 0;

@@ -507,9 +507,21 @@ static void lower_log_status_line(bool acquiring, uint8_t fw_version,
     const unsigned z_cnt = enc_valid
         ? (is_ttl ? (unsigned)enc->j2_index_count : (unsigned)enc->j1_z_count)
         : 0U;
+    char ph_err_buf[16];
+    if (telem_valid && ((telem->signal_quality & LOWER_SIG_PHASE_VALID) != 0U))
+    {
+        const int e = (int)telem->phase_err_ddeg;
+        const int e_abs = (e < 0) ? -e : e;
+        (void)snprintf(ph_err_buf, sizeof(ph_err_buf), "%c%d.%ddeg",
+                       (e < 0) ? '-' : '+', e_abs / 10, e_abs % 10);
+    }
+    else
+    {
+        (void)snprintf(ph_err_buf, sizeof(ph_err_buf), "N/A");
+    }
     ESP_LOGI(TAG,
              "STAT state=%s fw=0x%02X vbat=%umV pwr_fl=0x%02X "
-             "R=%umV(sinpp=%u,cospp=%u) r_cnt=%u phase=%u pos=%" PRId64 "nm cyc=%" PRId32 " "
+             "R=%umV(sinpp=%u,cospp=%u) r_cnt=%u ph_err=%s pos=%" PRId64 "nm cyc=%" PRId32 " "
              "dir=%d q=0x%02X z=(%u,#%u) raw=(%d,%d,%d,%d) rx=%" PRIu32 " bus_err=%" PRIu32 " "
              "crc_err=%" PRIu32 " gap=%" PRIu32,
              acquiring ? "RUN" : "IDLE",
@@ -520,7 +532,7 @@ static void lower_log_status_line(bool acquiring, uint8_t fw_version,
              telem_valid ? (unsigned)telem->sin_vpp_mv : 0U,
              telem_valid ? (unsigned)telem->cos_vpp_mv : 0U,
              telem_valid ? (unsigned)telem->radius_counts : 0U,
-             telem_valid ? (unsigned)telem->phase_u16 : 0U,
+             ph_err_buf,
              telem_valid ? telem->pos_nm : 0LL,
              telem_valid ? telem->cycles_1vpp : 0,
              telem_valid ? (int)(is_ttl ? telem->dir_ttl : telem->dir_1vpp) : 0,
@@ -943,11 +955,11 @@ static void lower_register_task(void *arg)
             continue;
         }
 
-        /* Poll telemetry (50 ms when acquiring, 250 ms keepalive when idle) */
+        /* Poll telemetry & encoder every 50 ms in BOTH RUN and IDLE for responsive ZERO LED */
         if ((fw_version >= 0x22U) && (xTaskGetTickCount() >= next_telem_tick))
         {
             lower_cordic_telem_t telem;
-            const uint32_t period_ms = acquiring ? LOWER_TELEM_PERIOD_MS : 250U;
+            const uint32_t period_ms = LOWER_TELEM_PERIOD_MS;
             next_telem_tick = xTaskGetTickCount() + pdMS_TO_TICKS(period_ms);
             ret = lower_i2c_link_read_cordic_telem(&telem);
             if (ret == ESP_OK)

@@ -309,6 +309,7 @@
           <Files>
             <File><FileName>board_hal.hpp</FileName><FileType>5</FileType><FilePath>..\app\board_hal.hpp</FilePath></File>
             <File><FileName>cordic_decoder.hpp</FileName><FileType>5</FileType><FilePath>..\app\cordic_decoder.hpp</FilePath></File>
+            <File><FileName>hilbert_phase.hpp</FileName><FileType>5</FileType><FilePath>..\app\hilbert_phase.hpp</FilePath></File>
             <File><FileName>heydemann_calibrator.hpp</FileName><FileType>5</FileType><FilePath>..\app\heydemann_calibrator.hpp</FilePath></File>
             <File><FileName>sample_fifo.hpp</FileName><FileType>5</FileType><FilePath>..\app\sample_fifo.hpp</FilePath></File>
             <File><FileName>power_monitor.hpp</FileName><FileType>5</FileType><FilePath>..\app\power_monitor.hpp</FilePath></File>

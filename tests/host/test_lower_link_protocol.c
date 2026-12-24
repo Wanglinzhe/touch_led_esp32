@@ -227,6 +227,41 @@ static void test_encoder_and_ttl_wave(void)
           p2_out.active_port == 0U);
     buf[2] ^= 0x04U;
     CHECK(lower_parse_stc_p2(buf, LOWER_STC_P2_LEN, &p2_out) == LOWER_PARSE_BAD_CRC);
+
+    lower_cordic_telem_t ct_in;
+    lower_cordic_telem_t ct_out;
+    memset(&ct_in, 0, sizeof(ct_in));
+    ct_in.pos_nm = -123456789LL;
+    ct_in.pos_active = -42;
+    ct_in.pos_1vpp = -42;
+    ct_in.pos_ttl = 99;
+    ct_in.cycles_1vpp = -3;
+    ct_in.ttl_edge_rate_hz = 12345U;
+    ct_in.phase_u16 = 0x4000U;
+    ct_in.radius_counts = 1024U;
+    ct_in.vpp_avg_mv = 995U;
+    ct_in.sin_vpp_mv = 1000U;
+    ct_in.cos_vpp_mv = 990U;
+    ct_in.radius_min_mv = 980U;
+    ct_in.radius_max_mv = 1010U;
+    ct_in.dir_1vpp = LOWER_DIR_FORWARD;
+    ct_in.dir_ttl = LOWER_DIR_REVERSE;
+    ct_in.signal_quality = LOWER_SIG_OK | LOWER_SIG_PHASE_VALID;
+    ct_in.mode_echo = LOWER_MODE_1VPP | LOWER_MODE_CAL_OUT_EN;
+    ct_in.phase_err_ddeg = -123;
+
+    CHECK(LOWER_CORDIC_TELEM_LEN == 50U);
+    CHECK(lower_encode_cordic_telem(&ct_in, buf, sizeof(buf)) == LOWER_CORDIC_TELEM_LEN);
+    CHECK(lower_parse_cordic_telem(buf, LOWER_CORDIC_TELEM_LEN, &ct_out) == LOWER_PARSE_OK);
+    CHECK(ct_out.pos_nm == ct_in.pos_nm);
+    CHECK(ct_out.phase_err_ddeg == -123);
+    CHECK((ct_out.signal_quality & LOWER_SIG_PHASE_VALID) != 0U);
+    ct_in.phase_err_ddeg = 45;
+    CHECK(lower_encode_cordic_telem(&ct_in, buf, sizeof(buf)) == LOWER_CORDIC_TELEM_LEN);
+    CHECK(lower_parse_cordic_telem(buf, LOWER_CORDIC_TELEM_LEN, &ct_out) == LOWER_PARSE_OK);
+    CHECK(ct_out.phase_err_ddeg == 45);
+    buf[46] ^= 0x01U;
+    CHECK(lower_parse_cordic_telem(buf, LOWER_CORDIC_TELEM_LEN, &ct_out) == LOWER_PARSE_BAD_CRC);
 }
 
 int main(void)

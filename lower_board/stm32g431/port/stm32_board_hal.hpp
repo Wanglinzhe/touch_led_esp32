@@ -13,6 +13,7 @@ extern "C" {
 
 namespace grating::lower {
 
+class HilbertPhaseEstimator;
 class LowerBoardApp;
 
 /**
@@ -58,7 +59,8 @@ public:
     uint32_t i2cRecoverCount() const { return i2c_recover_cnt_; }
     Raw1VppSnapshot raw1VppSnapshot() const { return raw_1vpp_snap_; }
     bool pollTtlWaveCapture(uint32_t now_ms, bool ttl_active, uint32_t edge_rate_hz,
-                            int32_t vel_edges_s, lower_ttl_wave_t &out_wave);
+                            int32_t vel_edges_s, HilbertPhaseEstimator &hilbert,
+                            lower_ttl_wave_t &out_wave);
     void pollUsb();
     void feedWatchdog();
     void sleepUntilEvent();
@@ -87,6 +89,7 @@ public:
     void irqI2cEr();
     void irqUsart1();
     void irqUsart3();
+    void irqTim4();
 
     void onAdcHalfCplt(ADC_HandleTypeDef *hadc);
     void onAdcFullCplt(ADC_HandleTypeDef *hadc);
@@ -168,6 +171,8 @@ private:
     bool uart_swap_       = false;
     bool uart_ready_      = false;
     bool rng_ready_       = false;
+    uint8_t last_head_pwr_ = 0U;
+    uint32_t j2_z_blank_until_ms_ = 0U;
 };
 
 }  // namespace grating::lower

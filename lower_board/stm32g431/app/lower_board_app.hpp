@@ -7,6 +7,7 @@
 #include "board_hal.hpp"
 #include "cordic_decoder.hpp"
 #include "heydemann_calibrator.hpp"
+#include "hilbert_phase.hpp"
 #include "power_monitor.hpp"
 #include "sample_fifo.hpp"
 #include "stc_serial_host.hpp"
@@ -35,7 +36,8 @@ namespace grating::lower {
  */
 class LowerBoardApp {
 public:
-    static constexpr uint8_t  kFwVersion       = 0x27U; /* v2.7: STC32 P2.4-P2.7 remote & EEPROM ctrl */
+    static constexpr uint8_t  kFwVersion       = 0x28U; /* v2.8: TIM4_CH4 TTL Z + Hilbert phase err */
+    static constexpr size_t   kHilbert1VppLen  = HilbertPhaseEstimator::k1VppN;
     static constexpr size_t   kStcWinMs        = 20U;
     static constexpr size_t   kTtlVelWinMs     = 20U;
     static constexpr uint32_t kTtlActiveWinMs  = 350U;
@@ -77,6 +79,10 @@ public:
     void updatePeriodicMetrics(uint32_t now_ms, int32_t j2_count);
     void onMillisTick(uint32_t now_ms, int32_t j2_count);
     void updateTtlWave(uint32_t now_ms, const lower_ttl_wave_t &wave);
+    bool popHilbert1VppIntoEstimator();
+    void commitHilbert1VppResult(const HilbertPhaseEstimator::Result &res);
+    bool processHilbert1Vpp();
+    HilbertPhaseEstimator &hilbertEstimator() { return hilbert_; }
     bool isTtlDualValid(uint32_t now_ms) const;
     int32_t ttlVelocityEdgesS() const { return vel_edges_s_; }
     uint32_t ttlEdgeRateHz() const { return ttl_edge_rate_hz_; }
@@ -120,6 +126,8 @@ private:
     int64_t computePosNm(int32_t count, uint32_t divisor) const;
     bool isCalOutputActive() const;
     void zeroAllPositions();
+    void resetHilbertState();
+    void updateHilbertDecim();
     void pushSampleRecord(const int16_t ch[LOWER_CHANNEL_COUNT]);
     void writeCtrl(uint8_t value);
     void writeWorkMode(uint8_t value);
@@ -134,6 +142,7 @@ private:
     CordicDecoder cordic_;
     CordicDecoder stc_cordic_;
     HeydemannCalibrator calibrator_;
+    HilbertPhaseEstimator hilbert_;
     SampleFifo<lower_sample_t, kFifoDepth> fifo_;
     PowerMonitor power_;
     StcSerialHost serial_;
@@ -200,6 +209,25 @@ private:
     uint32_t stc_win_total_cnt_  = 0U;
     uint8_t  stc_win_idx_        = 0U;
     bool     stc_win_clipped_    = false;
+
+    /* 1Vpp adaptive uniform-time Hilbert capture & smoothed phase errors (0.1 deg) */
+    int16_t  h1_sin_[kHilbert1VppLen]{};
+    int16_t  h1_cos_[kHilbert1VppLen]{};
+    uint16_t h1_decim_           = 32U;
+    uint16_t h1_sub_             = 0U;
+    uint8_t  h1_idx_             = 0U;
+    int8_t   h1_dir_             = 0;
+    bool     h1_ready_           = false;
+    int64_t  h1_prev_phase64_    = 0;
+    uint32_t h1_prev_ms_         = 0U;
+    bool     h1_rate_primed_     = false;
+    uint32_t h1_cyc_dhz_         = 0U;
+    int32_t  ph_err_1vpp_q8_     = 0;
+    int16_t  ph_err_1vpp_ddeg_   = 0;
+    bool     ph_err_1vpp_valid_  = false;
+    int32_t  ph_err_ttl_q8_      = 0;
+    int16_t  ph_err_ttl_ddeg_    = 0;
+    bool     ph_err_ttl_valid_   = false;
 
     /* Averaging & sequence state */
     int32_t acc_[2]{};

@@ -295,6 +295,7 @@ public:
     }
 
     uint16_t phaseU16() const { return phase_u16_; }
+    int64_t  accumPhase64() const { return accum_phase_64_; }
     uint16_t radiusCounts() const { return radius_counts_; }
     uint16_t vppAvgMv() const { return vpp_avg_mv_; }
     int8_t   direction() const { return dir_; }

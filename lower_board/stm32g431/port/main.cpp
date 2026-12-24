@@ -186,11 +186,27 @@ int main() {
             hal.uartSend(tx_frame.port_j1, tx_frame.data, tx_frame.len);
         }
 
-        /* Zero-CPU TIM3+DMA raw TTL A/B/Z waveform capture & phase measurement */
+        /* Zero-CPU TIM3+DMA raw TTL A/B/Z waveform capture & Hilbert phase measurement */
         lower_ttl_wave_t ttl_wave{};
-        if (hal.pollTtlWaveCapture(now, ttl_active, ttl_rate_hz, ttl_vel, ttl_wave)) {
+        if (hal.pollTtlWaveCapture(now, ttl_active, ttl_rate_hz, ttl_vel,
+                                   app.hilbertEstimator(), ttl_wave)) {
             IrqGuard lock;
             app.updateTtlWave(now, ttl_wave);
+        }
+
+        /* Non-blocking 1Vpp Hilbert quadrature phase-error update (FFT runs outside IrqGuard) */
+        if (!ttl_active) {
+            bool run_h1 = false;
+            {
+                IrqGuard lock;
+                run_h1 = app.popHilbert1VppIntoEstimator();
+            }
+            if (run_h1) {
+                grating::lower::HilbertPhaseEstimator::Result hres{};
+                (void)app.hilbertEstimator().computeLoaded1Vpp(hres);
+                IrqGuard lock;
+                app.commitHilbert1VppResult(hres);
+            }
         }
 
         /* Sample 5V supply rail every 100 ms (4x 12-bit injected sum -> 14-bit). */

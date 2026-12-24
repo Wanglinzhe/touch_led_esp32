@@ -138,6 +138,7 @@
 #define LOWER_SIG_MOVING            (1U << 4)  /* active phase motion detected              */
 #define LOWER_SIG_CORDIC_LOCKED     (1U << 5)  /* CORDIC phase tracking locked              */
 #define LOWER_SIG_USABLE            (1U << 6)  /* Usable blue band (0.70-0.85V / 1.15-1.30V)*/
+#define LOWER_SIG_PHASE_VALID       (1U << 7)  /* Hilbert quadrature phase error valid     */
 
 typedef enum
 {
@@ -155,7 +156,7 @@ typedef enum
 #define LOWER_POWER_LEN             8U   /* vbat_mv u16, soc, chg, temp, flags, crc16 */
 #define LOWER_ENCODER_LEN           18U  /* j2_cnt32, j2_idx32, j2_idx_cnt16, j1_z_seq32, j1_z_cnt8, flags8, crc16 */
 #define LOWER_SER_STATS_LEN         18U  /* ok32, timeout32, crc32, fmt32, crc16 */
-#define LOWER_CORDIC_TELEM_LEN      48U  /* i64 + 4*i32 + u32 + 7*u16 + 2*i8 + 2*u8 + crc16 */
+#define LOWER_CORDIC_TELEM_LEN      50U  /* i64 + 4*i32 + u32 + 7*u16 + 2*i8 + 2*u8 + i16 + crc16 */
 #define LOWER_TTL_WAVE_SAMPLES      128U
 #define LOWER_TTL_WAVE_BYTES        (LOWER_TTL_WAVE_SAMPLES / 8U)
 #define LOWER_TTL_WAVE_LEN          66U  /* u32 + i32 + 3*u16 + u8 + u8 + 16B A + 16B B + 16B Z + crc16 */
@@ -266,6 +267,7 @@ typedef struct
     int8_t   dir_ttl;          /* LOWER_DIR_FORWARD(+1), REVERSE(-1), STOPPED(0)       */
     uint8_t  signal_quality;   /* Active LOWER_SIG_* bitmask (J1 1Vpp or J2 STC32)     */
     uint8_t  mode_echo;        /* Persistent LOWER_REG_WORK_MODE bits                  */
+    int16_t  phase_err_ddeg;   /* Hilbert quadrature error vs 90 deg (0.1 deg, +-900)  */
 } lower_cordic_telem_t;
 
 typedef struct

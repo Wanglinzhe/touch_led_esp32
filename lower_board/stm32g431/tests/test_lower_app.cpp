@@ -973,6 +973,175 @@ void testStm32Optimizations() {
     }
 }
 
+void testHilbertPhaseAndZeroCapture() {
+    using grating::lower::HilbertPhaseEstimator;
+    constexpr double kPi = 3.14159265358979323846;
+
+    HilbertPhaseEstimator est;
+    const double test_eps[] = {-10.0, -2.5, -0.4, 0.0, 0.4, 2.5, 10.0};
+
+    /* 1. 1Vpp forward & reverse with DC offset and gain imbalance */
+    int16_t sbuf[128]{};
+    int16_t cbuf[128]{};
+    for (double eps : test_eps) {
+        const int dirs[] = {1, -1};
+        for (int dir : dirs) {
+            for (size_t i = 0; i < 128; ++i) {
+                const double th = static_cast<double>(dir) * (2.0 * kPi * 5.7 * static_cast<double>(i) / 128.0);
+                sbuf[i] = static_cast<int16_t>(std::llround(3600.0 * std::sin(th) + 420.0));
+                cbuf[i] = static_cast<int16_t>(std::llround(2700.0 * std::cos(th + eps * kPi / 180.0) - 310.0));
+            }
+            HilbertPhaseEstimator::Result r{};
+            assert(est.estimate1Vpp(sbuf, cbuf, 128, r));
+            assert(r.valid);
+            const double got = static_cast<double>(r.err_ddeg) / 10.0;
+            assert(std::fabs(got - eps) < 0.15);
+            assert(r.coherence_permille >= 990U);
+        }
+    }
+
+    /* 2. 1Vpp strong 2x speed chirp */
+    for (double eps : test_eps) {
+        double th = 0.3;
+        for (size_t i = 0; i < 128; ++i) {
+            th += 2.0 * kPi * (3.5 + 4.0 * static_cast<double>(i) / 128.0) / 128.0;
+            sbuf[i] = static_cast<int16_t>(std::llround(3400.0 * std::sin(th) + 250.0));
+            cbuf[i] = static_cast<int16_t>(std::llround(2900.0 * std::cos(th + eps * kPi / 180.0) - 180.0));
+        }
+        HilbertPhaseEstimator::Result r{};
+        assert(est.estimate1Vpp(sbuf, cbuf, 128, r));
+        assert(r.valid);
+        const double got = static_cast<double>(r.err_ddeg) / 10.0;
+        assert(std::fabs(got - eps) < 0.15);
+    }
+
+    /* 3. Static / single-channel rejection for 1Vpp */
+    {
+        for (size_t i = 0; i < 128; ++i) {
+            sbuf[i] = 1000;
+            cbuf[i] = static_cast<int16_t>(std::llround(3000.0 * std::cos(2.0 * kPi * 5.0 * static_cast<double>(i) / 128.0)));
+        }
+        HilbertPhaseEstimator::Result r{};
+        assert(!est.estimate1Vpp(sbuf, cbuf, 128, r) && !r.valid);
+    }
+
+    /* 4. TTL square wave with invert_b=true & asymmetric duty cycle */
+    uint16_t pa[256]{};
+    uint16_t pb[256]{};
+    const uint16_t kMaskA = (1U << 15);
+    const uint16_t kMaskB = (1U << 3);
+    for (double eps : test_eps) {
+        double sum = 0.0;
+        int ok_cnt = 0;
+        for (int p = 0; p < 6; ++p) {
+            const double p0 = 0.5 * static_cast<double>(p);
+            for (size_t i = 0; i < 256; ++i) {
+                const double th = p0 + 2.0 * kPi * 4.7 * static_cast<double>(i) / 256.0;
+                const bool a_hi = std::sin(th) > 0.10;
+                const bool b_hi = std::cos(th + eps * kPi / 180.0) > -0.10;
+                pa[i] = a_hi ? kMaskA : 0U;
+                pb[i] = b_hi ? 0U : kMaskB; /* Inverted hardware pin: 0 = B+ > B- */
+            }
+            HilbertPhaseEstimator::Result r{};
+            assert(est.estimateTtlSquare(pa, kMaskA, pb, kMaskB, true, 256, r));
+            assert(r.valid);
+            const double got = static_cast<double>(r.err_ddeg) / 10.0;
+            sum += got;
+            ok_cnt++;
+        }
+        const double mean = sum / static_cast<double>(ok_cnt);
+        assert(std::fabs(mean - eps) < 0.6);
+    }
+
+    /* 5. TTL single-edge / dithering rejection */
+    {
+        for (size_t i = 0; i < 256; ++i) {
+            pa[i] = (i == 128) ? kMaskA : 0U;
+            pb[i] = 0U;
+        }
+        HilbertPhaseEstimator::Result r{};
+        assert(!est.estimateTtlSquare(pa, kMaskA, pb, kMaskB, true, 256, r) && !r.valid);
+    }
+
+    /* 6. End-to-end LowerBoardApp 1Vpp adaptive Hilbert + TTL wave Hilbert + Z capture/release */
+    {
+        MockBoardHal hal;
+        LowerBoardApp app(hal);
+        app.init();
+        SecHostClient cli;
+        cli.handshake(app);
+
+        const uint8_t run_1vpp[] = {LOWER_REG_CTRL, LOWER_CTRL_RUN | LOWER_CTRL_FIFO_CLEAR};
+        cli.write(app, run_1vpp, sizeof(run_1vpp));
+
+        /* Inject +1.5 deg phase error at 50 kHz with 6 cycles / 4096 samples */
+        bool computed = false;
+        for (int i = 0; i < 5000; ++i) {
+            const double th = 2.0 * kPi * (static_cast<double>(i) / 640.0);
+            const int16_t s = static_cast<int16_t>(std::llround(3200.0 * std::sin(th) + 120.0));
+            const int16_t c = static_cast<int16_t>(std::llround(3000.0 * std::cos(th + 1.5 * kPi / 180.0) - 90.0));
+            app.onAdcSample(s, c, 0);
+            if ((i % 50) == 0) {
+                app.onMillisTick(static_cast<uint32_t>(i / 50), 0);
+            }
+            if (app.processHilbert1Vpp()) {
+                computed = true;
+            }
+        }
+        assert(computed);
+        const auto t1 = app.cordicTelem();
+        assert((t1.signal_quality & LOWER_SIG_PHASE_VALID) != 0U);
+        assert(t1.phase_err_ddeg >= 12 && t1.phase_err_ddeg <= 18);
+
+        /* Switch to TTL and verify TTL phase_err_ddeg + single-channel fault clearing */
+        const uint8_t stop_cmd[] = {LOWER_REG_CTRL, 0U};
+        const uint8_t ttl_mode[] = {LOWER_REG_WORK_MODE, LOWER_MODE_TTL};
+        const uint8_t run_cmd[]  = {LOWER_REG_CTRL, LOWER_CTRL_RUN | LOWER_CTRL_FIFO_CLEAR};
+        cli.write(app, stop_cmd, sizeof(stop_cmd));
+        cli.write(app, ttl_mode, sizeof(ttl_mode));
+        cli.write(app, run_cmd, sizeof(run_cmd));
+
+        lower_ttl_wave_t w{};
+        w.sample_rate_hz = 8000U;
+        w.vel_edges_s = 400;
+        w.phase_diff_ddeg = 924; /* +2.4 deg error */
+        w.flags = LOWER_TTL_WAVE_A_ACTIVE | LOWER_TTL_WAVE_B_ACTIVE | LOWER_TTL_WAVE_PHASE_VALID;
+        app.updateTtlWave(100U, w);
+        auto tt = app.cordicTelem();
+        assert((tt.signal_quality & LOWER_SIG_PHASE_VALID) != 0U);
+        assert(tt.phase_err_ddeg == 24);
+
+        /* Single-channel fault clears LOWER_SIG_PHASE_VALID */
+        w.flags = LOWER_TTL_WAVE_A_ACTIVE;
+        app.updateTtlWave(120U, w);
+        tt = app.cordicTelem();
+        assert((tt.signal_quality & LOWER_SIG_PHASE_VALID) == 0U);
+
+        /* Verify J2 Z latch, count, clear-on-read, and J3 Z level release */
+        const uint8_t out_j2[] = {LOWER_REG_OUT_CFG, LOWER_OUT_CFG_DAC_EN | LOWER_OUT_CFG_Z_FROM_J2};
+        cli.write(app, out_j2, sizeof(out_j2));
+        app.onJ2Zero(1234, true);
+        assert(hal.j3_z);
+        app.updateZeroLevels(false, false);
+        assert(!hal.j3_z);
+
+        const uint8_t *enc_raw = nullptr;
+        (void)cli.read(app, LOWER_REG_ENCODER, LOWER_ENCODER_LEN, enc_raw);
+        lower_encoder_t enc{};
+        assert(lower_parse_encoder(enc_raw, LOWER_ENCODER_LEN, &enc) == LOWER_PARSE_OK);
+        assert(enc.j2_index_pos == 1234 && enc.j2_index_count == 1U);
+        assert((enc.flags & LOWER_ENC_FLAG_J2_Z_LATCH) != 0U);
+        assert((enc.flags & LOWER_ENC_FLAG_J2_Z_VALID) != 0U);
+
+        /* Second read clears LATCH bit while preserving VALID and count */
+        (void)cli.read(app, LOWER_REG_ENCODER, LOWER_ENCODER_LEN, enc_raw);
+        assert(lower_parse_encoder(enc_raw, LOWER_ENCODER_LEN, &enc) == LOWER_PARSE_OK);
+        assert((enc.flags & LOWER_ENC_FLAG_J2_Z_LATCH) == 0U);
+        assert((enc.flags & LOWER_ENC_FLAG_J2_Z_VALID) != 0U);
+        assert(enc.j2_index_count == 1U);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -985,6 +1154,7 @@ int main() {
     testAppEndToEnd();
     testCordic1VppAndTtlWorkflow();
     testStm32Optimizations();
-    std::printf("LowerBoardApp (C++17 OOP + CORDIC + RFC8439 AEAD + v2.4 Opt): all unit tests passed!\n");
+    testHilbertPhaseAndZeroCapture();
+    std::printf("LowerBoardApp (C++17 OOP + CORDIC + RFC8439 AEAD + Hilbert v2.8): all unit tests passed!\n");
     return 0;
 }

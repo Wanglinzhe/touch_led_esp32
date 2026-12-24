@@ -330,6 +330,7 @@ lower_parse_result_t lower_parse_cordic_telem(const uint8_t *buffer, size_t leng
     telem->dir_ttl          = (int8_t)buffer[43];
     telem->signal_quality   = buffer[44];
     telem->mode_echo        = buffer[45];
+    telem->phase_err_ddeg   = (int16_t)load_le16(buffer + 46);
     return LOWER_PARSE_OK;
 }
 
@@ -360,6 +361,7 @@ size_t lower_encode_cordic_telem(const lower_cordic_telem_t *telem, uint8_t *buf
     buffer[43] = (uint8_t)telem->dir_ttl;
     buffer[44] = telem->signal_quality;
     buffer[45] = telem->mode_echo;
+    store_le16(buffer + 46, (uint16_t)telem->phase_err_ddeg);
     append_crc(buffer, LOWER_CORDIC_TELEM_LEN - 2U);
     return LOWER_CORDIC_TELEM_LEN;
 }

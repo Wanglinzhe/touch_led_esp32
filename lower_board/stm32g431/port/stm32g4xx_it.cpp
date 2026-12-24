@@ -15,6 +15,7 @@ void I2C2_EV_IRQHandler(void)    { grating::lower::Stm32BoardHal::instance().irq
 void I2C2_ER_IRQHandler(void)    { grating::lower::Stm32BoardHal::instance().irqI2cEr(); }
 void EXTI0_IRQHandler(void)      { HAL_GPIO_EXTI_IRQHandler(GPIO_PIN_0); }
 void EXTI9_5_IRQHandler(void)    { HAL_GPIO_EXTI_IRQHandler(GPIO_PIN_9); }
+void TIM4_IRQHandler(void)       { grating::lower::Stm32BoardHal::instance().irqTim4(); }
 void USART1_IRQHandler(void)     { grating::lower::Stm32BoardHal::instance().irqUsart1(); }
 void USART3_IRQHandler(void)     { grating::lower::Stm32BoardHal::instance().irqUsart3(); }
 

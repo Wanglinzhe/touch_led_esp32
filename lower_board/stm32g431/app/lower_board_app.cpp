@@ -77,6 +77,7 @@ void LowerBoardApp::setDefaults() {
     serial_.reset();
     fifo_.clear();
     resetAccumulator();
+    resetHilbertState();
 
     seq_ = 0U;
     std::memset(&latest_, 0, sizeof(latest_));
@@ -121,6 +122,78 @@ void LowerBoardApp::resetAccumulator() {
     acc_[1] = 0;
     acc_count_ = 0U;
     polar_staged_ = false;
+}
+
+void LowerBoardApp::resetHilbertState() {
+    h1_decim_          = 32U;
+    h1_sub_            = 0U;
+    h1_idx_            = 0U;
+    h1_dir_            = 0;
+    h1_ready_          = false;
+    h1_prev_phase64_   = cordic_.accumPhase64();
+    h1_prev_ms_        = 0U;
+    h1_rate_primed_    = false;
+    h1_cyc_dhz_        = 0U;
+    ph_err_1vpp_q8_    = 0;
+    ph_err_1vpp_ddeg_  = 0;
+    ph_err_1vpp_valid_ = false;
+    ph_err_ttl_q8_     = 0;
+    ph_err_ttl_ddeg_   = 0;
+    ph_err_ttl_valid_  = false;
+}
+
+void LowerBoardApp::updateHilbertDecim() {
+    /* Target ~6 full electrical cycles inside 128 uniform-time samples. */
+    const uint32_t fs_hz = 1000000U / (static_cast<uint32_t>(rate_div_) + 1U);
+    if (h1_cyc_dhz_ == 0U) {
+        return;
+    }
+    const uint64_t num = static_cast<uint64_t>(fs_hz) * 60ULL;
+    const uint64_t den = static_cast<uint64_t>(h1_cyc_dhz_) * static_cast<uint64_t>(kHilbert1VppLen);
+    uint64_t decim = (den > 0ULL) ? ((num + (den / 2ULL)) / den) : 32ULL;
+    if (decim < 1ULL)   { decim = 1ULL; }
+    if (decim > 512ULL) { decim = 512ULL; }
+    h1_decim_ = static_cast<uint16_t>(decim);
+}
+
+bool LowerBoardApp::popHilbert1VppIntoEstimator() {
+    if (!h1_ready_) {
+        return false;
+    }
+    const bool loaded = hilbert_.load1Vpp(h1_sin_, h1_cos_, kHilbert1VppLen);
+    h1_idx_   = 0U;
+    h1_sub_   = 0U;
+    h1_dir_   = 0;
+    h1_ready_ = false;
+    updateHilbertDecim();
+    return loaded;
+}
+
+void LowerBoardApp::commitHilbert1VppResult(const HilbertPhaseEstimator::Result &res) {
+    if (!res.valid) {
+        return;
+    }
+    const int32_t target_q8 = static_cast<int32_t>(res.err_ddeg) * 256;
+    if (!ph_err_1vpp_valid_) {
+        ph_err_1vpp_q8_    = target_q8;
+        ph_err_1vpp_valid_ = true;
+    } else {
+        ph_err_1vpp_q8_ += (target_q8 - ph_err_1vpp_q8_) / 4;
+    }
+    const int32_t rounded = (ph_err_1vpp_q8_ >= 0) ? ((ph_err_1vpp_q8_ + 128) / 256)
+                                                   : ((ph_err_1vpp_q8_ - 128) / 256);
+    ph_err_1vpp_ddeg_ = static_cast<int16_t>(
+        (rounded < -900) ? -900 : (rounded > 900) ? 900 : rounded);
+}
+
+bool LowerBoardApp::processHilbert1Vpp() {
+    if (!popHilbert1VppIntoEstimator()) {
+        return false;
+    }
+    HilbertPhaseEstimator::Result res{};
+    const bool ok = hilbert_.computeLoaded1Vpp(res);
+    commitHilbert1VppResult(res);
+    return ok;
 }
 
 void LowerBoardApp::updateDrdy() {
@@ -297,6 +370,10 @@ lower_cordic_telem_t LowerBoardApp::cordicTelem() const {
     t.dir_ttl          = dir_ttl_;
     t.signal_quality   = liss.signalQuality();
     t.mode_echo        = work_mode_ & LOWER_MODE_PERSIST_MASK;
+    t.phase_err_ddeg   = is_ttl ? ph_err_ttl_ddeg_ : ph_err_1vpp_ddeg_;
+    if (is_ttl ? ph_err_ttl_valid_ : ph_err_1vpp_valid_) {
+        t.signal_quality |= LOWER_SIG_PHASE_VALID;
+    }
     return t;
 }
 
@@ -323,6 +400,33 @@ void LowerBoardApp::onAdcSample(int16_t raw_sin, int16_t raw_cos, int32_t j2_cou
     const int16_t cordic_sin = cordic_cal ? cal.cal_sin : raw_sin;
     const int16_t cordic_cos = cordic_cal ? cal.cal_cos : raw_cos;
     cordic_.update(cordic_sin, cordic_cos, hal_);
+
+    /* Adaptive uniform-time 1Vpp capture for discrete Hilbert phase error */
+    if (!h1_ready_) {
+        const int8_t cur_dir = cordic_.direction();
+        if (!cordic_.isMoving() ||
+            ((h1_dir_ != 0) && (cur_dir != 0) && (cur_dir != h1_dir_))) {
+            h1_idx_ = 0U;
+            h1_sub_ = 0U;
+            h1_dir_ = cur_dir;
+        } else {
+            if (h1_dir_ == 0) {
+                h1_dir_ = cur_dir;
+            }
+            if (h1_sub_ == 0U) {
+                h1_sin_[h1_idx_] = cordic_sin;
+                h1_cos_[h1_idx_] = cordic_cos;
+                h1_idx_++;
+                if (h1_idx_ >= kHilbert1VppLen) {
+                    h1_ready_ = true;
+                }
+            }
+            h1_sub_++;
+            if (h1_sub_ >= h1_decim_) {
+                h1_sub_ = 0U;
+            }
+        }
+    }
 
     if ((src_sel_ != LOWER_SRC_J1_ADC_RAW) && (src_sel_ != LOWER_SRC_J1_ADC_CAL)) {
         return;
@@ -414,6 +518,7 @@ void LowerBoardApp::updateZeroLevels(bool j1_z_level, bool j2_z_level) {
     } else {
         encoder_.flags &= static_cast<uint8_t>(~LOWER_ENC_FLAG_J2_Z_LEVEL);
     }
+    hal_.setJ3Zero(((out_cfg_ & LOWER_OUT_CFG_Z_FROM_J2) != 0U) ? j2_z_level : j1_z_level);
 }
 
 void LowerBoardApp::onTtlPinSample(uint32_t now_ms, bool a_level, bool b_level) {
@@ -539,6 +644,30 @@ void LowerBoardApp::tickStc(uint32_t now_ms) {
 
 void LowerBoardApp::onMillisTick(uint32_t now_ms, int32_t j2_count) {
     encoder_.j2_count = j2_count;
+
+    /* 0. Measure 1Vpp electrical frequency (0.1 Hz) every 50 ms for adaptive Hilbert decimation */
+    if ((work_mode_ & LOWER_MODE_TTL) == 0U) {
+        const int64_t ph64 = cordic_.accumPhase64();
+        if (!h1_rate_primed_) {
+            h1_rate_primed_  = true;
+            h1_prev_ms_      = now_ms;
+            h1_prev_phase64_ = ph64;
+        } else {
+            const uint32_t dt_ms = now_ms - h1_prev_ms_;
+            if (dt_ms >= 50U) {
+                const int64_t dph = ph64 - h1_prev_phase64_;
+                const uint64_t mag = (dph < 0) ? static_cast<uint64_t>(-dph)
+                                               : static_cast<uint64_t>(dph);
+                const uint64_t dhz = (mag * 10000ULL) / (static_cast<uint64_t>(dt_ms) << 32U);
+                h1_cyc_dhz_ = (dhz > 0xFFFFFFFFULL) ? 0xFFFFFFFFU : static_cast<uint32_t>(dhz);
+                h1_prev_ms_ = now_ms;
+                h1_prev_phase64_ = ph64;
+                if (h1_idx_ == 0U) {
+                    updateHilbertDecim();
+                }
+            }
+        }
+    }
 
     /* 1. 20 ms sliding millisecond-window smoother for STC32 amplitude (used ONLY for radius) */
     if (stc_win_total_cnt_ > 0U) {
@@ -668,6 +797,25 @@ void LowerBoardApp::updateTtlWave(uint32_t now_ms, const lower_ttl_wave_t &wave)
     if (!isTtlDualValid(now_ms)) {
         ttl_wave_.vel_edges_s = 0;
         ttl_wave_.flags &= static_cast<uint8_t>(~LOWER_TTL_WAVE_PHASE_VALID);
+        if (ttl_single_fault_) {
+            ph_err_ttl_valid_ = false;
+        }
+    } else if ((ttl_wave_.flags & LOWER_TTL_WAVE_PHASE_VALID) != 0U) {
+        const int16_t abs_dph = (ttl_wave_.phase_diff_ddeg < 0)
+            ? static_cast<int16_t>(-ttl_wave_.phase_diff_ddeg)
+            : ttl_wave_.phase_diff_ddeg;
+        const int16_t err_ddeg = static_cast<int16_t>(abs_dph - 900);
+        const int32_t target_q8 = static_cast<int32_t>(err_ddeg) * 256;
+        if (!ph_err_ttl_valid_) {
+            ph_err_ttl_q8_    = target_q8;
+            ph_err_ttl_valid_ = true;
+        } else {
+            ph_err_ttl_q8_ += (target_q8 - ph_err_ttl_q8_) / 4;
+        }
+        const int32_t rounded = (ph_err_ttl_q8_ >= 0) ? ((ph_err_ttl_q8_ + 128) / 256)
+                                                      : ((ph_err_ttl_q8_ - 128) / 256);
+        ph_err_ttl_ddeg_ = static_cast<int16_t>(
+            (rounded < -900) ? -900 : (rounded > 900) ? 900 : rounded);
     }
 }
 
@@ -737,6 +885,7 @@ void LowerBoardApp::writeWorkMode(uint8_t value) {
     if ((value & LOWER_MODE_RESET_AMP_STATS) != 0U) {
         cordic_.resetAmpStats();
         stc_cordic_.resetAmpStats();
+        resetHilbertState();
     }
 
     /* Lock encoder type (1Vpp / TTL) and calibration mode while acquisition is running. */
@@ -755,6 +904,7 @@ void LowerBoardApp::writeWorkMode(uint8_t value) {
         }
         if (now_ttl != was_ttl) {
             serial_.cancelPending();
+            resetHilbertState();
         }
     } else {
         /* 1Vpp mode: always enforce J1 internal ADC stream. */
@@ -764,6 +914,7 @@ void LowerBoardApp::writeWorkMode(uint8_t value) {
         if (now_ttl != was_ttl) {
             resetAccumulator();
             serial_.cancelPending();
+            resetHilbertState();
         }
     }
 
