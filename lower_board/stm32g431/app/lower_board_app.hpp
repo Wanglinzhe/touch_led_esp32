@@ -35,9 +35,12 @@ namespace grating::lower {
  */
 class LowerBoardApp {
 public:
-    static constexpr uint8_t  kFwVersion       = 0x25U; /* v2.5: polar 2x/pkt FIFO, STC diff-batch, TIM3 TTL wave */
+    static constexpr uint8_t  kFwVersion       = 0x26U; /* v2.6: 2000pts/s TTL, dual-ch gate, Z display */
     static constexpr size_t   kStcWinMs        = 20U;
     static constexpr size_t   kTtlVelWinMs     = 20U;
+    static constexpr uint32_t kTtlActiveWinMs  = 350U;
+    static constexpr uint32_t kTtlDmaValidHoldMs = 220U;
+    static constexpr uint32_t kTtlFaultHoldMs  = 250U;
     static constexpr size_t   kFifoDepth       = 1024U;
     static constexpr uint16_t kRateDivMin      = 19U;   /* 50 kHz max trigger (20 us period) */
     static constexpr uint16_t kRateDivDefault  = 19U;
@@ -63,15 +66,18 @@ public:
 
     /* Real-time acquisition & sensor events (ISR priority 2) */
     void onAdcSample(int16_t raw_sin, int16_t raw_cos, int32_t j2_count);
+    void onTtlPinSample(uint32_t now_ms, bool a_level, bool b_level);
     void onJ1Zero(bool level);
     void onJ2Zero(int32_t count, bool level);
     void onStcRxByte(bool port_j1, uint8_t byte);
 
     /* Main-loop periodic updates */
     void updateIoStatus(uint8_t io_status);
+    void updateZeroLevels(bool j1_z_level, bool j2_z_level);
     void updatePeriodicMetrics(uint32_t now_ms, int32_t j2_count);
     void onMillisTick(uint32_t now_ms, int32_t j2_count);
-    void updateTtlWave(const lower_ttl_wave_t &wave);
+    void updateTtlWave(uint32_t now_ms, const lower_ttl_wave_t &wave);
+    bool isTtlDualValid(uint32_t now_ms) const;
     int32_t ttlVelocityEdgesS() const { return vel_edges_s_; }
     uint32_t ttlEdgeRateHz() const { return ttl_edge_rate_hz_; }
     bool prepareStcTx(uint32_t now_ms, StcSerialHost::TxFrame &out);
@@ -167,10 +173,25 @@ private:
     uint8_t  ttl_hist_idx_       = 0U;
     bool     ttl_hist_primed_    = false;
     uint16_t ttl_sim_phase_u16_  = 0U;
-    uint16_t ttl_pair_r0_        = 0U;
-    uint16_t ttl_pair_ph0_       = 0U;
-    bool     ttl_pair_staged_    = false;
     lower_ttl_wave_t ttl_wave_{};
+
+    /* Two-tier dual-channel TTL quadrature gate state */
+    bool     ttl_chan_mon_armed_    = false;
+    bool     ttl_pin_primed_        = false;
+    bool     ttl_prev_a_            = false;
+    bool     ttl_prev_b_            = false;
+    uint32_t ttl_last_a_ms_         = 0U;
+    uint32_t ttl_last_b_ms_         = 0U;
+    bool     ttl_seen_a_            = false;
+    bool     ttl_seen_b_            = false;
+    uint16_t ttl_a_streak_          = 0U;
+    uint16_t ttl_b_streak_          = 0U;
+    uint32_t ttl_dma_both_until_ms_ = 0U;
+    bool     ttl_dma_both_armed_    = false;
+    uint32_t ttl_fault_until_ms_    = 0U;
+    bool     ttl_single_fault_      = false;
+    bool     ttl_fault_a_only_      = false;
+    bool     ttl_fault_b_only_      = false;
 
     /* 20 ms millisecond sliding window smoother for STC32 differential modulus */
     uint32_t stc_win_sum_[kStcWinMs]{};

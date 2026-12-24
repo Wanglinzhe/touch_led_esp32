@@ -157,13 +157,15 @@ typedef enum
 #define LOWER_CORDIC_TELEM_LEN      48U  /* i64 + 4*i32 + u32 + 7*u16 + 2*i8 + 2*u8 + crc16 */
 #define LOWER_TTL_WAVE_SAMPLES      128U
 #define LOWER_TTL_WAVE_BYTES        (LOWER_TTL_WAVE_SAMPLES / 8U)
-#define LOWER_TTL_WAVE_LEN          50U  /* u32 + i32 + 3*u16 + u8 + u8 + 16B A + 16B B + crc16 */
+#define LOWER_TTL_WAVE_LEN          66U  /* u32 + i32 + 3*u16 + u8 + u8 + 16B A + 16B B + 16B Z + crc16 */
 #define LOWER_TTL_WAVE_TRIGGERED    (1U << 0)
 #define LOWER_TTL_WAVE_PHASE_VALID  (1U << 1)
 #define LOWER_TTL_WAVE_A_LEVEL      (1U << 2)
 #define LOWER_TTL_WAVE_B_LEVEL      (1U << 3)
 #define LOWER_TTL_WAVE_Z_LEVEL      (1U << 4)
 #define LOWER_TTL_WAVE_Z_SEEN       (1U << 5)
+#define LOWER_TTL_WAVE_A_ACTIVE     (1U << 6)  /* Channel A toggling (>=2 transitions) */
+#define LOWER_TTL_WAVE_B_ACTIVE     (1U << 7)  /* Channel B toggling (>=2 transitions) */
 #define LOWER_CAL_PARAMS_LEN        12U  /* o_s, o_c, g_s, g_c, k_phi (i16), dac_scale (u16) */
 #define LOWER_CAL_Q14_ONE           16384
 #define LOWER_TUNNEL_RX_MAX_LEN     25U  /* [len] + 24-byte legacy response frame */
@@ -203,14 +205,22 @@ typedef struct
     uint8_t flags;
 } lower_power_t;
 
+/* lower_encoder_t.flags */
+#define LOWER_ENC_FLAG_J1_Z_LEVEL   (1U << 0)  /* Live PB0 (J1 1Vpp Z) level (1=HIGH)     */
+#define LOWER_ENC_FLAG_J2_Z_LEVEL   (1U << 1)  /* Live PB9 (J2 TTL Z) level (1=HIGH)      */
+#define LOWER_ENC_FLAG_J1_Z_LATCH   (1U << 2)  /* J1 Z rising pulse seen since last read  */
+#define LOWER_ENC_FLAG_J2_Z_LATCH   (1U << 3)  /* J2 Z rising pulse seen since last read  */
+#define LOWER_ENC_FLAG_J1_Z_VALID   (1U << 4)  /* At least one J1 Z pulse since zero      */
+#define LOWER_ENC_FLAG_J2_Z_VALID   (1U << 5)  /* At least one J2 Z pulse since zero      */
+
 typedef struct
 {
     int32_t j2_count;
     int32_t j2_index_pos;
     uint16_t j2_index_count;
-    uint32_t j1_z_seq;
+    uint32_t j1_z_seq;     /* For fw_version >= 0x26: (r_pwm21_mv << 16) | phase_u16 on latest J1 Z rise */
     uint8_t j1_z_count;
-    uint8_t flags;
+    uint8_t flags;         /* LOWER_ENC_FLAG_* bitmask */
 } lower_encoder_t;
 
 typedef struct
@@ -253,6 +263,7 @@ typedef struct
     uint8_t  flags;                    /* LOWER_TTL_WAVE_* bitmask                          */
     uint8_t  a_bits[LOWER_TTL_WAVE_BYTES]; /* LSB-first bit-packed raw Channel A waveform   */
     uint8_t  b_bits[LOWER_TTL_WAVE_BYTES]; /* LSB-first bit-packed raw Channel B waveform   */
+    uint8_t  z_bits[LOWER_TTL_WAVE_BYTES]; /* LSB-first bit-packed raw Channel Z waveform   */
 } lower_ttl_wave_t;
 
 /*

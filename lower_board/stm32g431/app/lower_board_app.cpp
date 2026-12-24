@@ -47,10 +47,23 @@ void LowerBoardApp::setDefaults() {
     ttl_hist_idx_      = 0U;
     ttl_hist_primed_   = false;
     ttl_sim_phase_u16_ = 0U;
-    ttl_pair_r0_       = 0U;
-    ttl_pair_ph0_      = 0U;
-    ttl_pair_staged_   = false;
     std::memset(&ttl_wave_, 0, sizeof(ttl_wave_));
+    ttl_chan_mon_armed_    = false;
+    ttl_pin_primed_        = false;
+    ttl_prev_a_            = false;
+    ttl_prev_b_            = false;
+    ttl_last_a_ms_         = 0U;
+    ttl_last_b_ms_         = 0U;
+    ttl_seen_a_            = false;
+    ttl_seen_b_            = false;
+    ttl_a_streak_          = 0U;
+    ttl_b_streak_          = 0U;
+    ttl_dma_both_until_ms_ = 0U;
+    ttl_dma_both_armed_    = false;
+    ttl_fault_until_ms_    = 0U;
+    ttl_single_fault_      = false;
+    ttl_fault_a_only_      = false;
+    ttl_fault_b_only_      = false;
     std::memset(stc_win_sum_, 0, sizeof(stc_win_sum_));
     std::memset(stc_win_cnt_, 0, sizeof(stc_win_cnt_));
     stc_win_total_sum_ = 0ULL;
@@ -106,13 +119,12 @@ void LowerBoardApp::resetAccumulator() {
     acc_[1] = 0;
     acc_count_ = 0U;
     polar_staged_ = false;
-    ttl_pair_staged_ = false;
 }
 
 void LowerBoardApp::updateDrdy() {
     uint32_t threshold = (drdy_th_ == 0U) ? 1U : drdy_th_;
     if ((work_mode_ & LOWER_MODE_TTL) != 0U) {
-        if (threshold > 8U) { threshold = 8U; }
+        if (threshold > 20U) { threshold = 20U; }
     } else {
         threshold = (threshold + 1U) / 2U;
         if (threshold == 0U) { threshold = 1U; }
@@ -221,20 +233,35 @@ bool LowerBoardApp::isCalOutputActive() const {
 void LowerBoardApp::zeroAllPositions() {
     cordic_.zeroPosition();
     stc_cordic_.zeroPosition();
-    enc_clear_req_     = true;
-    enc_dirty_         = true;
-    encoder_.j2_count  = 0;
-    ttl_prev_raw_      = 0;
-    ttl_idle_samples_  = 0U;
-    dir_ttl_           = LOWER_DIR_STOPPED;
-    ttl_rate_prev_cnt_ = 0;
-    ttl_rate_primed_   = false;
-    ttl_edge_rate_hz_  = 0U;
-    vel_edges_s_       = 0;
+    enc_clear_req_          = true;
+    enc_dirty_              = true;
+    encoder_.j2_count       = 0;
+    encoder_.j2_index_pos   = 0;
+    encoder_.j2_index_count = 0U;
+    encoder_.j1_z_seq       = 0U;
+    encoder_.j1_z_count     = 0U;
+    encoder_.flags         &= static_cast<uint8_t>(LOWER_ENC_FLAG_J1_Z_LEVEL |
+                                                   LOWER_ENC_FLAG_J2_Z_LEVEL);
+    zero_event_             = false;
+    ttl_prev_raw_           = 0;
+    ttl_idle_samples_       = 0U;
+    dir_ttl_                = LOWER_DIR_STOPPED;
+    ttl_rate_prev_cnt_      = 0;
+    ttl_rate_primed_        = false;
+    ttl_edge_rate_hz_       = 0U;
+    vel_edges_s_            = 0;
     std::memset(ttl_cnt_hist_, 0, sizeof(ttl_cnt_hist_));
-    ttl_hist_idx_      = 0U;
-    ttl_hist_primed_   = false;
-    ttl_sim_phase_u16_ = 0U;
+    ttl_hist_idx_           = 0U;
+    ttl_hist_primed_        = false;
+    ttl_sim_phase_u16_      = 0U;
+    ttl_a_streak_           = 0U;
+    ttl_b_streak_           = 0U;
+    ttl_seen_a_             = false;
+    ttl_seen_b_             = false;
+    ttl_dma_both_armed_     = false;
+    ttl_single_fault_       = false;
+    ttl_fault_a_only_       = false;
+    ttl_fault_b_only_       = false;
 }
 
 lower_cordic_telem_t LowerBoardApp::cordicTelem() const {
@@ -273,7 +300,9 @@ lower_cordic_telem_t LowerBoardApp::cordicTelem() const {
 
 void LowerBoardApp::onAdcSample(int16_t raw_sin, int16_t raw_cos, int32_t j2_count) {
     encoder_.j2_count = j2_count;
-    updateTtlDirection(j2_count);
+    if ((work_mode_ & LOWER_MODE_TTL) == 0U) {
+        updateTtlDirection(j2_count);
+    }
     if ((ctrl_ & LOWER_CTRL_RUN) == 0U) {
         return;
     }
@@ -341,9 +370,15 @@ void LowerBoardApp::onAdcSample(int16_t raw_sin, int16_t raw_cos, int32_t j2_cou
 
 void LowerBoardApp::onJ1Zero(bool level) {
     if (level) {
-        encoder_.j1_z_seq = seq_;
+        encoder_.flags |= LOWER_ENC_FLAG_J1_Z_LEVEL;
+        encoder_.j1_z_seq = (static_cast<uint32_t>(cordic_.vppAvgMv()) << 16U) |
+                            static_cast<uint32_t>(cordic_.phaseU16());
         encoder_.j1_z_count++;
+        encoder_.flags |= static_cast<uint8_t>(LOWER_ENC_FLAG_J1_Z_LATCH |
+                                               LOWER_ENC_FLAG_J1_Z_VALID);
         zero_event_ = true;
+    } else {
+        encoder_.flags &= static_cast<uint8_t>(~LOWER_ENC_FLAG_J1_Z_LEVEL);
     }
     if ((out_cfg_ & LOWER_OUT_CFG_Z_FROM_J2) == 0U) {
         hal_.setJ3Zero(level);
@@ -352,13 +387,78 @@ void LowerBoardApp::onJ1Zero(bool level) {
 
 void LowerBoardApp::onJ2Zero(int32_t count, bool level) {
     if (level) {
+        encoder_.flags |= LOWER_ENC_FLAG_J2_Z_LEVEL;
         encoder_.j2_index_pos = count;
         encoder_.j2_index_count++;
+        encoder_.flags |= static_cast<uint8_t>(LOWER_ENC_FLAG_J2_Z_LATCH |
+                                               LOWER_ENC_FLAG_J2_Z_VALID);
         zero_event_ = true;
+    } else {
+        encoder_.flags &= static_cast<uint8_t>(~LOWER_ENC_FLAG_J2_Z_LEVEL);
     }
     if ((out_cfg_ & LOWER_OUT_CFG_Z_FROM_J2) != 0U) {
         hal_.setJ3Zero(level);
     }
+}
+
+void LowerBoardApp::updateZeroLevels(bool j1_z_level, bool j2_z_level) {
+    if (j1_z_level) {
+        encoder_.flags |= LOWER_ENC_FLAG_J1_Z_LEVEL;
+    } else {
+        encoder_.flags &= static_cast<uint8_t>(~LOWER_ENC_FLAG_J1_Z_LEVEL);
+    }
+    if (j2_z_level) {
+        encoder_.flags |= LOWER_ENC_FLAG_J2_Z_LEVEL;
+    } else {
+        encoder_.flags &= static_cast<uint8_t>(~LOWER_ENC_FLAG_J2_Z_LEVEL);
+    }
+}
+
+void LowerBoardApp::onTtlPinSample(uint32_t now_ms, bool a_level, bool b_level) {
+    ttl_chan_mon_armed_ = true;
+    if (!ttl_pin_primed_) {
+        ttl_prev_a_     = a_level;
+        ttl_prev_b_     = b_level;
+        ttl_pin_primed_ = true;
+        return;
+    }
+    const bool a_chg = (a_level != ttl_prev_a_);
+    const bool b_chg = (b_level != ttl_prev_b_);
+    ttl_prev_a_ = a_level;
+    ttl_prev_b_ = b_level;
+    if (a_chg) {
+        ttl_last_a_ms_ = now_ms;
+        ttl_seen_a_    = true;
+    }
+    if (b_chg) {
+        ttl_last_b_ms_ = now_ms;
+        ttl_seen_b_    = true;
+    }
+    if (a_chg && b_chg) {
+        ttl_a_streak_ = 0U;
+        ttl_b_streak_ = 0U;
+    } else if (a_chg) {
+        if (ttl_a_streak_ < 0xFFFFU) { ttl_a_streak_++; }
+        ttl_b_streak_ = 0U;
+    } else if (b_chg) {
+        if (ttl_b_streak_ < 0xFFFFU) { ttl_b_streak_++; }
+        ttl_a_streak_ = 0U;
+    }
+}
+
+bool LowerBoardApp::isTtlDualValid(uint32_t now_ms) const {
+    if (!ttl_chan_mon_armed_) {
+        return true;
+    }
+    if (ttl_single_fault_ && (static_cast<int32_t>(now_ms - ttl_fault_until_ms_) < 0)) {
+        return false;
+    }
+    if (ttl_dma_both_armed_ && (static_cast<int32_t>(now_ms - ttl_dma_both_until_ms_) < 0)) {
+        return true;
+    }
+    const bool a_rec = ttl_seen_a_ && ((now_ms - ttl_last_a_ms_) <= kTtlActiveWinMs);
+    const bool b_rec = ttl_seen_b_ && ((now_ms - ttl_last_b_ms_) <= kTtlActiveWinMs);
+    return a_rec && b_rec && (ttl_a_streak_ < 3U) && (ttl_b_streak_ < 3U);
 }
 
 void LowerBoardApp::updateIoStatus(uint8_t io_status) {
@@ -397,6 +497,14 @@ void LowerBoardApp::updatePeriodicMetrics(uint32_t now_ms, int32_t j2_count) {
     }
 
     const int64_t delta = static_cast<int64_t>(j2_count) - static_cast<int64_t>(ttl_rate_prev_cnt_);
+    if (!isTtlDualValid(now_ms)) {
+        ttl_edge_rate_hz_  = 0U;
+        vel_edges_s_       = 0;
+        dir_ttl_           = LOWER_DIR_STOPPED;
+        ttl_rate_prev_ms_  = now_ms;
+        ttl_rate_prev_cnt_ = j2_count;
+        return;
+    }
     const uint64_t abs_delta = (delta < 0) ? static_cast<uint64_t>(-delta)
                                            : static_cast<uint64_t>(delta);
     const uint64_t rate = (abs_delta * 1000ULL + (dt_ms / 2U)) / dt_ms;
@@ -444,6 +552,7 @@ void LowerBoardApp::onMillisTick(uint32_t now_ms, int32_t j2_count) {
     stc_win_clipped_ = false;
 
     /* 2. 20 ms sliding signed TTL velocity (edges/s) from TIM2 hardware counter */
+    const bool dual_ok = isTtlDualValid(now_ms);
     if (!ttl_hist_primed_) {
         for (size_t i = 0U; i < kTtlVelWinMs; ++i) {
             ttl_cnt_hist_[i] = j2_count;
@@ -456,55 +565,108 @@ void LowerBoardApp::onMillisTick(uint32_t now_ms, int32_t j2_count) {
         ttl_cnt_hist_[ttl_hist_idx_] = j2_count;
         ttl_hist_idx_ = static_cast<uint8_t>((ttl_hist_idx_ + 1U) % kTtlVelWinMs);
 
-        const int64_t delta20 = static_cast<int64_t>(j2_count) - static_cast<int64_t>(old_cnt);
-        const int64_t vel = delta20 * static_cast<int64_t>(1000U / kTtlVelWinMs);
-        vel_edges_s_ = (vel > INT32_MAX) ? INT32_MAX
-                     : (vel < INT32_MIN) ? INT32_MIN
-                     : static_cast<int32_t>(vel);
-        ttl_edge_rate_hz_ = (vel < 0) ? static_cast<uint32_t>(-vel) : static_cast<uint32_t>(vel);
-        if (vel > 0) {
-            dir_ttl_ = LOWER_DIR_FORWARD;
-        } else if (vel < 0) {
-            dir_ttl_ = LOWER_DIR_REVERSE;
-        } else {
+        if (!dual_ok) {
+            vel_edges_s_ = 0;
+            ttl_edge_rate_hz_ = 0U;
             dir_ttl_ = LOWER_DIR_STOPPED;
+        } else {
+            const int64_t delta20 = static_cast<int64_t>(j2_count) - static_cast<int64_t>(old_cnt);
+            const int64_t vel = delta20 * static_cast<int64_t>(1000U / kTtlVelWinMs);
+            vel_edges_s_ = (vel > INT32_MAX) ? INT32_MAX
+                         : (vel < INT32_MIN) ? INT32_MIN
+                         : static_cast<int32_t>(vel);
+            ttl_edge_rate_hz_ = (vel < 0) ? static_cast<uint32_t>(-vel) : static_cast<uint32_t>(vel);
+            if (vel > 0) {
+                dir_ttl_ = LOWER_DIR_FORWARD;
+            } else if (vel < 0) {
+                dir_ttl_ = LOWER_DIR_REVERSE;
+            } else {
+                dir_ttl_ = LOWER_DIR_STOPPED;
+            }
         }
     }
 
-    /* 3. Velocity-driven synthetic TTL Lissajous circle (500 pts/s = 250 packed FIFO records/s) */
-    if (((ctrl_ & LOWER_CTRL_RUN) != 0U) && ((work_mode_ & LOWER_MODE_TTL) != 0U) &&
-        ((now_ms & 1U) == 0U)) {
-        int32_t step = 0;
-        if (vel_edges_s_ != 0) {
-            uint64_t mag = (static_cast<uint64_t>(ttl_edge_rate_hz_) * 65536ULL) / 2000ULL;
-            if (mag < 64ULL)  { mag = 64ULL; }   /* >= 0.35 deg / 2ms -> smooth dense circle */
-            if (mag > 910ULL) { mag = 910ULL; }  /* <= 5.0  deg / 2ms -> >= 72 pts/rev       */
-            step = (vel_edges_s_ > 0) ? static_cast<int32_t>(mag) : -static_cast<int32_t>(mag);
+    /* 3. Velocity-driven synthetic TTL Lissajous circle (2000 pts/s = 1 packed 2-pt FIFO record / 1 ms).
+     *    Strictly gated: emit ZERO points when stationary or single-channel fault occurs. */
+    if (((ctrl_ & LOWER_CTRL_RUN) != 0U) && ((work_mode_ & LOWER_MODE_TTL) != 0U)) {
+        if (!dual_ok || (vel_edges_s_ == 0)) {
+            stc_cordic_.setDisplayPhase(ttl_sim_phase_u16_, false);
+            return;
         }
-        ttl_sim_phase_u16_ = static_cast<uint16_t>(
-            static_cast<int32_t>(ttl_sim_phase_u16_) + step);
-        stc_cordic_.setDisplayPhase(ttl_sim_phase_u16_, vel_edges_s_ != 0);
+        uint64_t mag = (static_cast<uint64_t>(ttl_edge_rate_hz_) * 65536ULL) / 8000ULL;
+        if (mag < 16ULL)  { mag = 16ULL; }   /* >= 0.088 deg/pt -> <= 4096 pts/rev */
+        if (mag > 182ULL) { mag = 182ULL; }  /* <= 1.00  deg/pt -> >= 360 pts/rev  */
+        const int32_t step = (vel_edges_s_ > 0) ? static_cast<int32_t>(mag)
+                                                : -static_cast<int32_t>(mag);
+        const uint16_t ph0 = static_cast<uint16_t>(static_cast<int32_t>(ttl_sim_phase_u16_) + step);
+        const uint16_t ph1 = static_cast<uint16_t>(static_cast<int32_t>(ph0) + step);
+        ttl_sim_phase_u16_ = ph1;
+        stc_cordic_.setDisplayPhase(ph1, true);
 
         const uint16_t r_ttl_mv = static_cast<uint16_t>((stc_cordic_.vppAvgMv() + 1U) / 2U);
-        if (!ttl_pair_staged_) {
-            ttl_pair_r0_ = r_ttl_mv;
-            ttl_pair_ph0_ = ttl_sim_phase_u16_;
-            ttl_pair_staged_ = true;
-        } else {
-            ttl_pair_staged_ = false;
-            const int16_t ch[LOWER_CHANNEL_COUNT] = {
-                static_cast<int16_t>(ttl_pair_r0_),
-                static_cast<int16_t>(ttl_pair_ph0_),
-                static_cast<int16_t>(r_ttl_mv),
-                static_cast<int16_t>(ttl_sim_phase_u16_),
-            };
-            pushSampleRecord(ch);
-        }
+        const int16_t ch[LOWER_CHANNEL_COUNT] = {
+            static_cast<int16_t>(r_ttl_mv),
+            static_cast<int16_t>(ph0),
+            static_cast<int16_t>(r_ttl_mv),
+            static_cast<int16_t>(ph1),
+        };
+        pushSampleRecord(ch);
     }
 }
 
-void LowerBoardApp::updateTtlWave(const lower_ttl_wave_t &wave) {
+void LowerBoardApp::updateTtlWave(uint32_t now_ms, const lower_ttl_wave_t &wave) {
+    ttl_chan_mon_armed_ = true;
     ttl_wave_ = wave;
+
+    const bool dma_a = (wave.flags & LOWER_TTL_WAVE_A_ACTIVE) != 0U;
+    const bool dma_b = (wave.flags & LOWER_TTL_WAVE_B_ACTIVE) != 0U;
+    if (dma_a && dma_b) {
+        ttl_dma_both_armed_    = true;
+        ttl_dma_both_until_ms_ = now_ms + kTtlDmaValidHoldMs;
+        ttl_single_fault_      = false;
+        ttl_fault_a_only_      = false;
+        ttl_fault_b_only_      = false;
+        ttl_last_a_ms_         = now_ms;
+        ttl_last_b_ms_         = now_ms;
+        ttl_seen_a_            = true;
+        ttl_seen_b_            = true;
+        ttl_a_streak_          = 0U;
+        ttl_b_streak_          = 0U;
+    } else if (dma_a && !dma_b) {
+        ttl_dma_both_armed_ = false;
+        ttl_single_fault_   = true;
+        ttl_fault_until_ms_ = now_ms + kTtlFaultHoldMs;
+        ttl_fault_a_only_   = true;
+        ttl_fault_b_only_   = false;
+        ttl_last_a_ms_      = now_ms;
+        ttl_seen_a_         = true;
+    } else if (!dma_a && dma_b) {
+        ttl_dma_both_armed_ = false;
+        ttl_single_fault_   = true;
+        ttl_fault_until_ms_ = now_ms + kTtlFaultHoldMs;
+        ttl_fault_a_only_   = false;
+        ttl_fault_b_only_   = true;
+        ttl_last_b_ms_      = now_ms;
+        ttl_seen_b_         = true;
+    } else {
+        /* Merge slow Tier-2 pin-polling activity into flags so slow single-channel faults also surface */
+        const bool a_rec = ttl_seen_a_ && ((now_ms - ttl_last_a_ms_) <= kTtlActiveWinMs);
+        const bool b_rec = ttl_seen_b_ && ((now_ms - ttl_last_b_ms_) <= kTtlActiveWinMs);
+        if (a_rec && (!b_rec || (ttl_a_streak_ >= 3U))) {
+            ttl_wave_.flags |= LOWER_TTL_WAVE_A_ACTIVE;
+            ttl_wave_.flags &= static_cast<uint8_t>(~LOWER_TTL_WAVE_B_ACTIVE);
+        } else if (b_rec && (!a_rec || (ttl_b_streak_ >= 3U))) {
+            ttl_wave_.flags |= LOWER_TTL_WAVE_B_ACTIVE;
+            ttl_wave_.flags &= static_cast<uint8_t>(~LOWER_TTL_WAVE_A_ACTIVE);
+        } else if (a_rec && b_rec) {
+            ttl_wave_.flags |= static_cast<uint8_t>(LOWER_TTL_WAVE_A_ACTIVE | LOWER_TTL_WAVE_B_ACTIVE);
+        }
+    }
+
+    if (!isTtlDualValid(now_ms)) {
+        ttl_wave_.vel_edges_s = 0;
+        ttl_wave_.flags &= static_cast<uint8_t>(~LOWER_TTL_WAVE_PHASE_VALID);
+    }
 }
 
 void LowerBoardApp::onStcRxByte(bool port_j1, uint8_t byte) {
@@ -901,9 +1063,13 @@ size_t LowerBoardApp::prepareInnerRead(uint8_t *dst, size_t max_len) {
         return prepareFifoRead(dst, max_len);
     case LOWER_REG_POWER:
         return power_.encode(dst, max_len);
-    case LOWER_REG_ENCODER:
+    case LOWER_REG_ENCODER: {
+        const size_t n = lower_encode_encoder(&encoder_, dst, max_len);
         zero_event_ = false;
-        return lower_encode_encoder(&encoder_, dst, max_len);
+        encoder_.flags &= static_cast<uint8_t>(~(LOWER_ENC_FLAG_J1_Z_LATCH |
+                                                 LOWER_ENC_FLAG_J2_Z_LATCH));
+        return n;
+    }
     case LOWER_REG_SER_STATS:
         return serial_.encodeStats(dst, max_len);
     case LOWER_REG_SER_CFG:

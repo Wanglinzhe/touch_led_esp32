@@ -141,7 +141,6 @@ int main() {
 
     uint32_t last_tick_ms    = hal.nowMs() - 1U;
     uint32_t next_pwr_ms     = 0U;
-    uint32_t next_rate_ms    = 0U;
     uint32_t usb_period_ms   = 5U; /* 200 Hz default */
     uint32_t next_usb_ms     = 0U;
     bool usb_stream_en       = true;
@@ -162,6 +161,8 @@ int main() {
 
         const uint8_t io_now = hal.sampleIoStatus();
         const int32_t j2_cnt_tick = hal.readTtlEncoderCount();
+        bool ttl_a = false, ttl_b = false, j1_z = false, j2_z = false;
+        hal.readTtlAndZeroPins(ttl_a, ttl_b, j1_z, j2_z);
         StcSerialHost::TxFrame tx_frame{};
         bool has_tx = false;
         bool ttl_active = false;
@@ -171,6 +172,8 @@ int main() {
         {
             IrqGuard lock;
             app.updateIoStatus(io_now);
+            app.updateZeroLevels(j1_z, j2_z);
+            app.onTtlPinSample(now, ttl_a, ttl_b);
             app.onMillisTick(now, j2_cnt_tick);
             has_tx = app.prepareStcTx(now, tx_frame);
             ttl_active = (app.workMode() & LOWER_MODE_TTL) != 0U;
@@ -187,15 +190,7 @@ int main() {
         lower_ttl_wave_t ttl_wave{};
         if (hal.pollTtlWaveCapture(now, ttl_active, ttl_rate_hz, ttl_vel, ttl_wave)) {
             IrqGuard lock;
-            app.updateTtlWave(ttl_wave);
-        }
-
-        /* Refresh TTL pulse density (Hz) & TIM2 count every 50 ms. */
-        if (static_cast<int32_t>(now - next_rate_ms) >= 0) {
-            next_rate_ms = now + 50U;
-            const int32_t j2_cnt = hal.readTtlEncoderCount();
-            IrqGuard lock;
-            app.updatePeriodicMetrics(now, j2_cnt);
+            app.updateTtlWave(now, ttl_wave);
         }
 
         /* Sample 5V supply rail every 100 ms (4x 12-bit injected sum -> 14-bit). */

@@ -78,11 +78,11 @@ public:
             805861U,  /* 3.3 V / 4095 = 805.861 uV/LSB  */
             1000U,    /* 1.0x direct bridge output      */
             40U,      /* ~64 mVpp minimum lock radius   */
-            100U,     /* < 100 mVpp -> LOST             */
-            600U,     /* < 600 mVpp -> WEAK (300 mV r)  */
-            600U,     /* TTL OK lower bound             */
-            2700U,    /* TTL OK upper bound             */
-            2700U,    /* > 2700 mVpp -> CLIP (1350 mV r)*/
+            200U,     /* R < 100 mV -> LOST             */
+            1400U,    /* R < 700 mV -> WEAK             */
+            1700U,    /* R >= 850 mV green OK lower     */
+            2300U,    /* R <= 1150 mV green OK upper    */
+            2600U,    /* R > 1300 mV -> CLIP (1400..1699 & 2301..2600 -> USABLE blue) */
             3900,     /* ~95% of +-4095 12-bit diff     */
             500U,     /* 0.5 s @ 1 ms smoothed tick     */
             50U,      /* 50 ms @ 1 ms tick              */

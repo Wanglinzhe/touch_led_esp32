@@ -524,7 +524,7 @@ bool Stm32BoardHal::pollTtlWaveCapture(uint32_t now_ms, bool ttl_active,
             (void)HAL_DMA_Abort(&hdma_ttl_a_);
             (void)HAL_DMA_Abort(&hdma_ttl_b_);
             ttl_cap_busy_    = false;
-            ttl_cap_next_ms_ = now_ms + 40U;
+            ttl_cap_next_ms_ = now_ms + 20U;
             return false;
         }
 
@@ -534,7 +534,7 @@ bool Stm32BoardHal::pollTtlWaveCapture(uint32_t now_ms, bool ttl_active,
         (void)HAL_DMA_Abort(&hdma_ttl_a_);
         (void)HAL_DMA_Abort(&hdma_ttl_b_);
         ttl_cap_busy_    = false;
-        ttl_cap_next_ms_ = now_ms + 40U;
+        ttl_cap_next_ms_ = now_ms + 20U;
 
         std::memset(&out_wave, 0, sizeof(out_wave));
         out_wave.sample_rate_hz = ttl_cap_fs_hz_;
@@ -544,18 +544,26 @@ bool Stm32BoardHal::pollTtlWaveCapture(uint32_t now_ms, bool ttl_active,
         uint8_t flags = 0U;
         uint32_t high_a = 0U;
         uint32_t high_b = 0U;
+        uint32_t trans_a = 0U;
+        uint32_t trans_b = 0U;
         bool z_seen = false;
         for (size_t i = 0U; i < kTtlCapLen; ++i) {
             if ((ttl_cap_a_[i] & PIN_J2_A) != 0U) { high_a++; }
             if ((ttl_cap_b_[i] & PIN_J2_B) != 0U) { high_b++; }
             if ((ttl_cap_b_[i] & PIN_J2_Z) != 0U) { z_seen = true; }
+            if (i > 0U) {
+                if (((ttl_cap_a_[i] ^ ttl_cap_a_[i - 1U]) & PIN_J2_A) != 0U) { trans_a++; }
+                if (((ttl_cap_b_[i] ^ ttl_cap_b_[i - 1U]) & PIN_J2_B) != 0U) { trans_b++; }
+            }
         }
         if ((GPIOA->IDR & PIN_J2_A) != 0U) { flags |= LOWER_TTL_WAVE_A_LEVEL; }
         if ((GPIOB->IDR & PIN_J2_B) != 0U) { flags |= LOWER_TTL_WAVE_B_LEVEL; }
         if ((GPIOB->IDR & PIN_J2_Z) != 0U) { flags |= LOWER_TTL_WAVE_Z_LEVEL; }
         if (z_seen)                        { flags |= LOWER_TTL_WAVE_Z_SEEN; }
+        if (trans_a >= 2U)                 { flags |= LOWER_TTL_WAVE_A_ACTIVE; }
+        if (trans_b >= 2U)                 { flags |= LOWER_TTL_WAVE_B_ACTIVE; }
 
-        /* Trigger on first A rising edge in [1..127] so 128 displayed samples start aligned */
+        /* Trigger on first A rising edge in [1..127]; fall back to B rising edge when only B toggles */
         size_t trig_idx = 0U;
         bool triggered = false;
         for (size_t i = 1U; i <= kTtlCapLen - LOWER_TTL_WAVE_SAMPLES; ++i) {
@@ -565,6 +573,17 @@ bool Stm32BoardHal::pollTtlWaveCapture(uint32_t now_ms, bool ttl_active,
                 trig_idx = i;
                 triggered = true;
                 break;
+            }
+        }
+        if (!triggered && (trans_b >= 2U)) {
+            for (size_t i = 1U; i <= kTtlCapLen - LOWER_TTL_WAVE_SAMPLES; ++i) {
+                const bool prev_b = (ttl_cap_b_[i - 1U] & PIN_J2_B) != 0U;
+                const bool curr_b = (ttl_cap_b_[i] & PIN_J2_B) != 0U;
+                if (!prev_b && curr_b) {
+                    trig_idx = i;
+                    triggered = true;
+                    break;
+                }
             }
         }
         if (triggered) {
@@ -578,6 +597,9 @@ bool Stm32BoardHal::pollTtlWaveCapture(uint32_t now_ms, bool ttl_active,
             }
             if ((ttl_cap_b_[idx] & PIN_J2_B) != 0U) {
                 out_wave.b_bits[i >> 3] |= static_cast<uint8_t>(1U << (i & 7U));
+            }
+            if ((ttl_cap_b_[idx] & PIN_J2_Z) != 0U) {
+                out_wave.z_bits[i >> 3] |= static_cast<uint8_t>(1U << (i & 7U));
             }
         }
 
@@ -616,7 +638,7 @@ bool Stm32BoardHal::pollTtlWaveCapture(uint32_t now_ms, bool ttl_active,
                 }
             }
         }
-        if (ddeg_cnt > 0U) {
+        if ((trans_a >= 2U) && (trans_b >= 2U) && (ddeg_cnt > 0U)) {
             out_wave.phase_diff_ddeg = static_cast<int16_t>(
                 (ddeg_sum >= 0)
                     ? ((ddeg_sum + static_cast<int32_t>(ddeg_cnt / 2U)) / static_cast<int32_t>(ddeg_cnt))
@@ -631,10 +653,10 @@ bool Stm32BoardHal::pollTtlWaveCapture(uint32_t now_ms, bool ttl_active,
         return false;
     }
 
-    /* Adaptive capture rate targeting ~64 samples per full quadrature cycle (4 kHz .. 4.0 MHz) */
+    /* Adaptive capture rate targeting ~64 samples per full quadrature cycle (8 kHz .. 4.0 MHz) */
     const uint32_t cyc_hz = edge_rate_hz / 4U;
-    uint32_t target_fs = (cyc_hz > 0U) ? (cyc_hz * 64U) : 4000U;
-    if (target_fs < 4000U)    { target_fs = 4000U; }
+    uint32_t target_fs = (cyc_hz > 0U) ? (cyc_hz * 64U) : 8000U;
+    if (target_fs < 8000U)    { target_fs = 8000U; }
     if (target_fs > 4000000U) { target_fs = 4000000U; }
 
     /* Compute 170 MHz / (PSC+1) / (ARR+1) */
@@ -941,6 +963,15 @@ uint8_t Stm32BoardHal::sampleIoStatus() const {
     return st;
 }
 
+void Stm32BoardHal::readTtlAndZeroPins(bool &ttl_a, bool &ttl_b, bool &j1_z, bool &j2_z) const {
+    const uint32_t idr_a = GPIOA->IDR;
+    const uint32_t idr_b = GPIOB->IDR;
+    ttl_a = (idr_a & PIN_J2_A) != 0U;
+    ttl_b = (idr_b & PIN_J2_B) != 0U;
+    j1_z  = (idr_b & PIN_J1_Z) != 0U;
+    j2_z  = (idr_b & PIN_J2_Z) != 0U;
+}
+
 int32_t Stm32BoardHal::readTtlEncoderCount() const {
     return static_cast<int32_t>(__HAL_TIM_GET_COUNTER(&htim2_));
 }
@@ -1155,6 +1186,9 @@ void Stm32BoardHal::processAdcBlock(const uint32_t *buf, unsigned count) {
     raw_1vpp_snap_.raw_sin = static_cast<int16_t>((msd >= 0) ? ((msd + 1) / 2) : ((msd - 1) / 2));
     raw_1vpp_snap_.raw_cos = static_cast<int16_t>((mcd >= 0) ? ((mcd + 1) / 2) : ((mcd - 1) / 2));
     raw_1vpp_snap_.seq++;
+    app_->onTtlPinSample(HAL_GetTick(),
+                         (GPIOA->IDR & PIN_J2_A) != 0U,
+                         (GPIOB->IDR & PIN_J2_B) != 0U);
 }
 
 void Stm32BoardHal::onAdcHalfCplt(ADC_HandleTypeDef *hadc) {

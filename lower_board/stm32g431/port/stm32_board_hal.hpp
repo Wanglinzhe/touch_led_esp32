@@ -50,6 +50,7 @@ public:
 
     /* Main-loop helpers */
     uint8_t sampleIoStatus() const;
+    void readTtlAndZeroPins(bool &ttl_a, bool &ttl_b, bool &j1_z, bool &j2_z) const;
     int32_t readTtlEncoderCount() const;
     bool sample5vRail14Bit(int32_t &out_code14);
     uint32_t nowMs() const;
@@ -147,7 +148,7 @@ private:
     bool ttl_cap_busy_       = false;
     uint32_t ttl_cap_start_ms_ = 0U;
     uint32_t ttl_cap_next_ms_  = 0U;
-    uint32_t ttl_cap_fs_hz_    = 4000U;
+    uint32_t ttl_cap_fs_hz_    = 8000U;
     uint8_t i2c_rx_byte_       = 0U;
     unsigned i2c_rx_idx_       = 0U;
     const uint8_t *i2c_tx_ptr_ = nullptr;

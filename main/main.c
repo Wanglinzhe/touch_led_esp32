@@ -319,11 +319,19 @@ static const int16_t k_sin_q15[256] = {
      -6393,  -5602,  -4808,  -4011,  -3212,  -2410,  -1608,   -804
 };
 
-static lissajous_sample_t polar_to_ui_sample(uint32_t sample_id, uint16_t r_mv, uint16_t phase_u16)
+static int32_t sin_q15_interp(uint16_t phase_u16)
 {
     const uint8_t idx = (uint8_t)(phase_u16 >> 8);
-    const int32_t s = k_sin_q15[idx];
-    const int32_t c = k_sin_q15[(uint8_t)(idx + 64U)];
+    const uint8_t frac = (uint8_t)(phase_u16 & 0xFFU);
+    const int32_t s0 = k_sin_q15[idx];
+    const int32_t s1 = k_sin_q15[(uint8_t)(idx + 1U)];
+    return s0 + (((s1 - s0) * (int32_t)frac + 128) >> 8);
+}
+
+static lissajous_sample_t polar_to_ui_sample(uint32_t sample_id, uint16_t r_mv, uint16_t phase_u16)
+{
+    const int32_t s = sin_q15_interp(phase_u16);
+    const int32_t c = sin_q15_interp((uint16_t)(phase_u16 + 16384U));
     const int64_t r_uv = (int64_t)r_mv * 1000LL;
     lissajous_sample_t ui_sample = {
         .sample_id = sample_id,
@@ -483,6 +491,7 @@ static bool lower_link_connect(uint8_t *out_fw_version,
 static void lower_log_status_line(bool acquiring, uint8_t fw_version,
                                   const lower_power_t *power, bool power_valid,
                                   const lower_cordic_telem_t *telem, bool telem_valid,
+                                  const lower_encoder_t *enc, bool enc_valid,
                                   const lower_sample_t *last_sample, bool sample_valid,
                                   uint32_t rx_cnt, uint32_t bus_err,
                                   uint32_t crc_err, uint32_t gap_cnt)
@@ -491,10 +500,17 @@ static void lower_log_status_line(bool acquiring, uint8_t fw_version,
     const unsigned r_disp_mv = telem_valid
         ? (is_ttl ? (unsigned)((telem->vpp_avg_mv + 1U) / 2U) : (unsigned)telem->vpp_avg_mv)
         : 0U;
+    const unsigned z_lvl = enc_valid
+        ? (is_ttl ? ((enc->flags & LOWER_ENC_FLAG_J2_Z_LEVEL) ? 1U : 0U)
+                  : ((enc->flags & LOWER_ENC_FLAG_J1_Z_LEVEL) ? 1U : 0U))
+        : 0U;
+    const unsigned z_cnt = enc_valid
+        ? (is_ttl ? (unsigned)enc->j2_index_count : (unsigned)enc->j1_z_count)
+        : 0U;
     ESP_LOGI(TAG,
              "STAT state=%s fw=0x%02X vbat=%umV pwr_fl=0x%02X "
              "R=%umV(sinpp=%u,cospp=%u) r_cnt=%u phase=%u pos=%" PRId64 "nm cyc=%" PRId32 " "
-             "dir=%d q=0x%02X raw=(%d,%d,%d,%d) rx=%" PRIu32 " bus_err=%" PRIu32 " "
+             "dir=%d q=0x%02X z=(%u,#%u) raw=(%d,%d,%d,%d) rx=%" PRIu32 " bus_err=%" PRIu32 " "
              "crc_err=%" PRIu32 " gap=%" PRIu32,
              acquiring ? "RUN" : "IDLE",
              (unsigned)fw_version,
@@ -507,8 +523,9 @@ static void lower_log_status_line(bool acquiring, uint8_t fw_version,
              telem_valid ? (unsigned)telem->phase_u16 : 0U,
              telem_valid ? telem->pos_nm : 0LL,
              telem_valid ? telem->cycles_1vpp : 0,
-             telem_valid ? (int)telem->dir_1vpp : 0,
+             telem_valid ? (int)(is_ttl ? telem->dir_ttl : telem->dir_1vpp) : 0,
              telem_valid ? (unsigned)telem->signal_quality : 0U,
+             z_lvl, z_cnt,
              sample_valid ? (int)last_sample->ch[0] : 0,
              sample_valid ? (int)last_sample->ch[1] : 0,
              sample_valid ? (int)last_sample->ch[2] : 0,
@@ -535,10 +552,12 @@ static void lower_register_task(void *arg)
     static lower_sample_t samples[LOWER_FIFO_MAX_BURST];
     lower_power_t last_power = {0};
     lower_cordic_telem_t last_telem = {0};
+    lower_encoder_t last_enc = {0};
     lower_ttl_wave_t last_ttl_wave = {0};
     lower_sample_t last_sample = {0};
     bool power_valid = false;
     bool telem_valid = false;
+    bool enc_valid = false;
     bool ttl_wave_valid = false;
     bool sample_valid = false;
     uint32_t response_count = 0;
@@ -577,7 +596,9 @@ static void lower_register_task(void *arg)
             {
                 lissajous_ui_submit_power(NULL, false);
                 lissajous_ui_submit_telem(NULL, false);
+                lissajous_ui_submit_encoder(NULL, false);
                 lissajous_ui_submit_ttl_wave(NULL, false);
+                enc_valid = false;
                 ttl_wave_valid = false;
                 vTaskDelay(pdMS_TO_TICKS(LOWER_RETRY_PERIOD_MS));
                 continue;
@@ -668,15 +689,20 @@ static void lower_register_task(void *arg)
                 {
                     telem_valid = true;
                 }
+                if (fw_version >= 0x22U &&
+                    lower_i2c_link_read_encoder(&last_enc) == ESP_OK)
+                {
+                    enc_valid = true;
+                }
+                (void)lower_i2c_link_read_io_status(&io_st);
+                (void)lower_i2c_link_read_head_power(&hpwr);
+                (void)lower_i2c_link_read_work_mode(&wm, &n1, &nttl, &pitch);
                 if (fw_version >= 0x25U &&
                     ((wm & LOWER_MODE_TTL) != 0U) &&
                     lower_i2c_link_read_ttl_wave(&last_ttl_wave) == ESP_OK)
                 {
                     ttl_wave_valid = true;
                 }
-                (void)lower_i2c_link_read_io_status(&io_st);
-                (void)lower_i2c_link_read_head_power(&hpwr);
-                (void)lower_i2c_link_read_work_mode(&wm, &n1, &nttl, &pitch);
                 (void)lower_i2c_link_read_ser_stats(&ser_st);
                 (void)lower_i2c_link_read_ser_cfg(&ser_cfg);
                 ESP_LOGI(TAG, "INFO io=0x%02X hpwr=0x%02X mode=0x%02X N1=%u Nttl=%u pitch=%unm",
@@ -686,6 +712,17 @@ static void lower_register_task(void *arg)
                          ser_st.ok_count, ser_st.timeout_count,
                          ser_st.crc_error_count, ser_st.format_error_count,
                          (unsigned)ser_cfg);
+                if (enc_valid)
+                {
+                    ESP_LOGI(TAG, "ENC j2_cnt=%" PRId32 " j2_z_pos=%" PRId32 " j2_z_cnt=%u "
+                                  "j1_z_cnt=%u j1_z_r=%umV j1_z_ph=%u flags=0x%02X",
+                             last_enc.j2_count, last_enc.j2_index_pos,
+                             (unsigned)last_enc.j2_index_count,
+                             (unsigned)last_enc.j1_z_count,
+                             (unsigned)(last_enc.j1_z_seq >> 16),
+                             (unsigned)(last_enc.j1_z_seq & 0xFFFFU),
+                             (unsigned)last_enc.flags);
+                }
                 if (ttl_wave_valid)
                 {
                     const int dph = (int)last_ttl_wave.phase_diff_ddeg;
@@ -701,7 +738,8 @@ static void lower_register_task(void *arg)
                              (unsigned)last_ttl_wave.flags);
                 }
                 lower_log_status_line(acquiring, fw_version, &last_power, power_valid,
-                                      &last_telem, telem_valid, &last_sample, sample_valid,
+                                      &last_telem, telem_valid, &last_enc, enc_valid,
+                                      &last_sample, sample_valid,
                                       response_count, bus_error_count, crc_error_count, gap_count);
             }
         }
@@ -825,9 +863,25 @@ static void lower_register_task(void *arg)
             ret = lower_i2c_link_read_cordic_telem(&telem);
             if (ret == ESP_OK)
             {
+                lower_encoder_t enc;
+                esp_err_t enc_ret;
                 last_telem = telem;
                 telem_valid = true;
                 lissajous_ui_submit_telem(&telem, true);
+                enc_ret = lower_i2c_link_read_encoder(&enc);
+                if (enc_ret == ESP_OK)
+                {
+                    last_enc = enc;
+                    enc_valid = true;
+                    lissajous_ui_submit_encoder(&enc, true);
+                }
+                else if (enc_ret == ESP_ERR_INVALID_CRC)
+                {
+                    crc_error_count++;
+                    online = false;
+                    lissajous_ui_submit_link_state(false, 0);
+                    continue;
+                }
                 if ((fw_version >= 0x25U) && ((active_work_mode & LOWER_MODE_TTL) != 0U))
                 {
                     lower_ttl_wave_t tw;
@@ -876,7 +930,8 @@ static void lower_register_task(void *arg)
             {
                 next_stat_tick = xTaskGetTickCount() + pdMS_TO_TICKS(2000U);
                 lower_log_status_line(acquiring, fw_version, &last_power, power_valid,
-                                      &last_telem, telem_valid, &last_sample, sample_valid,
+                                      &last_telem, telem_valid, &last_enc, enc_valid,
+                                      &last_sample, sample_valid,
                                       response_count, bus_error_count, crc_error_count, gap_count);
             }
             vTaskDelay(pdMS_TO_TICKS(LOWER_POLL_PERIOD_MS));
@@ -1013,7 +1068,8 @@ static void lower_register_task(void *arg)
         {
             next_stat_tick = xTaskGetTickCount() + pdMS_TO_TICKS(2000U);
             lower_log_status_line(acquiring, fw_version, &last_power, power_valid,
-                                  &last_telem, telem_valid, &last_sample, sample_valid,
+                                  &last_telem, telem_valid, &last_enc, enc_valid,
+                                  &last_sample, sample_valid,
                                   response_count, bus_error_count, crc_error_count, gap_count);
         }
 

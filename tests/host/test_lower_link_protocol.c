@@ -151,6 +151,66 @@ static void test_code_to_uv(void)
     CHECK(lower_code_to_uv(1, 2000000U, 0U) == 0);
 }
 
+static void test_encoder_and_ttl_wave(void)
+{
+    lower_encoder_t enc_in = {
+        .j2_count = -12345,
+        .j2_index_pos = 4096,
+        .j2_index_count = 3U,
+        .j1_z_seq = (985U << 16) | 0x4000U,
+        .j1_z_count = 7U,
+        .flags = LOWER_ENC_FLAG_J1_Z_LEVEL | LOWER_ENC_FLAG_J2_Z_LATCH |
+                 LOWER_ENC_FLAG_J1_Z_VALID | LOWER_ENC_FLAG_J2_Z_VALID,
+    };
+    lower_encoder_t enc_out;
+    uint8_t buf[LOWER_TTL_WAVE_LEN];
+
+    CHECK(LOWER_ENCODER_LEN == 18U);
+    CHECK(lower_encode_encoder(&enc_in, buf, sizeof(buf)) == LOWER_ENCODER_LEN);
+    CHECK(lower_parse_encoder(buf, LOWER_ENCODER_LEN, &enc_out) == LOWER_PARSE_OK);
+    CHECK(enc_out.j2_count == enc_in.j2_count);
+    CHECK(enc_out.j2_index_pos == enc_in.j2_index_pos);
+    CHECK(enc_out.j2_index_count == enc_in.j2_index_count);
+    CHECK(enc_out.j1_z_seq == enc_in.j1_z_seq);
+    CHECK(enc_out.j1_z_count == enc_in.j1_z_count);
+    CHECK(enc_out.flags == enc_in.flags);
+
+    lower_ttl_wave_t tw_in;
+    lower_ttl_wave_t tw_out;
+    memset(&tw_in, 0, sizeof(tw_in));
+    tw_in.sample_rate_hz = 16000U;
+    tw_in.vel_edges_s = -4000;
+    tw_in.phase_diff_ddeg = -905;
+    tw_in.duty_a_permille = 500U;
+    tw_in.duty_b_permille = 498U;
+    tw_in.sample_count = LOWER_TTL_WAVE_SAMPLES;
+    tw_in.flags = LOWER_TTL_WAVE_TRIGGERED | LOWER_TTL_WAVE_PHASE_VALID |
+                  LOWER_TTL_WAVE_Z_SEEN | LOWER_TTL_WAVE_A_ACTIVE |
+                  LOWER_TTL_WAVE_B_ACTIVE;
+    for (size_t i = 0; i < LOWER_TTL_WAVE_BYTES; i++) {
+        tw_in.a_bits[i] = (uint8_t)(0xAAU ^ i);
+        tw_in.b_bits[i] = (uint8_t)(0x55U + i);
+        tw_in.z_bits[i] = (i == 4U) ? 0x0FU : 0x00U;
+    }
+
+    CHECK(LOWER_TTL_WAVE_LEN == 66U);
+    CHECK(lower_encode_ttl_wave(&tw_in, buf, sizeof(buf)) == LOWER_TTL_WAVE_LEN);
+    CHECK(lower_parse_ttl_wave(buf, LOWER_TTL_WAVE_LEN, &tw_out) == LOWER_PARSE_OK);
+    CHECK(tw_out.sample_rate_hz == tw_in.sample_rate_hz);
+    CHECK(tw_out.vel_edges_s == tw_in.vel_edges_s);
+    CHECK(tw_out.phase_diff_ddeg == tw_in.phase_diff_ddeg);
+    CHECK(tw_out.duty_a_permille == tw_in.duty_a_permille);
+    CHECK(tw_out.duty_b_permille == tw_in.duty_b_permille);
+    CHECK(tw_out.sample_count == tw_in.sample_count);
+    CHECK(tw_out.flags == tw_in.flags);
+    CHECK(memcmp(tw_out.a_bits, tw_in.a_bits, LOWER_TTL_WAVE_BYTES) == 0);
+    CHECK(memcmp(tw_out.b_bits, tw_in.b_bits, LOWER_TTL_WAVE_BYTES) == 0);
+    CHECK(memcmp(tw_out.z_bits, tw_in.z_bits, LOWER_TTL_WAVE_BYTES) == 0);
+
+    buf[50] ^= 0x01U;
+    CHECK(lower_parse_ttl_wave(buf, LOWER_TTL_WAVE_LEN, &tw_out) == LOWER_PARSE_BAD_CRC);
+}
+
 int main(void)
 {
     test_crc();
@@ -161,6 +221,7 @@ int main(void)
     test_seq_wrap();
     test_latest_and_power();
     test_code_to_uv();
+    test_encoder_and_ttl_wave();
     if (s_failures != 0) {
         fprintf(stderr, "%d check(s) failed\n", s_failures);
         return EXIT_FAILURE;

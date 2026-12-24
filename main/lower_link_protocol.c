@@ -384,6 +384,7 @@ lower_parse_result_t lower_parse_ttl_wave(const uint8_t *buffer, size_t length,
     wave->flags           = buffer[15];
     memcpy(wave->a_bits, buffer + 16, LOWER_TTL_WAVE_BYTES);
     memcpy(wave->b_bits, buffer + 32, LOWER_TTL_WAVE_BYTES);
+    memcpy(wave->z_bits, buffer + 48, LOWER_TTL_WAVE_BYTES);
     return LOWER_PARSE_OK;
 }
 
@@ -402,6 +403,7 @@ size_t lower_encode_ttl_wave(const lower_ttl_wave_t *wave, uint8_t *buffer, size
     buffer[15] = wave->flags;
     memcpy(buffer + 16, wave->a_bits, LOWER_TTL_WAVE_BYTES);
     memcpy(buffer + 32, wave->b_bits, LOWER_TTL_WAVE_BYTES);
+    memcpy(buffer + 48, wave->z_bits, LOWER_TTL_WAVE_BYTES);
     append_crc(buffer, LOWER_TTL_WAVE_LEN - 2U);
     return LOWER_TTL_WAVE_LEN;
 }
