@@ -4,6 +4,7 @@
 #include <new>
 
 #include "lower_board_app.hpp"
+#include "usb_cdc.h"
 
 namespace grating::lower {
 
@@ -271,22 +272,22 @@ void Stm32BoardHal::initAnalog() {
     HAL_NVIC_SetPriority(DMA1_Channel1_IRQn, 2, 0);
     HAL_NVIC_EnableIRQ(DMA1_Channel1_IRQn);
 
-    /* ADC1 (master): 42.5 MHz sync clock, 16x >> 2 (14-bit), TIM6 TRGO */
+    /* ADC1 (master): 42.5 MHz sync clock, 2-rank single-ended scan, 4x oversampling (14-bit 0..16380), TIM6 TRGO */
     hadc1_.Instance                             = ADC1;
     hadc1_.Init.ClockPrescaler                  = ADC_CLOCK_SYNC_PCLK_DIV4;
     hadc1_.Init.Resolution                      = ADC_RESOLUTION_12B;
     hadc1_.Init.DataAlign                       = ADC_DATAALIGN_RIGHT;
-    hadc1_.Init.ScanConvMode                    = ADC_SCAN_DISABLE;
+    hadc1_.Init.ScanConvMode                    = ADC_SCAN_ENABLE;
     hadc1_.Init.EOCSelection                    = ADC_EOC_SINGLE_CONV;
     hadc1_.Init.ContinuousConvMode              = DISABLE;
-    hadc1_.Init.NbrOfConversion                 = 1U;
+    hadc1_.Init.NbrOfConversion                 = 2U;
     hadc1_.Init.ExternalTrigConv                = ADC_EXTERNALTRIG_T6_TRGO;
     hadc1_.Init.ExternalTrigConvEdge            = ADC_EXTERNALTRIGCONVEDGE_RISING;
     hadc1_.Init.DMAContinuousRequests           = ENABLE;
     hadc1_.Init.Overrun                         = ADC_OVR_DATA_OVERWRITTEN;
     hadc1_.Init.OversamplingMode                = ENABLE;
-    hadc1_.Init.Oversampling.Ratio              = ADC_OVERSAMPLING_RATIO_16;
-    hadc1_.Init.Oversampling.RightBitShift      = ADC_RIGHTBITSHIFT_2;
+    hadc1_.Init.Oversampling.Ratio              = ADC_OVERSAMPLING_RATIO_4;
+    hadc1_.Init.Oversampling.RightBitShift      = ADC_RIGHTBITSHIFT_NONE;
     hadc1_.Init.Oversampling.TriggeredMode      = ADC_TRIGGEREDMODE_SINGLE_TRIGGER;
     hadc1_.Init.Oversampling.OversamplingStopReset = ADC_REGOVERSAMPLING_CONTINUED_MODE;
     if (HAL_ADC_Init(&hadc1_) != HAL_OK) {
@@ -310,16 +311,33 @@ void Stm32BoardHal::initAnalog() {
         enterSafeFaultState();
     }
 
-    /* ADC1 Diff IN1 (PA0+/PA1-), ADC2 Diff IN3 (PA6+/PA7-) */
-    ch.Channel      = ADC_CHANNEL_1;
-    ch.Rank         = ADC_REGULAR_RANK_1;
+    /*
+     * Simultaneous 2-rank single-ended scan for raw 4-leg 1Vpp visibility:
+     *   Rank 1: ADC1_IN1 (PA0 = SIN+) & ADC2_IN3 (PA6 = COS+)
+     *   Rank 2: ADC1_IN2 (PA1 = SIN-) & ADC2_IN4 (PA7 = COS-)
+     */
     ch.SamplingTime = ADC_SAMPLETIME_12CYCLES_5;
-    ch.SingleDiff   = ADC_DIFFERENTIAL_ENDED;
+    ch.SingleDiff   = ADC_SINGLE_ENDED;
     ch.OffsetNumber = ADC_OFFSET_NONE;
+
+    ch.Channel = ADC_CHANNEL_1;
+    ch.Rank    = ADC_REGULAR_RANK_1;
     if (HAL_ADC_ConfigChannel(&hadc1_, &ch) != HAL_OK) {
         enterSafeFaultState();
     }
+    ch.Channel = ADC_CHANNEL_2;
+    ch.Rank    = ADC_REGULAR_RANK_2;
+    if (HAL_ADC_ConfigChannel(&hadc1_, &ch) != HAL_OK) {
+        enterSafeFaultState();
+    }
+
     ch.Channel = ADC_CHANNEL_3;
+    ch.Rank    = ADC_REGULAR_RANK_1;
+    if (HAL_ADC_ConfigChannel(&hadc2_, &ch) != HAL_OK) {
+        enterSafeFaultState();
+    }
+    ch.Channel = ADC_CHANNEL_4;
+    ch.Rank    = ADC_REGULAR_RANK_2;
     if (HAL_ADC_ConfigChannel(&hadc2_, &ch) != HAL_OK) {
         enterSafeFaultState();
     }
@@ -335,13 +353,12 @@ void Stm32BoardHal::initAnalog() {
         enterSafeFaultState();
     }
 
-    /* Calibrate BOTH single-ended (PB1) and differential (PA0/1, PA6/7) */
+    /* Calibrate single-ended mode on BOTH ADC1 and ADC2 (prevents ~36 mV ADC2 offset) */
     (void)HAL_ADCEx_Calibration_Start(&hadc1_, ADC_SINGLE_ENDED);
-    (void)HAL_ADCEx_Calibration_Start(&hadc1_, ADC_DIFFERENTIAL_ENDED);
-    (void)HAL_ADCEx_Calibration_Start(&hadc2_, ADC_DIFFERENTIAL_ENDED);
+    (void)HAL_ADCEx_Calibration_Start(&hadc2_, ADC_SINGLE_ENDED);
 
     (void)HAL_ADC_Start(&hadc2_);
-    (void)HAL_ADCEx_MultiModeStart_DMA(&hadc1_, adc_cdr_, kAdcDmaHalfLen * 2U);
+    (void)HAL_ADCEx_MultiModeStart_DMA(&hadc1_, adc_cdr_, kAdcHalfWords * 2U);
 
     /* DAC1 dual CH1/CH2 (PA4/PA5) parked at 0V diff mid-scale */
     hdac1_.Instance = DAC1;
@@ -418,6 +435,34 @@ void Stm32BoardHal::initComm() {
     enableUartRxIrq(USART3);
 
     uart_ready_ = true;
+
+    initUsb();
+}
+
+void Stm32BoardHal::initUsb() {
+    /* Ensure internal HSI48 (48 MHz) is running for both RNG and USB 2.0 FS */
+    RCC->CRRCR |= RCC_CRRCR_HSI48ON;
+    uint32_t wait = 50000U;
+    while (((RCC->CRRCR & RCC_CRRCR_HSI48RDY) == 0U) && (wait > 0U)) {
+        wait--;
+    }
+    if ((RCC->CRRCR & RCC_CRRCR_HSI48RDY) == 0U) {
+        return;
+    }
+
+    /* CLK48SEL = 00 -> HSI48 (keeps 170 MHz SYSCLK untouched) */
+    RCC->CCIPR &= ~RCC_CCIPR_CLK48SEL_Msk;
+
+    /* Enable CRS auto-trim synced to USB SOF frames */
+    RCC->APB1ENR1 |= RCC_APB1ENR1_CRSEN;
+    (void)RCC->APB1ENR1;
+    CRS->CR |= CRS_CR_AUTOTRIMEN | CRS_CR_CEN;
+
+    usb_cdc_init();
+}
+
+void Stm32BoardHal::pollUsb() {
+    usb_cdc_poll();
 }
 
 void Stm32BoardHal::initWatchdog() {
@@ -853,16 +898,50 @@ void Stm32BoardHal::irqUsart3() {
 }
 
 void Stm32BoardHal::processAdcBlock(const uint32_t *buf, unsigned count) {
-    if (app_ == nullptr) {
+    if ((app_ == nullptr) || (count == 0U)) {
         return;
     }
+    uint32_t sum_sin_p = 0U;
+    uint32_t sum_sin_n = 0U;
+    uint32_t sum_cos_p = 0U;
+    uint32_t sum_cos_n = 0U;
+
     for (unsigned i = 0; i < count; ++i) {
-        const uint32_t cdr = buf[i];
-        const int16_t raw_sin = static_cast<int16_t>(static_cast<int32_t>(cdr & 0xFFFFU) - 8192);
-        const int16_t raw_cos = static_cast<int16_t>(static_cast<int32_t>(cdr >> 16) - 8192);
+        const uint32_t w_pos = buf[i * 2U];
+        const uint32_t w_neg = buf[i * 2U + 1U];
+        const uint16_t sin_p = static_cast<uint16_t>(w_pos & 0xFFFFU);
+        const uint16_t cos_p = static_cast<uint16_t>(w_pos >> 16);
+        const uint16_t sin_n = static_cast<uint16_t>(w_neg & 0xFFFFU);
+        const uint16_t cos_n = static_cast<uint16_t>(w_neg >> 16);
+
+        sum_sin_p += sin_p;
+        sum_sin_n += sin_n;
+        sum_cos_p += cos_p;
+        sum_cos_n += cos_n;
+
+        const int32_t sd = static_cast<int32_t>(sin_p) - static_cast<int32_t>(sin_n);
+        const int32_t cd = static_cast<int32_t>(cos_p) - static_cast<int32_t>(cos_n);
+        const int16_t raw_sin = static_cast<int16_t>((sd >= 0) ? ((sd + 1) / 2) : ((sd - 1) / 2));
+        const int16_t raw_cos = static_cast<int16_t>((cd >= 0) ? ((cd + 1) / 2) : ((cd - 1) / 2));
         const int32_t enc_cnt = static_cast<int32_t>(TIM2->CNT);
         app_->onAdcSample(raw_sin, raw_cos, enc_cnt);
     }
+
+    const uint32_t half = count / 2U;
+    const uint16_t mp = static_cast<uint16_t>((sum_sin_p + half) / count);
+    const uint16_t mn = static_cast<uint16_t>((sum_sin_n + half) / count);
+    const uint16_t cp = static_cast<uint16_t>((sum_cos_p + half) / count);
+    const uint16_t cn = static_cast<uint16_t>((sum_cos_n + half) / count);
+    const int32_t msd = static_cast<int32_t>(mp) - static_cast<int32_t>(mn);
+    const int32_t mcd = static_cast<int32_t>(cp) - static_cast<int32_t>(cn);
+
+    raw_1vpp_snap_.sin_p   = mp;
+    raw_1vpp_snap_.sin_n   = mn;
+    raw_1vpp_snap_.cos_p   = cp;
+    raw_1vpp_snap_.cos_n   = cn;
+    raw_1vpp_snap_.raw_sin = static_cast<int16_t>((msd >= 0) ? ((msd + 1) / 2) : ((msd - 1) / 2));
+    raw_1vpp_snap_.raw_cos = static_cast<int16_t>((mcd >= 0) ? ((mcd + 1) / 2) : ((mcd - 1) / 2));
+    raw_1vpp_snap_.seq++;
 }
 
 void Stm32BoardHal::onAdcHalfCplt(ADC_HandleTypeDef *hadc) {
@@ -873,7 +952,7 @@ void Stm32BoardHal::onAdcHalfCplt(ADC_HandleTypeDef *hadc) {
 
 void Stm32BoardHal::onAdcFullCplt(ADC_HandleTypeDef *hadc) {
     if (hadc == &hadc1_) {
-        processAdcBlock(&adc_cdr_[kAdcDmaHalfLen], kAdcDmaHalfLen);
+        processAdcBlock(&adc_cdr_[kAdcHalfWords], kAdcDmaHalfLen);
     }
 }
 

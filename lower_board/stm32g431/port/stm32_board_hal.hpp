@@ -23,8 +23,20 @@ class LowerBoardApp;
  */
 class Stm32BoardHal final : public IBoardHal {
 public:
-    static constexpr size_t kAdcDmaHalfLen = 16U;
-    static constexpr size_t kUartTxBufLen  = 32U;
+    static constexpr size_t kAdcDmaHalfLen     = 16U;
+    static constexpr size_t kAdcWordsPerSample = 2U;
+    static constexpr size_t kAdcHalfWords      = kAdcDmaHalfLen * kAdcWordsPerSample;
+    static constexpr size_t kUartTxBufLen      = 32U;
+
+    struct Raw1VppSnapshot {
+        uint32_t seq;      /* Incremented every DMA half-buffer (3125 Hz while TIM6 runs) */
+        uint16_t sin_p;    /* PA0 ADC1_IN1 14-bit mean (0..16380, VREF=2500mV) */
+        uint16_t sin_n;    /* PA1 ADC1_IN2 14-bit mean (0..16380, VREF=2500mV) */
+        uint16_t cos_p;    /* PA6 ADC2_IN3 14-bit mean (0..16380, VREF=2500mV) */
+        uint16_t cos_n;    /* PA7 ADC2_IN4 14-bit mean (0..16380, VREF=2500mV) */
+        int16_t  raw_sin;  /* Signed 14-bit diff ((sin_p - sin_n)/2, 305.176 uV/LSB) */
+        int16_t  raw_cos;  /* Signed 14-bit diff ((cos_p - cos_n)/2, 305.176 uV/LSB) */
+    };
 
     static Stm32BoardHal &instance();
 
@@ -41,6 +53,8 @@ public:
     uint32_t nowMs() const;
     void pollI2cWatchdog(uint32_t now_ms);
     uint32_t i2cRecoverCount() const { return i2c_recover_cnt_; }
+    Raw1VppSnapshot raw1VppSnapshot() const { return raw_1vpp_snap_; }
+    void pollUsb();
     void feedWatchdog();
     void sleepUntilEvent();
 
@@ -92,6 +106,7 @@ private:
     void initCordic();
     void initRng();
     void initComm();
+    void initUsb();
     void enableI2cSlaveListen();
     void initWatchdog();
     void processAdcBlock(const uint32_t *buf, unsigned count);
@@ -118,7 +133,8 @@ private:
     IWDG_HandleTypeDef hiwdg_{};
 #endif
 
-    uint32_t adc_cdr_[kAdcDmaHalfLen * 2U]{};
+    uint32_t adc_cdr_[kAdcHalfWords * 2U]{};
+    Raw1VppSnapshot raw_1vpp_snap_{};
     uint8_t i2c_rx_byte_       = 0U;
     unsigned i2c_rx_idx_       = 0U;
     const uint8_t *i2c_tx_ptr_ = nullptr;
