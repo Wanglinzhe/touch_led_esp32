@@ -41,6 +41,17 @@ public:
         int16_t  raw_cos;  /* Signed 14-bit diff ((cos_p - cos_n)/2, 305.176 uV/LSB) */
     };
 
+    struct TtlZeroDiagSnapshot {
+        uint32_t exti9_fall_cnt;
+        uint32_t tim4_rise_cnt;
+        uint16_t tim4_ccr4;
+        uint8_t  head_pwr;
+        uint8_t  pb9_raw;
+        uint8_t  pa15_raw;
+        uint8_t  pb3_raw;
+        uint8_t  pb0_raw;
+    };
+
     static Stm32BoardHal &instance();
 
     /** Initialize clocks (24 MHz HSE -> 170 MHz + HSI16 fallback, VREFBUF 2.5V), GPIO, TIM, ADC/DAC. */
@@ -58,6 +69,7 @@ public:
     void pollI2cWatchdog(uint32_t now_ms);
     uint32_t i2cRecoverCount() const { return i2c_recover_cnt_; }
     Raw1VppSnapshot raw1VppSnapshot() const { return raw_1vpp_snap_; }
+    TtlZeroDiagSnapshot ttlZeroDiagSnapshot() const;
     bool pollTtlWaveCapture(uint32_t now_ms, bool ttl_active, uint32_t edge_rate_hz,
                             int32_t vel_edges_s, HilbertPhaseEstimator &hilbert,
                             lower_ttl_wave_t &out_wave);
@@ -173,6 +185,9 @@ private:
     bool rng_ready_       = false;
     uint8_t last_head_pwr_ = 0U;
     uint32_t j2_z_blank_until_ms_ = 0U;
+    volatile uint32_t j2_z_exti_fall_cnt_  = 0U;
+    volatile uint32_t j2_z_tim4_rise_cnt_  = 0U;
+    volatile uint16_t j2_z_tim4_last_ccr4_ = 0U;
 };
 
 }  // namespace grating::lower

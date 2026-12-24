@@ -116,6 +116,7 @@ public:
     const HeydemannCalibrator &calibrator() const { return calibrator_; }
     const PowerMonitor &powerMonitor() const { return power_; }
     const StcSerialHost &serialHost() const { return serial_; }
+    const lower_encoder_t &encoder() const { return encoder_; }
 
 private:
     void setDefaults();

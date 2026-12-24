@@ -30,11 +30,17 @@ public:
 
 constexpr char kCsvHeader[] =
     "# STM32G431 1Vpp 4-Ch Raw Differential Monitor "
-    "(VREF=2500mV, 14b_SE=0..16380, AFE_GAIN=3.0x, Cmds: H/S/P/R/1/2/5)\r\n"
+    "(VREF=2500mV, 14b_SE=0..16380, AFE_GAIN=3.0x, Cmds: H/S/P/R/1/2/5/T/A/M)\r\n"
     "seq,ms,sin_p_cnt,sin_n_cnt,cos_p_cnt,cos_n_cnt,"
     "sin_p_mv,sin_n_mv,cos_p_mv,cos_n_mv,"
     "sin_diff_adc_mv,cos_diff_adc_mv,sin_j1_mv,cos_j1_mv,"
     "sin_cm_mv,cos_cm_mv,r_adc_mv,r_pwm21_mv\r\n";
+
+constexpr char kTtlCsvHeader[] =
+    "# STM32G431 TTL & Zero Comparator Monitor "
+    "(PB9=U7_Ch3 EXTI9_Fall + TIM4_CH4_Rise IC4F=0, Cmds: H/S/P/R/1/2/5/T/A/M)\r\n"
+    "ms,en_j2,tim2_cnt,vel_hz,pa15_a,pb3_b,pb9_raw,j2_z_lvl,pb0_j1z,"
+    "exti9_fall,tim4_rise,tim4_ccr4,j2_z_cnt,j2_z_pos,enc_flags,io_stat\r\n";
 
 void appendChar(char *dst, size_t &pos, size_t cap, char c) {
     if (pos < cap) {
@@ -52,6 +58,38 @@ void appendU32(char *dst, size_t &pos, size_t cap, uint32_t v) {
     while (n > 0U) {
         appendChar(dst, pos, cap, tmp[--n]);
     }
+}
+
+void appendI32(char *dst, size_t &pos, size_t cap, int32_t v) {
+    uint32_t mag = 0U;
+    if (v < 0) {
+        appendChar(dst, pos, cap, '-');
+        mag = 0U - static_cast<uint32_t>(v);
+    } else {
+        mag = static_cast<uint32_t>(v);
+    }
+    appendU32(dst, pos, cap, mag);
+}
+
+void appendHexDigit(char *dst, size_t &pos, size_t cap, uint8_t nibble) {
+    nibble &= 0x0FU;
+    appendChar(dst, pos, cap, static_cast<char>((nibble < 10U) ? ('0' + nibble) : ('A' + nibble - 10U)));
+}
+
+void appendHex8(char *dst, size_t &pos, size_t cap, uint8_t v) {
+    appendChar(dst, pos, cap, '0');
+    appendChar(dst, pos, cap, 'x');
+    appendHexDigit(dst, pos, cap, static_cast<uint8_t>(v >> 4));
+    appendHexDigit(dst, pos, cap, v);
+}
+
+void appendHex16(char *dst, size_t &pos, size_t cap, uint16_t v) {
+    appendChar(dst, pos, cap, '0');
+    appendChar(dst, pos, cap, 'x');
+    appendHexDigit(dst, pos, cap, static_cast<uint8_t>(v >> 12));
+    appendHexDigit(dst, pos, cap, static_cast<uint8_t>(v >> 8));
+    appendHexDigit(dst, pos, cap, static_cast<uint8_t>(v >> 4));
+    appendHexDigit(dst, pos, cap, static_cast<uint8_t>(v));
 }
 
 void appendTenths(char *dst, size_t &pos, size_t cap, int32_t tenths, bool force_sign) {
@@ -125,6 +163,34 @@ size_t formatRaw1VppCsvRow(char *line, size_t cap, uint32_t now_ms,
     return pos;
 }
 
+size_t formatTtlDiagCsvRow(char *line, size_t cap, uint32_t now_ms,
+                           int32_t tim2_cnt, int32_t vel_hz, uint8_t io_stat,
+                           const grating::lower::Stm32BoardHal::TtlZeroDiagSnapshot &zdiag,
+                           const lower_encoder_t &enc) {
+    const uint32_t en_j2    = ((zdiag.head_pwr & LOWER_HEAD_PWR_J2) != 0U) ? 1U : 0U;
+    const uint32_t j2_z_lvl = ((enc.flags & LOWER_ENC_FLAG_J2_Z_LEVEL) != 0U) ? 1U : 0U;
+    size_t pos = 0U;
+    appendU32(line, pos, cap, now_ms);                appendChar(line, pos, cap, ',');
+    appendU32(line, pos, cap, en_j2);                 appendChar(line, pos, cap, ',');
+    appendI32(line, pos, cap, tim2_cnt);              appendChar(line, pos, cap, ',');
+    appendI32(line, pos, cap, vel_hz);                appendChar(line, pos, cap, ',');
+    appendU32(line, pos, cap, zdiag.pa15_raw);        appendChar(line, pos, cap, ',');
+    appendU32(line, pos, cap, zdiag.pb3_raw);         appendChar(line, pos, cap, ',');
+    appendU32(line, pos, cap, zdiag.pb9_raw);         appendChar(line, pos, cap, ',');
+    appendU32(line, pos, cap, j2_z_lvl);              appendChar(line, pos, cap, ',');
+    appendU32(line, pos, cap, zdiag.pb0_raw);         appendChar(line, pos, cap, ',');
+    appendU32(line, pos, cap, zdiag.exti9_fall_cnt);  appendChar(line, pos, cap, ',');
+    appendU32(line, pos, cap, zdiag.tim4_rise_cnt);   appendChar(line, pos, cap, ',');
+    appendHex16(line, pos, cap, zdiag.tim4_ccr4);     appendChar(line, pos, cap, ',');
+    appendU32(line, pos, cap, enc.j2_index_count);    appendChar(line, pos, cap, ',');
+    appendI32(line, pos, cap, enc.j2_index_pos);      appendChar(line, pos, cap, ',');
+    appendHex8(line, pos, cap, enc.flags);            appendChar(line, pos, cap, ',');
+    appendHex8(line, pos, cap, io_stat);
+    appendChar(line, pos, cap, '\r');
+    appendChar(line, pos, cap, '\n');
+    return pos;
+}
+
 }  // namespace
 
 int main() {
@@ -148,6 +214,11 @@ int main() {
     bool prev_dtr            = false;
     bool send_header         = false;
     bool send_one            = false;
+    uint8_t usb_csv_mode     = 0U; /* 0=AUTO, 1=FORCE_1VPP, 2=FORCE_TTL */
+    bool last_usb_is_ttl     = false;
+    uint32_t last_usb_exti9  = 0U;
+    uint32_t last_usb_tim4   = 0U;
+    uint16_t last_usb_zcnt   = 0U;
 
     while (true) {
         hal.pollUsb();
@@ -252,6 +323,25 @@ int main() {
                 usb_period_ms = 2U;  /* 500 Hz */
                 next_usb_ms   = now;
                 break;
+            case 'T': case 't':
+                usb_csv_mode     = 2U;
+                usb_stream_en    = true;
+                usb_force_stream = true;
+                send_header      = true;
+                next_usb_ms      = now;
+                break;
+            case 'A': case 'a':
+                usb_csv_mode     = 1U;
+                usb_stream_en    = true;
+                usb_force_stream = true;
+                send_header      = true;
+                next_usb_ms      = now;
+                break;
+            case 'M': case 'm':
+                usb_csv_mode = 0U;
+                send_header  = true;
+                next_usb_ms  = now;
+                break;
             default:
                 break;
             }
@@ -267,33 +357,74 @@ int main() {
         }
         prev_dtr = dtr_now;
 
+        const bool use_ttl = (usb_csv_mode == 2U) ? true
+                                                  : ((usb_csv_mode == 1U) ? false : ttl_active);
+        if (use_ttl != last_usb_is_ttl) {
+            last_usb_is_ttl = use_ttl;
+            send_header     = true;
+        }
+
         if (usb_cdc_is_configured()) {
             if (send_header) {
-                if (usbTrySend(kCsvHeader, sizeof(kCsvHeader) - 1U)) {
+                const char *hdr = use_ttl ? kTtlCsvHeader : kCsvHeader;
+                const size_t hlen = use_ttl ? (sizeof(kTtlCsvHeader) - 1U)
+                                            : (sizeof(kCsvHeader) - 1U);
+                if (usbTrySend(hdr, hlen)) {
                     send_header = false;
                 }
             }
             const bool due = (static_cast<int32_t>(now - next_usb_ms) >= 0);
-            const bool want_row = send_one || (usb_stream_en && (dtr_now || usb_force_stream) && due);
-            if (want_row && !send_header) {
-                Stm32BoardHal::Raw1VppSnapshot snap{};
-                uint16_t r_adc_mv = 0U;
-                uint16_t r_pwm21_mv = 0U;
+            if (use_ttl) {
+                Stm32BoardHal::TtlZeroDiagSnapshot zdiag{};
+                lower_encoder_t enc{};
                 {
                     IrqGuard lock;
-                    snap = hal.raw1VppSnapshot();
-                    const lower_cordic_telem_t telem = app.cordicTelem();
-                    r_adc_mv = static_cast<uint16_t>(
-                        (static_cast<uint64_t>(telem.radius_counts) * 305176ULL + 500000ULL) /
-                        1000000ULL);
-                    r_pwm21_mv = telem.vpp_avg_mv;
+                    zdiag = hal.ttlZeroDiagSnapshot();
+                    enc   = app.encoder();
                 }
-                char line[192];
-                const size_t len = formatRaw1VppCsvRow(line, sizeof(line), now, snap,
-                                                       r_adc_mv, r_pwm21_mv);
-                if (usbTrySend(line, len)) {
-                    send_one = false;
-                    next_usb_ms = now + usb_period_ms;
+                const bool z_edge_changed = (zdiag.exti9_fall_cnt != last_usb_exti9) ||
+                                            (zdiag.tim4_rise_cnt != last_usb_tim4) ||
+                                            (enc.j2_index_count != last_usb_zcnt);
+                const bool want_row = send_one ||
+                                      (usb_stream_en && (dtr_now || usb_force_stream) &&
+                                       (due || z_edge_changed));
+                if (want_row && !send_header) {
+                    char line[192];
+                    const size_t len = formatTtlDiagCsvRow(line, sizeof(line), now,
+                                                           j2_cnt_tick, ttl_vel, io_now,
+                                                           zdiag, enc);
+                    if (usbTrySend(line, len)) {
+                        send_one       = false;
+                        last_usb_exti9 = zdiag.exti9_fall_cnt;
+                        last_usb_tim4  = zdiag.tim4_rise_cnt;
+                        last_usb_zcnt  = enc.j2_index_count;
+                        if (due || !z_edge_changed) {
+                            next_usb_ms = now + usb_period_ms;
+                        }
+                    }
+                }
+            } else {
+                const bool want_row = send_one || (usb_stream_en && (dtr_now || usb_force_stream) && due);
+                if (want_row && !send_header) {
+                    Stm32BoardHal::Raw1VppSnapshot snap{};
+                    uint16_t r_adc_mv = 0U;
+                    uint16_t r_pwm21_mv = 0U;
+                    {
+                        IrqGuard lock;
+                        snap = hal.raw1VppSnapshot();
+                        const lower_cordic_telem_t telem = app.cordicTelem();
+                        r_adc_mv = static_cast<uint16_t>(
+                            (static_cast<uint64_t>(telem.radius_counts) * 305176ULL + 500000ULL) /
+                            1000000ULL);
+                        r_pwm21_mv = telem.vpp_avg_mv;
+                    }
+                    char line[192];
+                    const size_t len = formatRaw1VppCsvRow(line, sizeof(line), now, snap,
+                                                           r_adc_mv, r_pwm21_mv);
+                    if (usbTrySend(line, len)) {
+                        send_one = false;
+                        next_usb_ms = now + usb_period_ms;
+                    }
                 }
             }
         }
