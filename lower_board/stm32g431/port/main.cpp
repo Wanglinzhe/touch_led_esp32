@@ -38,9 +38,9 @@ constexpr char kCsvHeader[] =
 
 constexpr char kTtlCsvHeader[] =
     "# STM32G431 TTL & Zero Comparator Monitor "
-    "(PB9=U7_Ch3 EXTI9_Fall + TIM4_CH4_Rise IC4F=0, Cmds: H/S/P/R/1/2/5/T/A/M)\r\n"
+    "(PB9=U7_Ch3 TIM4_CH4_Fall IC4F=1, Cmds: H/S/P/R/1/2/5/T/A/M)\r\n"
     "ms,en_j2,tim2_cnt,vel_hz,pa15_a,pb3_b,pb9_raw,j2_z_lvl,pb0_j1z,"
-    "exti9_fall,tim4_rise,tim4_ccr4,j2_z_cnt,j2_z_pos,enc_flags,io_stat\r\n";
+    "tim4_fall,tim4_ccr4,j2_z_cnt,j2_z_pos,enc_flags,io_stat\r\n";
 
 void appendChar(char *dst, size_t &pos, size_t cap, char c) {
     if (pos < cap) {
@@ -179,8 +179,7 @@ size_t formatTtlDiagCsvRow(char *line, size_t cap, uint32_t now_ms,
     appendU32(line, pos, cap, zdiag.pb9_raw);         appendChar(line, pos, cap, ',');
     appendU32(line, pos, cap, j2_z_lvl);              appendChar(line, pos, cap, ',');
     appendU32(line, pos, cap, zdiag.pb0_raw);         appendChar(line, pos, cap, ',');
-    appendU32(line, pos, cap, zdiag.exti9_fall_cnt);  appendChar(line, pos, cap, ',');
-    appendU32(line, pos, cap, zdiag.tim4_rise_cnt);   appendChar(line, pos, cap, ',');
+    appendU32(line, pos, cap, zdiag.tim4_fall_cnt);   appendChar(line, pos, cap, ',');
     appendHex16(line, pos, cap, zdiag.tim4_ccr4);     appendChar(line, pos, cap, ',');
     appendU32(line, pos, cap, enc.j2_index_count);    appendChar(line, pos, cap, ',');
     appendI32(line, pos, cap, enc.j2_index_pos);      appendChar(line, pos, cap, ',');
@@ -216,7 +215,6 @@ int main() {
     bool send_one            = false;
     uint8_t usb_csv_mode     = 0U; /* 0=AUTO, 1=FORCE_1VPP, 2=FORCE_TTL */
     bool last_usb_is_ttl     = false;
-    uint32_t last_usb_exti9  = 0U;
     uint32_t last_usb_tim4   = 0U;
     uint16_t last_usb_zcnt   = 0U;
 
@@ -382,8 +380,7 @@ int main() {
                     zdiag = hal.ttlZeroDiagSnapshot();
                     enc   = app.encoder();
                 }
-                const bool z_edge_changed = (zdiag.exti9_fall_cnt != last_usb_exti9) ||
-                                            (zdiag.tim4_rise_cnt != last_usb_tim4) ||
+                const bool z_edge_changed = (zdiag.tim4_fall_cnt != last_usb_tim4) ||
                                             (enc.j2_index_count != last_usb_zcnt);
                 const bool want_row = send_one ||
                                       (usb_stream_en && (dtr_now || usb_force_stream) &&
@@ -395,8 +392,7 @@ int main() {
                                                            zdiag, enc);
                     if (usbTrySend(line, len)) {
                         send_one       = false;
-                        last_usb_exti9 = zdiag.exti9_fall_cnt;
-                        last_usb_tim4  = zdiag.tim4_rise_cnt;
+                        last_usb_tim4  = zdiag.tim4_fall_cnt;
                         last_usb_zcnt  = enc.j2_index_count;
                         if (due || !z_edge_changed) {
                             next_usb_ms = now + usb_period_ms;

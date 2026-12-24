@@ -175,23 +175,13 @@ void Stm32BoardHal::initGpio() {
     HAL_NVIC_SetPriority(EXTI0_IRQn, 2, 0);
     HAL_NVIC_EnableIRQ(EXTI0_IRQn);
 
-    /* J2 Z (PB9): simultaneous TIM4_CH4 AF2 (rising, IC4F=0) + EXTI9 async falling-edge
-     * from AM26LV32E Ch3 (active-LOW). EXTI9 latches pulses down to ~2-3 ns asynchronously. */
+    /* J2 Z (PB9 TIM4_CH4 AF2 falling-edge active-LOW) from AM26LV32E Ch3 */
     g.Mode      = GPIO_MODE_AF_PP;
-    g.Pull      = GPIO_NOPULL;
+    g.Pull      = GPIO_PULLUP;
     g.Speed     = GPIO_SPEED_FREQ_VERY_HIGH;
     g.Alternate = GPIO_AF2_TIM4;
     g.Pin       = PIN_J2_Z;
     HAL_GPIO_Init(GPIOB, &g);
-
-    __HAL_RCC_SYSCFG_CLK_ENABLE();
-    SYSCFG->EXTICR[2] = (SYSCFG->EXTICR[2] & ~(0xFUL << 4U)) | (1UL << 4U); /* PB9 -> EXTI9 */
-    EXTI->RTSR1 &= ~(1UL << 9U);
-    EXTI->FTSR1 |= (1UL << 9U);
-    EXTI->PR1    = (1UL << 9U);
-    EXTI->IMR1  |= (1UL << 9U);
-    HAL_NVIC_SetPriority(EXTI9_5_IRQn, 2, 0);
-    HAL_NVIC_EnableIRQ(EXTI9_5_IRQn);
 
     /* TIM2 quadrature encoder A (PA15 AF1) / B (PB3 AF1) */
     g.Mode      = GPIO_MODE_AF_PP;
@@ -262,15 +252,16 @@ void Stm32BoardHal::initTimers() {
         enterSafeFaultState();
     }
 
-    /* TIM4_CH4 (PB9 AF2): zero-filter (IC4F=0) hardware rising-edge capture for J2 TTL Z.
-     * Complements EXTI9 async falling-edge capture to provide independent dual-edge proof. */
+    /* TIM4_CH4 (PB9 AF2): hardware falling-edge capture for active-LOW J2 TTL Z pulses.
+     * At 170 MHz (5.88 ns/tick), IC4F=1 (2-cycle filter ~11.8 ns) latches every KS20-N
+     * pulse >= 15 ns in silicon with zero CPU/IRQ-latency dependence. */
     TIM4->CR1   = 0U;
     TIM4->DIER  = 0U;
     TIM4->CCER  = 0U;
     TIM4->PSC   = 0U;
     TIM4->ARR   = 0xFFFFU;
-    TIM4->CCMR2 = TIM_CCMR2_CC4S_0; /* CC4S=01 (TI4), IC4PSC=0, IC4F=0 */
-    TIM4->CCER  = TIM_CCER_CC4E;    /* Rising edge on PB9 AF2 */
+    TIM4->CCMR2 = TIM_CCMR2_CC4S_0 | (1U << TIM_CCMR2_IC4F_Pos);
+    TIM4->CCER  = TIM_CCER_CC4E | TIM_CCER_CC4P;
     TIM4->EGR   = TIM_EGR_UG;
     TIM4->SR    = 0U;
     TIM4->DIER  = TIM_DIER_CC4IE;
@@ -787,8 +778,7 @@ void Stm32BoardHal::setHeadPower(uint8_t mask) {
     last_head_pwr_ = mask;
     if (!was_j2 && now_j2) {
         j2_z_blank_until_ms_ = HAL_GetTick() + 20U;
-        TIM4->SR  = 0U;
-        EXTI->PR1 = (1UL << 9U);
+        TIM4->SR = 0U;
     }
     HAL_GPIO_WritePin(PIN_PWR_J1_PORT, PIN_PWR_J1_EN,
                       (mask & LOWER_HEAD_PWR_J1) ? GPIO_PIN_SET : GPIO_PIN_RESET);
@@ -996,9 +986,8 @@ Stm32BoardHal::TtlZeroDiagSnapshot Stm32BoardHal::ttlZeroDiagSnapshot() const {
     TtlZeroDiagSnapshot s{};
     const uint32_t idr_a = GPIOA->IDR;
     const uint32_t idr_b = GPIOB->IDR;
-    s.exti9_fall_cnt = j2_z_exti_fall_cnt_;
-    s.tim4_rise_cnt  = j2_z_tim4_rise_cnt_;
-    s.tim4_ccr4      = j2_z_tim4_last_ccr4_;
+    s.tim4_fall_cnt = j2_z_tim4_fall_cnt_;
+    s.tim4_ccr4     = j2_z_tim4_last_ccr4_;
     s.head_pwr       = last_head_pwr_;
     s.pb9_raw        = ((idr_b & PIN_J2_Z) != 0U) ? 1U : 0U;
     s.pa15_raw       = ((idr_a & PIN_J2_A) != 0U) ? 1U : 0U;
@@ -1183,7 +1172,18 @@ void Stm32BoardHal::irqTim4() {
     }
     j2_z_tim4_last_ccr4_ = static_cast<uint16_t>(TIM4->CCR4); /* Clears CC4IF */
     TIM4->SR = static_cast<uint32_t>(~TIM_SR_CC4OF);
-    j2_z_tim4_rise_cnt_++;
+    j2_z_tim4_fall_cnt_++;
+    if ((app_ == nullptr) || ((last_head_pwr_ & LOWER_HEAD_PWR_J2) == 0U)) {
+        return;
+    }
+    if (static_cast<int32_t>(HAL_GetTick() - j2_z_blank_until_ms_) < 0) {
+        return;
+    }
+    const int32_t cnt = static_cast<int32_t>(TIM2->CNT);
+    if ((app_->encCtrl() & LOWER_ENC_CTRL_Z_CLEAR) != 0U) {
+        TIM2->CNT = 0U;
+    }
+    app_->onJ2Zero(cnt, true);
 }
 
 void Stm32BoardHal::processAdcBlock(const uint32_t *buf, unsigned count) {
@@ -1258,22 +1258,10 @@ void Stm32BoardHal::onAdcError(ADC_HandleTypeDef *hadc) {
 }
 
 void Stm32BoardHal::onGpioExti(uint16_t pin) {
-    if (pin == PIN_J2_Z) {
-        j2_z_exti_fall_cnt_++;
-        if ((app_ == nullptr) || ((last_head_pwr_ & LOWER_HEAD_PWR_J2) == 0U)) {
-            return;
-        }
-        if (static_cast<int32_t>(HAL_GetTick() - j2_z_blank_until_ms_) < 0) {
-            return;
-        }
-        const int32_t cnt = static_cast<int32_t>(TIM2->CNT);
-        if ((app_->encCtrl() & LOWER_ENC_CTRL_Z_CLEAR) != 0U) {
-            TIM2->CNT = 0U;
-        }
-        app_->onJ2Zero(cnt, true);
+    if (app_ == nullptr) {
         return;
     }
-    if ((pin == PIN_J1_Z) && (app_ != nullptr)) {
+    if (pin == PIN_J1_Z) {
         /* PB0 is configured GPIO_MODE_IT_RISING (active-HIGH): latch unconditionally. */
         app_->onJ1Zero(true);
     }

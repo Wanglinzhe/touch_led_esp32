@@ -42,8 +42,7 @@ public:
     };
 
     struct TtlZeroDiagSnapshot {
-        uint32_t exti9_fall_cnt;
-        uint32_t tim4_rise_cnt;
+        uint32_t tim4_fall_cnt;
         uint16_t tim4_ccr4;
         uint8_t  head_pwr;
         uint8_t  pb9_raw;
@@ -185,8 +184,7 @@ private:
     bool rng_ready_       = false;
     uint8_t last_head_pwr_ = 0U;
     uint32_t j2_z_blank_until_ms_ = 0U;
-    volatile uint32_t j2_z_exti_fall_cnt_  = 0U;
-    volatile uint32_t j2_z_tim4_rise_cnt_  = 0U;
+    volatile uint32_t j2_z_tim4_fall_cnt_  = 0U;
     volatile uint16_t j2_z_tim4_last_ccr4_ = 0U;
 };
 
