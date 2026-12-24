@@ -50,6 +50,9 @@
 #define PLOT_FADE_MID_TTL_MS         20000U
 #define PLOT_FADE_OLD_TTL_MS         45000U
 #define PLOT_SWEEP_ROWS_PER_TICK     76U
+#define PLOT_CAPTURE_1VPP_MS         5000U
+#define PLOT_TS_LOCKED               0xFFFFFFFFU
+#define PLOT_COLOR_CAPTURED_HEX      0xFFD24DU
 
 #define UI_REFRESH_PERIOD_MS         20U
 #define UI_EVENT_QUEUE_LENGTH        128U
@@ -97,6 +100,7 @@ typedef struct
 typedef enum
 {
     ACT_CLEAR = 1U,
+    ACT_CAPTURE_5S,
     ACT_START,
     ACT_STOP,
     ACT_ZERO,
@@ -139,6 +143,10 @@ static uint32_t   *s_plot_ts_ms;
 static uint32_t    s_sweep_row;
 static bool        s_has_live_cursor;
 static lv_point_t  s_live_cursor_pt;
+static bool        s_capture_active;
+static bool        s_capture_has_data;
+static uint32_t    s_capture_end_ms;
+static uint32_t    s_capture_last_tenths;
 static lv_obj_t *s_strip_canvas;
 static uint8_t  *s_strip_buffer;
 static lv_obj_t *s_strip_label;
@@ -159,6 +167,11 @@ static lv_obj_t *s_amp_sub2_label;
 static lv_obj_t *s_cfg_readonly_label;
 static lv_obj_t *s_btn_start;
 static lv_obj_t *s_btn_stop;
+static lv_obj_t *s_btn_capture;
+static lv_obj_t *s_btn_capture_lbl;
+
+static void set_btn_enabled(lv_obj_t *btn, bool enabled);
+static void refresh_capture_button(uint32_t now_ms);
 
 static lv_obj_t *s_footer_raw_label;
 static lv_obj_t *s_footer_cnt_label;
@@ -303,7 +316,7 @@ static void draw_canvas_line(lv_obj_t *canvas, lv_color_t color, uint8_t width,
 static uint32_t plot_now_ms(void)
 {
     const uint32_t ms = lv_tick_get();
-    return (ms == 0U) ? 1U : ms;
+    return ((ms == 0U) || (ms == PLOT_TS_LOCKED)) ? 1U : ms;
 }
 
 static uint32_t plot_persist_ms(bool ttl)
@@ -419,10 +432,42 @@ static void draw_plot_background(void)
     lv_obj_invalidate(s_canvas);
 }
 
+static void refresh_capture_button(uint32_t now_ms)
+{
+    if ((s_btn_capture == NULL) || (s_btn_capture_lbl == NULL)) {
+        return;
+    }
+    const bool ttl = is_ttl_mode();
+    set_btn_enabled(s_btn_capture, !ttl);
+    if (ttl) {
+        lv_label_set_text(s_btn_capture_lbl, "Cap 5s");
+        lv_obj_set_style_bg_color(s_btn_capture, lv_color_hex(0x1F5F99), LV_PART_MAIN);
+    } else if (s_capture_active) {
+        const uint32_t rem_ms = ((int32_t)(s_capture_end_ms - now_ms) > 0)
+                                    ? (s_capture_end_ms - now_ms)
+                                    : 0U;
+        const uint32_t rem_tenths = (rem_ms + 99U) / 100U;
+        lv_label_set_text_fmt(s_btn_capture_lbl, "Cap %u.%us",
+                              (unsigned)(rem_tenths / 10U),
+                              (unsigned)(rem_tenths % 10U));
+        lv_obj_set_style_bg_color(s_btn_capture, lv_color_hex(0xD97706), LV_PART_MAIN);
+    } else if (s_capture_has_data) {
+        lv_label_set_text(s_btn_capture_lbl, "Held 5s");
+        lv_obj_set_style_bg_color(s_btn_capture, lv_color_hex(0x8A5A10), LV_PART_MAIN);
+    } else {
+        lv_label_set_text(s_btn_capture_lbl, "Cap 5s");
+        lv_obj_set_style_bg_color(s_btn_capture, lv_color_hex(0x1F5F99), LV_PART_MAIN);
+    }
+}
+
 static void clear_plot(void)
 {
+    s_capture_active = false;
+    s_capture_has_data = false;
+    s_capture_last_tenths = 0U;
     draw_plot_background();
     reset_shape_metrics();
+    refresh_capture_button(plot_now_ms());
 }
 
 static lv_point_t map_sample(const lissajous_sample_t *sample)
@@ -450,6 +495,10 @@ static void restore_pixel(int x, int y, uint32_t now_ms, bool ttl)
     const size_t idx = (size_t)y * PLOT_WIDTH + (size_t)x;
     lv_color_t *const fb = (lv_color_t *)s_canvas_buffer;
     const uint32_t ts = (s_plot_ts_ms != NULL) ? s_plot_ts_ms[idx] : 0U;
+    if (ts == PLOT_TS_LOCKED) {
+        fb[idx] = lv_color_hex(PLOT_COLOR_CAPTURED_HEX);
+        return;
+    }
     if (ts != 0U) {
         const uint32_t age = now_ms - ts;
         if (age < plot_persist_ms(ttl)) {
@@ -509,7 +558,9 @@ static void draw_sample(const lissajous_sample_t *sample, uint32_t now_ms)
     };
     const lv_point_t point = map_sample(sample);
     const bool ttl = is_ttl_mode();
-    const lv_color_t fresh = dot_color_for_age(0U, ttl);
+    const bool capturing = (!ttl) && s_capture_active;
+    const lv_color_t fresh = capturing ? lv_color_hex(PLOT_COLOR_CAPTURED_HEX)
+                                       : dot_color_for_age(0U, ttl);
     lv_color_t *const fb = (lv_color_t *)s_canvas_buffer;
     size_t i;
 
@@ -520,9 +571,16 @@ static void draw_sample(const lissajous_sample_t *sample, uint32_t now_ms)
         if ((px >= 0) && (px < PLOT_WIDTH) && (py >= 0) && (py < PLOT_HEIGHT)) {
             const size_t idx = (size_t)py * PLOT_WIDTH + (size_t)px;
             if (s_plot_ts_ms != NULL) {
-                s_plot_ts_ms[idx] = now_ms;
+                if (capturing) {
+                    s_plot_ts_ms[idx] = PLOT_TS_LOCKED;
+                    fb[idx] = fresh;
+                } else if (s_plot_ts_ms[idx] != PLOT_TS_LOCKED) {
+                    s_plot_ts_ms[idx] = now_ms;
+                    fb[idx] = fresh;
+                }
+            } else {
+                fb[idx] = fresh;
             }
-            fb[idx] = fresh;
         }
     }
     draw_live_cursor(point);
@@ -551,7 +609,7 @@ static bool sweep_expired_dots(uint32_t now_ms)
         for (x = 0U; x < PLOT_WIDTH; ++x) {
             const size_t idx = row_off + x;
             const uint32_t ts = s_plot_ts_ms[idx];
-            if (ts == 0U) {
+            if ((ts == 0U) || (ts == PLOT_TS_LOCKED)) {
                 continue;
             }
             const uint32_t age = now_ms - ts;
@@ -782,6 +840,7 @@ static void refresh_control_styles(void)
 
     set_btn_enabled(s_btn_start, !acq);
     set_btn_enabled(s_btn_stop, acq);
+    refresh_capture_button(plot_now_ms());
 
     redraw_bottom_strip();
     refresh_setup_page();
@@ -1077,6 +1136,28 @@ static void button_event_cb(lv_event_t *event)
     case ACT_CLEAR:
         clear_plot();
         break;
+    case ACT_CAPTURE_5S:
+        if (!is_ttl_mode()) {
+            const uint32_t now_ms = plot_now_ms();
+            if (s_capture_active) {
+                /* Tapping again while capturing locks the points captured so far */
+                s_capture_active = false;
+                refresh_capture_button(now_ms);
+            } else {
+                clear_plot();
+                s_capture_active = true;
+                s_capture_has_data = true;
+                s_capture_end_ms = now_ms + PLOT_CAPTURE_1VPP_MS;
+                s_capture_last_tenths = 50U;
+                if (!s_acquiring) {
+                    s_acquiring = true;
+                    refresh_control_styles();
+                    enqueue_command(UI_CMD_START_ACQ);
+                }
+                refresh_capture_button(now_ms);
+            }
+        }
+        break;
     case ACT_START:
         if (!s_acquiring) {
             s_acquiring = true;
@@ -1088,6 +1169,7 @@ static void button_event_cb(lv_event_t *event)
     case ACT_STOP:
         if (s_acquiring) {
             s_acquiring = false;
+            s_capture_active = false;
             s_has_previous_point = false;
             refresh_control_styles();
             enqueue_command(UI_CMD_STOP_ACQ);
@@ -1115,6 +1197,8 @@ static void button_event_cb(lv_event_t *event)
         /* Stop active acquisition & power off DB15 rails when returning to setup page */
         s_debug_entered = false;
         s_acquiring = false;
+        s_capture_active = false;
+        s_capture_has_data = false;
         s_has_previous_point = false;
         enqueue_command(UI_CMD_EXIT_DEBUG);
         refresh_control_styles();
@@ -1391,10 +1475,11 @@ static void create_ui(void)
         lv_obj_set_style_text_font(lbl_stop,  &lv_font_montserrat_16, LV_PART_MAIN);
     }
 
-    /* Row 3C: ZERO / Clear / RstAmp (always available) */
-    create_ctrl_button(ctrl_card, "ZERO",   10,  110, 118, 44, 0xC96A00, ACT_ZERO, NULL);
-    create_ctrl_button(ctrl_card, "Clear",  134, 110, 118, 44, 0x1B6B8A, ACT_CLEAR, NULL);
-    create_ctrl_button(ctrl_card, "RstAmp", 258, 110, 116, 44, 0x2F5266, ACT_RST_AMP, NULL);
+    /* Row 3C: Cap 5s (1Vpp window capture) / Clear / ZERO / RstAmp */
+    s_btn_capture = create_ctrl_button(ctrl_card, "Cap 5s", 10,  110, 88, 44, 0x1F5F99, ACT_CAPTURE_5S, &s_btn_capture_lbl);
+    create_ctrl_button(ctrl_card, "Clear",  104, 110, 86, 44, 0x1B6B8A, ACT_CLEAR, NULL);
+    create_ctrl_button(ctrl_card, "ZERO",   196, 110, 86, 44, 0xC96A00, ACT_ZERO, NULL);
+    create_ctrl_button(ctrl_card, "RstAmp", 288, 110, 86, 44, 0x2F5266, ACT_RST_AMP, NULL);
 
     /* --- Right Card 4: Raw Channels & Link Stats Footer (y=426, h=46) --- */
     lv_obj_t *foot_card = create_card(screen, RIGHT_X, 426, RIGHT_W, 46);
@@ -1658,6 +1743,19 @@ static void ui_timer_cb(lv_timer_t *timer)
         default:
             update_counter_footer(&event.counters);
             break;
+        }
+    }
+
+    if (s_capture_active) {
+        if ((int32_t)(now_ms - s_capture_end_ms) >= 0) {
+            s_capture_active = false;
+            refresh_capture_button(now_ms);
+        } else {
+            const uint32_t rem_tenths = ((s_capture_end_ms - now_ms) + 99U) / 100U;
+            if (rem_tenths != s_capture_last_tenths) {
+                s_capture_last_tenths = rem_tenths;
+                refresh_capture_button(now_ms);
+            }
         }
     }
 
@@ -1953,6 +2051,7 @@ bool lissajous_ui_request_stop(void)
     }
     if (s_acquiring) {
         s_acquiring = false;
+        s_capture_active = false;
         s_has_previous_point = false;
         refresh_control_styles();
         enqueue_command(UI_CMD_STOP_ACQ);
@@ -2051,6 +2150,8 @@ bool lissajous_ui_request_exit_debug(void)
     }
     s_debug_entered = false;
     s_acquiring = false;
+    s_capture_active = false;
+    s_capture_has_data = false;
     s_has_previous_point = false;
     enqueue_command(UI_CMD_EXIT_DEBUG);
     refresh_control_styles();
