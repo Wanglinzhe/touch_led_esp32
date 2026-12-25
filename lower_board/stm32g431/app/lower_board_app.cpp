@@ -177,10 +177,10 @@ void LowerBoardApp::updateHilbertDecim() {
 }
 
 bool LowerBoardApp::popHilbert1VppIntoEstimator() {
-    if (!h1_ready_) {
+    if (!h1_ready_ || (esp_ota_stm_state_ != LOWER_ESP_OTA_STM_IDLE)) {
         return false;
     }
-    const bool loaded = hilbert_.load1Vpp(h1_sin_, h1_cos_, kHilbert1VppLen);
+    const bool loaded = hilbert_.load1Vpp(shared_buf_.h1.sin, shared_buf_.h1.cos, kHilbert1VppLen);
     h1_idx_   = 0U;
     h1_sub_   = 0U;
     h1_dir_   = 0;
@@ -470,9 +470,9 @@ void LowerBoardApp::onAdcSample(int16_t raw_sin, int16_t raw_cos, int32_t j2_cou
                         if (abs_step > h1_max_dph_) { h1_max_dph_ = abs_step; }
                     }
                 }
-                if (accept) {
-                    h1_sin_[h1_idx_] = cordic_sin;
-                    h1_cos_[h1_idx_] = cordic_cos;
+                if (accept && (esp_ota_stm_state_ == LOWER_ESP_OTA_STM_IDLE)) {
+                    shared_buf_.h1.sin[h1_idx_] = cordic_sin;
+                    shared_buf_.h1.cos[h1_idx_] = cordic_cos;
                     h1_idx_++;
                     if (h1_idx_ >= kHilbert1VppLen) {
                         const int64_t tot = ph64 - h1_start_phase64_;
@@ -717,6 +717,7 @@ void LowerBoardApp::tickStc(uint32_t now_ms) {
 }
 
 void LowerBoardApp::onMillisTick(uint32_t now_ms, int32_t j2_count) {
+    last_now_ms_ = now_ms;
     encoder_.j2_count = j2_count;
 
     /* Track traversed TTL edge span (20 um grating pitch = interp_ttl_ * 4 edges) */
@@ -986,6 +987,9 @@ void LowerBoardApp::setAdcFault(bool fault) {
 }
 
 void LowerBoardApp::writeCtrl(uint8_t value) {
+    if (esp_ota_stm_state_ != LOWER_ESP_OTA_STM_IDLE) {
+        value &= static_cast<uint8_t>(~LOWER_CTRL_RUN);
+    }
     const uint8_t old_run = ctrl_ & LOWER_CTRL_RUN;
     if ((value & LOWER_CTRL_SOFT_RESET) != 0U) {
         setDefaults();
@@ -1088,6 +1092,20 @@ void LowerBoardApp::applyPlainWriteByte(unsigned index, uint8_t value) {
         return;
     }
 
+    if ((reg_ptr_ >= LOWER_REG_ESP_OTA_CTRL) &&
+        (reg_ptr_ < (LOWER_REG_ESP_OTA_CTRL + LOWER_ESP_OTA_ACK_LEN))) {
+        const unsigned off = static_cast<unsigned>(reg_ptr_ - LOWER_REG_ESP_OTA_CTRL);
+        if (off == 0U) {
+            esp_ota_ack_len_ = 0U;
+        }
+        esp_ota_ack_buf_[off] = value;
+        if (esp_ota_ack_len_ <= off) {
+            esp_ota_ack_len_ = static_cast<uint8_t>(off + 1U);
+        }
+        reg_ptr_++;
+        return;
+    }
+
     switch (reg_ptr_) {
     case LOWER_REG_CTRL:
         writeCtrl(value);
@@ -1119,7 +1137,11 @@ void LowerBoardApp::applyPlainWriteByte(unsigned index, uint8_t value) {
         enc_dirty_ = true;
         break;
     case LOWER_REG_HEAD_PWR:
-        head_pwr_ = value & LOWER_HEAD_PWR_ALL;
+        if (esp_ota_stm_state_ != LOWER_ESP_OTA_STM_IDLE) {
+            head_pwr_ = 0U;
+        } else {
+            head_pwr_ = value & LOWER_HEAD_PWR_ALL;
+        }
         ocp_fault_cnt_ = 0U;
         ocp_tripped_   = false;
         pwr_dirty_ = true;
@@ -1215,6 +1237,16 @@ void LowerBoardApp::applyPlainWriteByte(unsigned index, uint8_t value) {
 void LowerBoardApp::commitPendingHwUpdates() {
     if (reg_ptr_ == LOWER_REG_TUNNEL_TX) {
         serial_.commitTunnelTx();
+    }
+    if (esp_ota_ack_len_ >= LOWER_ESP_OTA_ACK_LEN) {
+        esp_ota_esp_state_   = esp_ota_ack_buf_[0];
+        esp_ota_esp_err_     = esp_ota_ack_buf_[1];
+        esp_ota_ack_seq_     = static_cast<uint16_t>(esp_ota_ack_buf_[2]) |
+                               (static_cast<uint16_t>(esp_ota_ack_buf_[3]) << 8U);
+        esp_ota_esp_fw_ver_  = esp_ota_ack_buf_[4];
+        esp_ota_part_idx_    = esp_ota_ack_buf_[5];
+        esp_ota_last_i2c_ms_ = last_now_ms_;
+        esp_ota_ack_len_     = 0U;
     }
     (void)calibrator_.commitStaged();
     if (acq_dirty_) {
@@ -1405,15 +1437,128 @@ size_t LowerBoardApp::prepareInnerRead(uint8_t *dst, size_t max_len) {
         return calibrator_.encode(dst, max_len);
     case LOWER_REG_TUNNEL_RX:
         return serial_.readTunnelRx(dst, max_len);
+    case LOWER_REG_ESP_OTA_CTRL: {
+        if (max_len < LOWER_ESP_OTA_CTRL_LEN) {
+            return 0U;
+        }
+        esp_ota_last_i2c_ms_ = last_now_ms_;
+        dst[0] = esp_ota_stm_state_;
+        dst[1] = esp_ota_flags_;
+        putU16Le(&dst[2], esp_ota_chunk_seq_);
+        putU16Le(&dst[4], esp_ota_chunk_len_);
+        putU16Le(&dst[6], 0U);
+        dst[8]  = static_cast<uint8_t>(esp_ota_total_size_ & 0xFFU);
+        dst[9]  = static_cast<uint8_t>((esp_ota_total_size_ >> 8U) & 0xFFU);
+        dst[10] = static_cast<uint8_t>((esp_ota_total_size_ >> 16U) & 0xFFU);
+        dst[11] = static_cast<uint8_t>((esp_ota_total_size_ >> 24U) & 0xFFU);
+        dst[12] = static_cast<uint8_t>(esp_ota_chunk_crc32_ & 0xFFU);
+        dst[13] = static_cast<uint8_t>((esp_ota_chunk_crc32_ >> 8U) & 0xFFU);
+        dst[14] = static_cast<uint8_t>((esp_ota_chunk_crc32_ >> 16U) & 0xFFU);
+        dst[15] = static_cast<uint8_t>((esp_ota_chunk_crc32_ >> 24U) & 0xFFU);
+        return LOWER_ESP_OTA_CTRL_LEN;
+    }
+    case LOWER_REG_ESP_OTA_DATA: {
+        esp_ota_last_i2c_ms_ = last_now_ms_;
+        if (esp_ota_stm_state_ == LOWER_ESP_OTA_STM_BEGIN_REQ) {
+            const size_t n = (max_len < LOWER_ESP_OTA_SHA_LEN) ? max_len : LOWER_ESP_OTA_SHA_LEN;
+            std::memcpy(dst, shared_buf_.esp_ota.sha256, n);
+            return n;
+        }
+        if ((esp_ota_stm_state_ == LOWER_ESP_OTA_STM_CHUNK_RDY) &&
+            (max_len >= LOWER_ESP_OTA_DATA_LEN)) {
+            putU16Le(&dst[0], esp_ota_chunk_seq_);
+            putU16Le(&dst[2], esp_ota_chunk_len_);
+            std::memcpy(&dst[4], shared_buf_.esp_ota.chunk, LOWER_ESP_OTA_CHUNK_MAX);
+            return LOWER_ESP_OTA_DATA_LEN;
+        }
+        return 0U;
+    }
     default:
         return (reg_ptr_ < LOWER_REG_LATEST) ? preparePlainRead(dst, max_len) : 0U;
     }
+}
+
+bool LowerBoardApp::espOtaBegin(uint32_t total_size, uint8_t flags, const uint8_t sha256[32]) {
+    if ((total_size == 0U) || (sha256 == nullptr)) {
+        return false;
+    }
+    ctrl_ = 0U;
+    head_pwr_ = 0U;
+    hal_.setAcquisition(false, rate_div_);
+    hal_.setHeadPower(0U);
+    resetHilbertState();
+    resetAccumulator();
+    std::memset(shared_buf_.esp_ota.chunk, 0, LOWER_ESP_OTA_CHUNK_MAX);
+    std::memcpy(shared_buf_.esp_ota.sha256, sha256, LOWER_ESP_OTA_SHA_LEN);
+    esp_ota_total_size_  = total_size;
+    esp_ota_flags_       = flags;
+    esp_ota_chunk_seq_   = 0U;
+    esp_ota_chunk_len_   = 0U;
+    esp_ota_chunk_crc32_ = 0U;
+    esp_ota_esp_state_   = LOWER_ESP_OTA_ESP_IDLE;
+    esp_ota_esp_err_     = 0U;
+    esp_ota_ack_seq_     = 0U;
+    esp_ota_stm_state_   = LOWER_ESP_OTA_STM_BEGIN_REQ;
+    return true;
+}
+
+bool LowerBoardApp::espOtaStageChunk(uint16_t seq, const uint8_t *data, uint16_t len, uint32_t crc32) {
+    if ((data == nullptr) || (len == 0U) || (len > LOWER_ESP_OTA_CHUNK_MAX)) {
+        return false;
+    }
+    if ((esp_ota_stm_state_ != LOWER_ESP_OTA_STM_BEGIN_REQ) &&
+        (esp_ota_stm_state_ != LOWER_ESP_OTA_STM_CHUNK_RDY)) {
+        return false;
+    }
+    std::memcpy(shared_buf_.esp_ota.chunk, data, len);
+    if (len < LOWER_ESP_OTA_CHUNK_MAX) {
+        std::memset(shared_buf_.esp_ota.chunk + len, 0, LOWER_ESP_OTA_CHUNK_MAX - len);
+    }
+    esp_ota_chunk_seq_   = seq;
+    esp_ota_chunk_len_   = len;
+    esp_ota_chunk_crc32_ = crc32;
+    esp_ota_stm_state_   = LOWER_ESP_OTA_STM_CHUNK_RDY;
+    return true;
+}
+
+bool LowerBoardApp::espOtaFinish() {
+    if ((esp_ota_stm_state_ != LOWER_ESP_OTA_STM_BEGIN_REQ) &&
+        (esp_ota_stm_state_ != LOWER_ESP_OTA_STM_CHUNK_RDY)) {
+        return false;
+    }
+    esp_ota_stm_state_ = LOWER_ESP_OTA_STM_FINISH;
+    return true;
+}
+
+void LowerBoardApp::espOtaAbort() {
+    esp_ota_stm_state_   = LOWER_ESP_OTA_STM_IDLE;
+    esp_ota_chunk_seq_   = 0U;
+    esp_ota_chunk_len_   = 0U;
+    esp_ota_total_size_  = 0U;
+    esp_ota_chunk_crc32_ = 0U;
+    esp_ota_esp_state_   = LOWER_ESP_OTA_ESP_IDLE;
+    esp_ota_esp_err_     = 0U;
+    resetHilbertState();
+}
+
+void LowerBoardApp::getEspOtaStatus(uint8_t &stm_st, uint8_t &esp_st, uint8_t &esp_err,
+                                    uint16_t &ack_seq, uint8_t &esp_ver, uint8_t &part_idx,
+                                    bool &esp_online, uint32_t now_ms) const {
+    stm_st     = esp_ota_stm_state_;
+    esp_st     = esp_ota_esp_state_;
+    esp_err    = esp_ota_esp_err_;
+    ack_seq    = esp_ota_ack_seq_;
+    esp_ver    = esp_ota_esp_fw_ver_;
+    part_idx   = esp_ota_part_idx_;
+    esp_online = (esp_ota_esp_fw_ver_ != 0U) &&
+                 (static_cast<uint32_t>(now_ms - esp_ota_last_i2c_ms_) < 3000U);
 }
 
 size_t LowerBoardApp::prepareI2cRead(const uint8_t *&data) {
     /* 1. Authenticated HELLO handshake: issue fresh salt & derive session key */
     if (sec_hello_req_) {
         sec_hello_req_ = false;
+        esp_ota_last_i2c_ms_ = last_now_ms_;
         const uint32_t salt = hal_.nextSessionSalt();
         lower_sec_derive_session(&sec_session_, sec_master_key_, salt);
         const size_t n = lower_sec_encode_hello(sec_master_key_, kFwVersion, salt, tx_);

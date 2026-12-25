@@ -42,15 +42,16 @@ extern "C" {
 #define KS_OTA_SYNC0            0xAAU
 #define KS_OTA_SYNC1            0x55U
 #define KS_OTA_MAX_CHUNK        512U
-#define KS_OTA_MAX_PAYLOAD      528U
+#define KS_OTA_MAX_PAYLOAD      544U  /* 4B sec_seq + 1B cmd + 2B cseq + 512B data + 16B tag = 535B */
 #define KS_OTA_RESP_FLAG        0x80U
 
-/* Device mode values returned by KS_CMD_PING */
+/* Device mode values returned by KS_CMD_PING / KS_CMD_SEC_HELLO */
 #define KS_MODE_BOOTLOADER      0U
 #define KS_MODE_APP             1U
 
 /* Commands */
 #define KS_CMD_PING             0x01U
+#define KS_CMD_SEC_HELLO        0x02U
 
 #define KS_CMD_STM_ENTER_BL     0x10U
 #define KS_CMD_STM_BEGIN        0x11U
@@ -58,12 +59,33 @@ extern "C" {
 #define KS_CMD_STM_COMMIT       0x13U
 #define KS_CMD_STM_REBOOT       0x14U
 
-/* Reserved for Phase 2 (ESP32 Dual OTA over STM32 USB -> I2C bridge) */
+/* ESP32 Dual OTA over STM32 USB -> encrypted I2C bridge */
 #define KS_CMD_ESP_BEGIN        0x20U
 #define KS_CMD_ESP_CHUNK        0x21U
 #define KS_CMD_ESP_COMMIT       0x22U
 #define KS_CMD_ESP_ABORT        0x23U
 #define KS_CMD_ESP_STATUS       0x24U
+
+#define KS_CMD_SEC_ENVELOPE     0x7FU
+
+/* USB ChaCha20-Poly1305 AEAD parameters (distinct from I2C link key & domains) */
+#define KS_USB_SEC_VER          1U
+#define KS_USB_HELLO_RESP_LEN   24U   /* [status, mode, fw_ver, sec_ver, salt_le32, tag(16B)] */
+#define KS_USB_ENV_OVERHEAD     20U   /* 4B sec_seq + 16B Poly1305 tag */
+
+#define KS_USB_DIR_PC_TO_DEV    0x50324431U  /* "P2D1" */
+#define KS_USB_DIR_DEV_TO_PC    0x44325031U  /* "D2P1" */
+#define KS_USB_DIR_HELLO        0x5548454CU  /* "UHEL" */
+
+#ifndef KS_USB_MASTER_KEY_INIT
+#define KS_USB_MASTER_KEY_INIT                                           \
+    {                                                                    \
+        0x4BU, 0x53U, 0xA9U, 0x17U, 0xD2U, 0x6EU, 0x04U, 0x8CU,          \
+        0xF1U, 0x3AU, 0x75U, 0xC8U, 0x29U, 0xB4U, 0x60U, 0xE3U,          \
+        0x12U, 0x9DU, 0x57U, 0xAAU, 0x38U, 0xC1U, 0x4FU, 0x86U,          \
+        0xE9U, 0x0BU, 0x73U, 0xD6U, 0x52U, 0xA4U, 0x1EU, 0x99U           \
+    }
+#endif
 
 /* Status codes */
 #define KS_ST_OK                0U
@@ -75,6 +97,7 @@ extern "C" {
 #define KS_ST_ERR_BUSY          6U
 #define KS_ST_ERR_TIMEOUT       7U
 #define KS_ST_ERR_UNSUP         8U
+#define KS_ST_ERR_AUTH          9U
 
 /* App metadata stored at KS_META_BASE (32 bytes, 8-byte aligned) */
 typedef struct {

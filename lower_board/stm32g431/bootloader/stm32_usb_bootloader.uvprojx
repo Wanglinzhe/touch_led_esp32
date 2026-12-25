@@ -263,7 +263,7 @@
               <MiscControls></MiscControls>
               <Define>STM32G431xx</Define>
               <Undefine></Undefine>
-              <IncludePath>..\app;..\port;C:\Users\92093\AppData\Local\Arm\Packs\Keil\STM32G4xx_DFP\1.5.0\Drivers\CMSIS\Device\ST\STM32G4xx\Include;C:\Users\92093\AppData\Local\Arm\Packs\ARM\CMSIS\5.9.0\CMSIS\Core\Include</IncludePath>
+              <IncludePath>..\app;..\port;..\..\..\main;C:\Users\92093\AppData\Local\Arm\Packs\Keil\STM32G4xx_DFP\1.5.0\Drivers\CMSIS\Device\ST\STM32G4xx\Include;C:\Users\92093\AppData\Local\Arm\Packs\ARM\CMSIS\5.9.0\CMSIS\Core\Include</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -308,6 +308,8 @@
           <GroupName>Bootloader</GroupName>
           <Files>
             <File><FileName>ks_ota_protocol.h</FileName><FileType>5</FileType><FilePath>..\app\ks_ota_protocol.h</FilePath></File>
+            <File><FileName>lower_link_crypto.h</FileName><FileType>5</FileType><FilePath>..\..\..\main\lower_link_crypto.h</FilePath></File>
+            <File><FileName>lower_link_crypto.c</FileName><FileType>1</FileType><FilePath>..\..\..\main\lower_link_crypto.c</FilePath></File>
             <File><FileName>bl_main.c</FileName><FileType>1</FileType><FilePath>.\bl_main.c</FilePath></File>
             <File><FileName>usb_cdc.h</FileName><FileType>5</FileType><FilePath>..\port\usb_cdc.h</FilePath></File>
             <File><FileName>usb_cdc.c</FileName><FileType>1</FileType><FilePath>..\port\usb_cdc.c</FilePath></File>

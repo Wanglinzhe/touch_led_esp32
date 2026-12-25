@@ -5,6 +5,7 @@
 
 #include "ks_ota_protocol.h"
 #include "lower_board_app.hpp"
+#include "lower_link_crypto.h"
 #include "stm32_board_hal.hpp"
 #include "usb_cdc.h"
 
@@ -191,8 +192,45 @@ size_t formatTtlDiagCsvRow(char *line, size_t cap, uint32_t now_ms,
     return pos;
 }
 
+constexpr uint8_t kUsbMasterKey[LOWER_SEC_KEY_LEN] = KS_USB_MASTER_KEY_INIT;
+uint32_t g_app_rng_state = 0U;
+
+void appRngInit(void) {
+    RCC->AHB2ENR |= RCC_AHB2ENR_RNGEN;
+    (void)RCC->AHB2ENR;
+    RNG->CR |= RNG_CR_RNGEN;
+}
+
+uint32_t appRngNextSalt(uint32_t now_ms) {
+    for (uint32_t i = 0U; i < 40000U; ++i) {
+        const uint32_t sr = RNG->SR;
+        if ((sr & (RNG_SR_SECS | RNG_SR_CECS)) != 0U) {
+            RNG->SR &= ~(RNG_SR_SEIS | RNG_SR_CEIS);
+            RNG->CR &= ~RNG_CR_RNGEN;
+            RNG->CR |= RNG_CR_RNGEN;
+            continue;
+        }
+        if ((sr & RNG_SR_DRDY) != 0U) {
+            const uint32_t v = RNG->DR;
+            if (v != 0U) {
+                return v;
+            }
+        }
+    }
+    if (g_app_rng_state == 0U) {
+        const uint32_t *uid = reinterpret_cast<const uint32_t *>(0x1FFF7590U);
+        g_app_rng_state = uid[0] ^ uid[1] ^ uid[2] ^ 0x5A5AA5A5U;
+    }
+    uint32_t x = g_app_rng_state ^ now_ms ^ (SysTick->VAL << 11U);
+    x ^= x << 13U;
+    x ^= x >> 17U;
+    x ^= x << 5U;
+    g_app_rng_state = (x != 0U) ? x : 1U;
+    return g_app_rng_state;
+}
+
 void usbSendOtaResp(uint8_t cmd, uint16_t seq, const uint8_t *payload, uint16_t len) {
-    uint8_t tx[32];
+    uint8_t tx[64];
     if (static_cast<size_t>(len) + 11U > sizeof(tx)) {
         return;
     }
@@ -214,6 +252,64 @@ void usbSendOtaResp(uint8_t cmd, uint16_t seq, const uint8_t *payload, uint16_t 
         sent += usb_cdc_write(&tx[sent], total - sent);
         usb_cdc_poll();
     }
+}
+
+void usbSendSecResp(const lower_sec_session_t &sess, uint16_t frame_seq, uint32_t sec_seq,
+                    uint8_t inner_cmd, const uint8_t *payload, uint16_t len) {
+    uint8_t tx[64];
+    if (!sess.established ||
+        (static_cast<size_t>(len) + 1U + KS_USB_ENV_OVERHEAD + 11U > sizeof(tx))) {
+        return;
+    }
+    const uint16_t inner_len = static_cast<uint16_t>(len + 1U);
+    const uint16_t outer_len = static_cast<uint16_t>(inner_len + KS_USB_ENV_OVERHEAD);
+    const uint8_t outer_cmd = static_cast<uint8_t>(KS_CMD_SEC_ENVELOPE | KS_OTA_RESP_FLAG);
+
+    uint8_t plain[32];
+    plain[0] = static_cast<uint8_t>(inner_cmd | KS_OTA_RESP_FLAG);
+    if (len > 0U) {
+        std::memcpy(&plain[1], payload, len);
+    }
+
+    uint8_t aad[9];
+    aad[0] = outer_cmd;
+    ks_wr_u16_le(&aad[1], frame_seq);
+    ks_wr_u16_le(&aad[3], inner_len);
+    ks_wr_u32_le(&aad[5], sec_seq);
+
+    uint8_t nonce[LOWER_SEC_NONCE_LEN];
+    ks_wr_u32_le(&nonce[0], KS_USB_DIR_DEV_TO_PC);
+    ks_wr_u32_le(&nonce[4], sess.session_salt);
+    ks_wr_u32_le(&nonce[8], sec_seq);
+
+    tx[0] = KS_OTA_SYNC0;
+    tx[1] = KS_OTA_SYNC1;
+    tx[2] = outer_cmd;
+    ks_wr_u16_le(&tx[3], frame_seq);
+    ks_wr_u16_le(&tx[5], outer_len);
+    ks_wr_u32_le(&tx[7], sec_seq);
+
+    lower_chacha20_poly1305_encrypt(sess.session_key, nonce,
+                                    aad, sizeof(aad),
+                                    plain, inner_len,
+                                    &tx[11],
+                                    &tx[11U + inner_len]);
+
+    const uint32_t crc = ks_crc32(&tx[2], static_cast<size_t>(outer_len) + 5U);
+    ks_wr_u32_le(&tx[7U + outer_len], crc);
+
+    const uint32_t total = static_cast<uint32_t>(outer_len) + 11U;
+    uint32_t sent = 0U;
+    const uint32_t start = HAL_GetTick();
+    while ((sent < total) && (static_cast<uint32_t>(HAL_GetTick() - start) < 120U)) {
+        sent += usb_cdc_write(&tx[sent], total - sent);
+        usb_cdc_poll();
+    }
+}
+
+void usbSendSecStatus(const lower_sec_session_t &sess, uint16_t frame_seq, uint32_t sec_seq,
+                      uint8_t inner_cmd, uint8_t st) {
+    usbSendSecResp(sess, frame_seq, sec_seq, inner_cmd, &st, 1U);
 }
 
 void appWriteBkpBootMagic(uint32_t magic) {
@@ -255,6 +351,7 @@ int main() {
     static LowerBoardApp app(hal);
 
     hal.initCorePeripherals();
+    appRngInit();
     app.init();
     hal.attachAndStartComm(app);
 
@@ -262,7 +359,8 @@ int main() {
     uint32_t next_pwr_ms     = 0U;
     uint32_t usb_period_ms   = 5U; /* 200 Hz default */
     uint32_t next_usb_ms     = 0U;
-    bool usb_stream_en       = true;
+    /* Strictly encrypted USB host link: disable plaintext CSV streaming */
+    bool usb_stream_en       = false;
     bool usb_force_stream    = false;
     bool prev_dtr            = false;
     bool send_header         = false;
@@ -272,7 +370,7 @@ int main() {
     uint32_t last_usb_tim4   = 0U;
     uint16_t last_usb_zcnt   = 0U;
 
-    /* Compact binary OTA frame parser coexisting with ASCII CSV commands */
+    /* Compact binary encrypted OTA frame parser */
     enum OtaParseState : uint8_t {
         OTA_SYNC0 = 0U,
         OTA_SYNC1,
@@ -282,7 +380,7 @@ int main() {
     };
     OtaParseState ota_st     = OTA_SYNC0;
     uint8_t ota_hdr[5]{};
-    uint8_t ota_pl[48]{};
+    static uint8_t ota_pl[KS_OTA_MAX_PAYLOAD];
     uint8_t ota_crc_buf[4]{};
     uint16_t ota_idx         = 0U;
     uint8_t ota_cmd          = 0U;
@@ -290,10 +388,356 @@ int main() {
     uint16_t ota_plen        = 0U;
     uint32_t ota_last_rx_ms  = 0U;
 
+    static lower_sec_session_t usb_sec_sess{};
+    uint32_t usb_sec_rx_seq  = 0U;
+
+    /* Non-blocking waiter for ESP32 OTA commands bridged over I2C */
+    uint8_t  esp_wait_cmd     = 0U;
+    uint16_t esp_wait_seq     = 0U;
+    uint32_t esp_wait_sec_seq = 0U;
+    uint16_t esp_wait_chk     = 0U;
+    uint32_t esp_wait_dl_ms   = 0U;
+
     while (true) {
         hal.pollUsb();
 
         const uint32_t now = hal.nowMs();
+
+        /* Drain USB 2.0 CDC RX & service pending ESP32 OTA waiters with sub-ms latency */
+        if ((ota_st != OTA_SYNC0) && (static_cast<uint32_t>(now - ota_last_rx_ms) > 500U)) {
+            ota_st = OTA_SYNC0;
+        }
+        static uint8_t usb_rx_chunk[64];
+        uint32_t fast_rx_n = 0U;
+        while ((fast_rx_n = usb_cdc_read(usb_rx_chunk, sizeof(usb_rx_chunk))) > 0U) {
+            for (uint32_t i = 0U; i < fast_rx_n; ++i) {
+                const uint8_t b = usb_rx_chunk[i];
+                if (ota_st != OTA_SYNC0) {
+                    ota_last_rx_ms = now;
+                    switch (ota_st) {
+                    case OTA_SYNC1:
+                        if (b == KS_OTA_SYNC1) {
+                            usb_stream_en    = false;
+                            usb_force_stream = false;
+                            send_header      = false;
+                            send_one         = false;
+                            ota_st           = OTA_HDR;
+                            ota_idx          = 0U;
+                        } else if (b != KS_OTA_SYNC0) {
+                            ota_st = OTA_SYNC0;
+                        }
+                        break;
+                    case OTA_HDR:
+                        ota_hdr[ota_idx++] = b;
+                        if (ota_idx >= sizeof(ota_hdr)) {
+                            ota_cmd  = ota_hdr[0];
+                            ota_seq  = ks_rd_u16_le(&ota_hdr[1]);
+                            ota_plen = ks_rd_u16_le(&ota_hdr[3]);
+                            if (ota_plen > sizeof(ota_pl)) {
+                                ota_st = OTA_SYNC0;
+                            } else if (ota_plen == 0U) {
+                                ota_st  = OTA_CRC;
+                                ota_idx = 0U;
+                            } else {
+                                ota_st  = OTA_PAYLOAD;
+                                ota_idx = 0U;
+                            }
+                        }
+                        break;
+                    case OTA_PAYLOAD:
+                        ota_pl[ota_idx++] = b;
+                        if (ota_idx >= ota_plen) {
+                            ota_st  = OTA_CRC;
+                            ota_idx = 0U;
+                        }
+                        break;
+                    case OTA_CRC:
+                        ota_crc_buf[ota_idx++] = b;
+                        if (ota_idx >= sizeof(ota_crc_buf)) {
+                            uint32_t crc = ks_crc32_update(0xFFFFFFFFU, ota_hdr, sizeof(ota_hdr));
+                            if (ota_plen > 0U) {
+                                crc = ks_crc32_update(crc, ota_pl, ota_plen);
+                            }
+                            crc = ~crc;
+                            const uint32_t got = ks_rd_u32_le(ota_crc_buf);
+                            ota_st = OTA_SYNC0;
+                            if (crc != got) {
+                                const uint8_t st = KS_ST_ERR_CRC;
+                                usbSendOtaResp(ota_cmd, ota_seq, &st, 1U);
+                            } else if (ota_cmd == KS_CMD_SEC_HELLO) {
+                                const uint32_t salt = appRngNextSalt(now);
+                                lower_sec_derive_session(&usb_sec_sess, kUsbMasterKey, salt);
+                                usb_sec_rx_seq = 0U;
+                                esp_wait_cmd = 0U;
+
+                                uint8_t resp[KS_USB_HELLO_RESP_LEN];
+                                resp[0] = KS_ST_OK;
+                                resp[1] = KS_MODE_APP;
+                                resp[2] = LowerBoardApp::kFwVersion;
+                                resp[3] = KS_USB_SEC_VER;
+                                ks_wr_u32_le(&resp[4], salt);
+
+                                uint8_t nonce[LOWER_SEC_NONCE_LEN];
+                                ks_wr_u32_le(&nonce[0], KS_USB_DIR_HELLO);
+                                ks_wr_u32_le(&nonce[4], salt);
+                                ks_wr_u32_le(&nonce[8],
+                                             (static_cast<uint32_t>(KS_MODE_APP) << 8U) |
+                                                 LowerBoardApp::kFwVersion);
+                                lower_chacha20_poly1305_encrypt(kUsbMasterKey, nonce,
+                                                                resp, 8U, nullptr, 0U,
+                                                                nullptr, &resp[8]);
+                                usbSendOtaResp(ota_cmd, ota_seq, resp, sizeof(resp));
+                            } else if (ota_cmd == KS_CMD_SEC_ENVELOPE) {
+                                if (!usb_sec_sess.established ||
+                                    (ota_plen < (KS_USB_ENV_OVERHEAD + 1U))) {
+                                    const uint8_t st = KS_ST_ERR_AUTH;
+                                    usbSendOtaResp(ota_cmd, ota_seq, &st, 1U);
+                                } else {
+                                    const uint32_t sec_seq = ks_rd_u32_le(&ota_pl[0]);
+                                    const uint16_t inner_len =
+                                        static_cast<uint16_t>(ota_plen - KS_USB_ENV_OVERHEAD);
+                                    uint8_t aad[9];
+                                    aad[0] = KS_CMD_SEC_ENVELOPE;
+                                    ks_wr_u16_le(&aad[1], ota_seq);
+                                    ks_wr_u16_le(&aad[3], inner_len);
+                                    ks_wr_u32_le(&aad[5], sec_seq);
+
+                                    uint8_t nonce[LOWER_SEC_NONCE_LEN];
+                                    ks_wr_u32_le(&nonce[0], KS_USB_DIR_PC_TO_DEV);
+                                    ks_wr_u32_le(&nonce[4], usb_sec_sess.session_salt);
+                                    ks_wr_u32_le(&nonce[8], sec_seq);
+
+                                    if ((sec_seq <= usb_sec_rx_seq) ||
+                                        !lower_chacha20_poly1305_decrypt(
+                                            usb_sec_sess.session_key, nonce,
+                                            aad, sizeof(aad),
+                                            &ota_pl[4], inner_len,
+                                            &ota_pl[4U + inner_len],
+                                            &ota_pl[4])) {
+                                        const uint8_t st = KS_ST_ERR_AUTH;
+                                        usbSendOtaResp(ota_cmd, ota_seq, &st, 1U);
+                                    } else {
+                                        usb_sec_rx_seq = sec_seq;
+                                        const uint8_t icmd = ota_pl[4];
+                                        const uint8_t *ipl = &ota_pl[5];
+                                        const uint16_t iplen = static_cast<uint16_t>(inner_len - 1U);
+
+                                        if (icmd == KS_CMD_PING) {
+                                            uint8_t stm_st = 0U, esp_st = 0U, esp_err = 0U,
+                                                    esp_ver = 0U, part_idx = 0U;
+                                            uint16_t ack_seq = 0U;
+                                            bool esp_online = false;
+                                            {
+                                                IrqGuard lock;
+                                                app.getEspOtaStatus(stm_st, esp_st, esp_err, ack_seq,
+                                                                    esp_ver, part_idx, esp_online, now);
+                                            }
+                                            uint8_t resp[9];
+                                            resp[0] = KS_ST_OK;
+                                            resp[1] = KS_MODE_APP;
+                                            resp[2] = LowerBoardApp::kFwVersion;
+                                            resp[3] = esp_online ? 1U : 0U;
+                                            resp[4] = esp_ver;
+                                            ks_wr_u16_le(&resp[5], KS_OTA_MAX_CHUNK);
+                                            ks_wr_u16_le(&resp[7],
+                                                         static_cast<uint16_t>(KS_APP_MAX_SIZE / 1024U));
+                                            usbSendSecResp(usb_sec_sess, ota_seq, sec_seq,
+                                                           icmd, resp, sizeof(resp));
+                                        } else if (icmd == KS_CMD_STM_ENTER_BL) {
+                                            {
+                                                IrqGuard lock;
+                                                hal.setHeadPower(0U);
+                                                hal.setAcquisition(false, 19U);
+                                            }
+                                            appWriteBkpBootMagic(KS_BKP_BOOT_MAGIC);
+                                            usbSendSecStatus(usb_sec_sess, ota_seq, sec_seq,
+                                                             icmd, KS_ST_OK);
+                                            appUsbReboot();
+                                        } else if (icmd == KS_CMD_STM_REBOOT) {
+                                            {
+                                                IrqGuard lock;
+                                                hal.setHeadPower(0U);
+                                                hal.setAcquisition(false, 19U);
+                                            }
+                                            appWriteBkpBootMagic(0U);
+                                            usbSendSecStatus(usb_sec_sess, ota_seq, sec_seq,
+                                                             icmd, KS_ST_OK);
+                                            appUsbReboot();
+                                        } else if (icmd == KS_CMD_ESP_BEGIN) {
+                                            if (iplen != 37U) {
+                                                usbSendSecStatus(usb_sec_sess, ota_seq, sec_seq,
+                                                                 icmd, KS_ST_ERR_PARAM);
+                                            } else {
+                                                const uint32_t total_sz = ks_rd_u32_le(&ipl[0]);
+                                                const uint8_t flags = ipl[4];
+                                                bool ok = false;
+                                                {
+                                                    IrqGuard lock;
+                                                    ok = app.espOtaBegin(total_sz, flags, &ipl[5]);
+                                                }
+                                                if (!ok) {
+                                                    usbSendSecStatus(usb_sec_sess, ota_seq, sec_seq,
+                                                                     icmd, KS_ST_ERR_PARAM);
+                                                } else {
+                                                    esp_wait_cmd     = KS_CMD_ESP_BEGIN;
+                                                    esp_wait_seq     = ota_seq;
+                                                    esp_wait_sec_seq = sec_seq;
+                                                    esp_wait_chk     = 0U;
+                                                    esp_wait_dl_ms   = now + 8000U;
+                                                }
+                                            }
+                                        } else if (icmd == KS_CMD_ESP_CHUNK) {
+                                            if ((iplen <= 2U) ||
+                                                (iplen > (2U + LOWER_ESP_OTA_CHUNK_MAX))) {
+                                                usbSendSecStatus(usb_sec_sess, ota_seq, sec_seq,
+                                                                 icmd, KS_ST_ERR_PARAM);
+                                            } else {
+                                                const uint16_t cseq = ks_rd_u16_le(&ipl[0]);
+                                                const uint16_t clen = static_cast<uint16_t>(iplen - 2U);
+                                                const uint32_t ccrc = ks_crc32(&ipl[2], clen);
+                                                bool ok = false;
+                                                {
+                                                    IrqGuard lock;
+                                                    ok = app.espOtaStageChunk(cseq, &ipl[2], clen, ccrc);
+                                                }
+                                                if (!ok) {
+                                                    usbSendSecStatus(usb_sec_sess, ota_seq, sec_seq,
+                                                                     icmd, KS_ST_ERR_STATE);
+                                                } else {
+                                                    esp_wait_cmd     = KS_CMD_ESP_CHUNK;
+                                                    esp_wait_seq     = ota_seq;
+                                                    esp_wait_sec_seq = sec_seq;
+                                                    esp_wait_chk     = cseq;
+                                                    esp_wait_dl_ms   = now + 4000U;
+                                                }
+                                            }
+                                        } else if (icmd == KS_CMD_ESP_COMMIT) {
+                                            bool ok = false;
+                                            {
+                                                IrqGuard lock;
+                                                ok = app.espOtaFinish();
+                                            }
+                                            if (!ok) {
+                                                usbSendSecStatus(usb_sec_sess, ota_seq, sec_seq,
+                                                                 icmd, KS_ST_ERR_STATE);
+                                            } else {
+                                                esp_wait_cmd     = KS_CMD_ESP_COMMIT;
+                                                esp_wait_seq     = ota_seq;
+                                                esp_wait_sec_seq = sec_seq;
+                                                esp_wait_chk     = 0U;
+                                                esp_wait_dl_ms   = now + 8000U;
+                                            }
+                                        } else if (icmd == KS_CMD_ESP_ABORT) {
+                                            {
+                                                IrqGuard lock;
+                                                app.espOtaAbort();
+                                            }
+                                            esp_wait_cmd = 0U;
+                                            usbSendSecStatus(usb_sec_sess, ota_seq, sec_seq,
+                                                             icmd, KS_ST_OK);
+                                        } else if (icmd == KS_CMD_ESP_STATUS) {
+                                            uint8_t stm_st = 0U, esp_st = 0U, esp_err = 0U,
+                                                    esp_ver = 0U, part_idx = 0U;
+                                            uint16_t ack_seq = 0U;
+                                            bool esp_online = false;
+                                            {
+                                                IrqGuard lock;
+                                                app.getEspOtaStatus(stm_st, esp_st, esp_err, ack_seq,
+                                                                    esp_ver, part_idx, esp_online, now);
+                                            }
+                                            uint8_t resp[8];
+                                            resp[0] = KS_ST_OK;
+                                            resp[1] = stm_st;
+                                            resp[2] = esp_st;
+                                            resp[3] = esp_err;
+                                            ks_wr_u16_le(&resp[4], ack_seq);
+                                            resp[6] = esp_ver;
+                                            resp[7] = part_idx;
+                                            usbSendSecResp(usb_sec_sess, ota_seq, sec_seq,
+                                                           icmd, resp, sizeof(resp));
+                                        } else {
+                                            usbSendSecStatus(usb_sec_sess, ota_seq, sec_seq,
+                                                             icmd, KS_ST_ERR_UNSUP);
+                                        }
+                                    }
+                                }
+                            } else {
+                                const uint8_t st = KS_ST_ERR_AUTH;
+                                usbSendOtaResp(ota_cmd, ota_seq, &st, 1U);
+                            }
+                        }
+                        break;
+                    default:
+                        ota_st = OTA_SYNC0;
+                        break;
+                    }
+                    continue;
+                }
+                if (b == KS_OTA_SYNC0) {
+                    ota_st         = OTA_SYNC1;
+                    ota_last_rx_ms = now;
+                    continue;
+                }
+                /* Plaintext ASCII CSV commands disabled to enforce encrypted USB link */
+                (void)b;
+            }
+        }
+
+        if (esp_wait_cmd != 0U) {
+            uint8_t stm_st = 0U, esp_st = 0U, esp_err = 0U, esp_ver = 0U, part_idx = 0U;
+            uint16_t ack_seq = 0U;
+            bool esp_online = false;
+            {
+                IrqGuard lock;
+                app.getEspOtaStatus(stm_st, esp_st, esp_err, ack_seq,
+                                    esp_ver, part_idx, esp_online, now);
+            }
+            if (esp_st == LOWER_ESP_OTA_ESP_ERROR) {
+                uint8_t resp[2] = { KS_ST_ERR_VERIFY, esp_err };
+                usbSendSecResp(usb_sec_sess, esp_wait_seq, esp_wait_sec_seq,
+                               esp_wait_cmd, resp, sizeof(resp));
+                {
+                    IrqGuard lock;
+                    app.espOtaAbort();
+                }
+                esp_wait_cmd = 0U;
+            } else if ((esp_wait_cmd == KS_CMD_ESP_BEGIN) &&
+                       (esp_st == LOWER_ESP_OTA_ESP_READY)) {
+                uint8_t resp[2] = { KS_ST_OK, esp_err };
+                usbSendSecResp(usb_sec_sess, esp_wait_seq, esp_wait_sec_seq,
+                               esp_wait_cmd, resp, sizeof(resp));
+                esp_wait_cmd = 0U;
+            } else if ((esp_wait_cmd == KS_CMD_ESP_CHUNK) &&
+                       (esp_st == LOWER_ESP_OTA_ESP_CHUNK_OK) &&
+                       (ack_seq == esp_wait_chk)) {
+                uint8_t resp[3];
+                resp[0] = KS_ST_OK;
+                ks_wr_u16_le(&resp[1], ack_seq);
+                usbSendSecResp(usb_sec_sess, esp_wait_seq, esp_wait_sec_seq,
+                               esp_wait_cmd, resp, sizeof(resp));
+                esp_wait_cmd = 0U;
+            } else if ((esp_wait_cmd == KS_CMD_ESP_COMMIT) &&
+                       (esp_st == LOWER_ESP_OTA_ESP_DONE_OK)) {
+                uint8_t resp[2] = { KS_ST_OK, esp_err };
+                usbSendSecResp(usb_sec_sess, esp_wait_seq, esp_wait_sec_seq,
+                               esp_wait_cmd, resp, sizeof(resp));
+                {
+                    IrqGuard lock;
+                    app.espOtaAbort();
+                }
+                esp_wait_cmd = 0U;
+            } else if (static_cast<int32_t>(now - esp_wait_dl_ms) >= 0) {
+                uint8_t resp[2] = { KS_ST_ERR_TIMEOUT, esp_st };
+                usbSendSecResp(usb_sec_sess, esp_wait_seq, esp_wait_sec_seq,
+                               esp_wait_cmd, resp, sizeof(resp));
+                {
+                    IrqGuard lock;
+                    app.espOtaAbort();
+                }
+                esp_wait_cmd = 0U;
+            }
+        }
+
         if (now == last_tick_ms) {
             hal.sleepUntilEvent();
             continue;
@@ -364,172 +808,8 @@ int main() {
             }
         }
 
-        /* Non-blocking USB 2.0 FS CDC parser: binary KS OTA frames + ASCII CSV commands */
-        if ((ota_st != OTA_SYNC0) && (static_cast<uint32_t>(now - ota_last_rx_ms) > 500U)) {
-            ota_st = OTA_SYNC0;
-        }
-        uint8_t rx_buf[16];
-        const uint32_t rx_n = usb_cdc_read(rx_buf, sizeof(rx_buf));
-        for (uint32_t i = 0U; i < rx_n; ++i) {
-            const uint8_t b = rx_buf[i];
-            if (ota_st != OTA_SYNC0) {
-                ota_last_rx_ms = now;
-                switch (ota_st) {
-                case OTA_SYNC1:
-                    if (b == KS_OTA_SYNC1) {
-                        usb_stream_en    = false;
-                        usb_force_stream = false;
-                        send_header      = false;
-                        send_one         = false;
-                        ota_st           = OTA_HDR;
-                        ota_idx          = 0U;
-                    } else if (b != KS_OTA_SYNC0) {
-                        ota_st = OTA_SYNC0;
-                    }
-                    break;
-                case OTA_HDR:
-                    ota_hdr[ota_idx++] = b;
-                    if (ota_idx >= sizeof(ota_hdr)) {
-                        ota_cmd  = ota_hdr[0];
-                        ota_seq  = ks_rd_u16_le(&ota_hdr[1]);
-                        ota_plen = ks_rd_u16_le(&ota_hdr[3]);
-                        if (ota_plen > sizeof(ota_pl)) {
-                            ota_st = OTA_SYNC0;
-                        } else if (ota_plen == 0U) {
-                            ota_st  = OTA_CRC;
-                            ota_idx = 0U;
-                        } else {
-                            ota_st  = OTA_PAYLOAD;
-                            ota_idx = 0U;
-                        }
-                    }
-                    break;
-                case OTA_PAYLOAD:
-                    ota_pl[ota_idx++] = b;
-                    if (ota_idx >= ota_plen) {
-                        ota_st  = OTA_CRC;
-                        ota_idx = 0U;
-                    }
-                    break;
-                case OTA_CRC:
-                    ota_crc_buf[ota_idx++] = b;
-                    if (ota_idx >= sizeof(ota_crc_buf)) {
-                        uint32_t crc = ks_crc32_update(0xFFFFFFFFU, ota_hdr, sizeof(ota_hdr));
-                        if (ota_plen > 0U) {
-                            crc = ks_crc32_update(crc, ota_pl, ota_plen);
-                        }
-                        crc = ~crc;
-                        const uint32_t got = ks_rd_u32_le(ota_crc_buf);
-                        ota_st = OTA_SYNC0;
-                        if (crc != got) {
-                            const uint8_t st = KS_ST_ERR_CRC;
-                            usbSendOtaResp(ota_cmd, ota_seq, &st, 1U);
-                        } else if (ota_cmd == KS_CMD_PING) {
-                            uint8_t resp[9];
-                            resp[0] = KS_ST_OK;
-                            resp[1] = KS_MODE_APP;
-                            resp[2] = LowerBoardApp::kFwVersion;
-                            resp[3] = 0U;
-                            resp[4] = 0U;
-                            ks_wr_u16_le(&resp[5], KS_OTA_MAX_CHUNK);
-                            ks_wr_u16_le(&resp[7], static_cast<uint16_t>(KS_APP_MAX_SIZE / 1024U));
-                            usbSendOtaResp(ota_cmd, ota_seq, resp, sizeof(resp));
-                        } else if (ota_cmd == KS_CMD_STM_ENTER_BL) {
-                            {
-                                IrqGuard lock;
-                                hal.setHeadPower(0U);
-                                hal.setAcquisition(false, 19U);
-                            }
-                            appWriteBkpBootMagic(KS_BKP_BOOT_MAGIC);
-                            const uint8_t st = KS_ST_OK;
-                            usbSendOtaResp(ota_cmd, ota_seq, &st, 1U);
-                            appUsbReboot();
-                        } else if (ota_cmd == KS_CMD_STM_REBOOT) {
-                            {
-                                IrqGuard lock;
-                                hal.setHeadPower(0U);
-                                hal.setAcquisition(false, 19U);
-                            }
-                            appWriteBkpBootMagic(0U);
-                            const uint8_t st = KS_ST_OK;
-                            usbSendOtaResp(ota_cmd, ota_seq, &st, 1U);
-                            appUsbReboot();
-                        } else {
-                            const uint8_t st = KS_ST_ERR_UNSUP;
-                            usbSendOtaResp(ota_cmd, ota_seq, &st, 1U);
-                        }
-                    }
-                    break;
-                default:
-                    ota_st = OTA_SYNC0;
-                    break;
-                }
-                continue;
-            }
-            if (b == KS_OTA_SYNC0) {
-                ota_st         = OTA_SYNC1;
-                ota_last_rx_ms = now;
-                continue;
-            }
-            switch (static_cast<char>(b)) {
-            case 'H': case 'h': case '?':
-                send_header = true;
-                break;
-            case 'S': case 's':
-                usb_stream_en    = true;
-                usb_force_stream = true;
-                send_header      = true;
-                next_usb_ms      = now;
-                break;
-            case 'P': case 'p': case '0':
-                usb_stream_en    = false;
-                usb_force_stream = false;
-                break;
-            case 'R': case 'r':
-                send_one = true;
-                break;
-            case '1':
-                usb_period_ms = 10U; /* 100 Hz */
-                next_usb_ms   = now;
-                break;
-            case '2':
-                usb_period_ms = 5U;  /* 200 Hz */
-                next_usb_ms   = now;
-                break;
-            case '5':
-                usb_period_ms = 2U;  /* 500 Hz */
-                next_usb_ms   = now;
-                break;
-            case 'T': case 't':
-                usb_csv_mode     = 2U;
-                usb_stream_en    = true;
-                usb_force_stream = true;
-                send_header      = true;
-                next_usb_ms      = now;
-                break;
-            case 'A': case 'a':
-                usb_csv_mode     = 1U;
-                usb_stream_en    = true;
-                usb_force_stream = true;
-                send_header      = true;
-                next_usb_ms      = now;
-                break;
-            case 'M': case 'm':
-                usb_csv_mode = 0U;
-                send_header  = true;
-                next_usb_ms  = now;
-                break;
-            default:
-                break;
-            }
-        }
-
         const bool dtr_now = (g_usb_stats.dtr != 0U);
-        if (dtr_now && !prev_dtr) {
-            usb_stream_en = true;
-            send_header   = true;
-            next_usb_ms   = now;
-        } else if (!dtr_now && prev_dtr) {
+        if (!dtr_now && prev_dtr) {
             usb_force_stream = false;
         }
         prev_dtr = dtr_now;

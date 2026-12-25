@@ -36,7 +36,7 @@ namespace grating::lower {
  */
 class LowerBoardApp {
 public:
-    static constexpr uint8_t  kFwVersion       = 0x29U; /* v2.9: Full-cycle/pitch TV A & TV B hold */
+    static constexpr uint8_t  kFwVersion       = 0x2AU; /* v2.10: USB->I2C ESP32 OTA bridge */
     static constexpr size_t   kHilbert1VppLen  = HilbertPhaseEstimator::k1VppN;
     static constexpr size_t   kStcWinMs        = 20U;
     static constexpr size_t   kTtlVelWinMs     = 20U;
@@ -97,6 +97,15 @@ public:
     void onI2cCommit();
     void onI2cAbort();
     size_t prepareI2cRead(const uint8_t *&data);
+
+    /* ESP32-S3 OTA bridge over USB -> encrypted I2C (zero extra buffer RAM) */
+    bool espOtaBegin(uint32_t total_size, uint8_t flags, const uint8_t sha256[32]);
+    bool espOtaStageChunk(uint16_t seq, const uint8_t *data, uint16_t len, uint32_t crc32);
+    bool espOtaFinish();
+    void espOtaAbort();
+    void getEspOtaStatus(uint8_t &stm_st, uint8_t &esp_st, uint8_t &esp_err,
+                         uint16_t &ack_seq, uint8_t &esp_ver, uint8_t &part_idx,
+                         bool &esp_online, uint32_t now_ms) const;
 
     /* Read-only accessors */
     uint8_t status() const;
@@ -221,9 +230,33 @@ private:
     uint8_t  stc_win_idx_        = 0U;
     bool     stc_win_clipped_    = false;
 
-    /* 1Vpp adaptive uniform-time Hilbert capture & smoothed phase errors (0.1 deg) */
-    int16_t  h1_sin_[kHilbert1VppLen]{};
-    int16_t  h1_cos_[kHilbert1VppLen]{};
+    /* 1Vpp adaptive uniform-time Hilbert capture shared with ESP32 OTA 512B bridge (zero extra RAM) */
+    union SharedBuf {
+        struct {
+            int16_t sin[kHilbert1VppLen];
+            int16_t cos[kHilbert1VppLen];
+        } h1;
+        struct {
+            uint8_t chunk[LOWER_ESP_OTA_CHUNK_MAX];
+            uint8_t sha256[LOWER_ESP_OTA_SHA_LEN];
+        } esp_ota;
+    };
+    SharedBuf shared_buf_{};
+    uint8_t  esp_ota_stm_state_   = LOWER_ESP_OTA_STM_IDLE;
+    uint8_t  esp_ota_flags_       = 0U;
+    uint16_t esp_ota_chunk_seq_   = 0U;
+    uint16_t esp_ota_chunk_len_   = 0U;
+    uint32_t esp_ota_total_size_  = 0U;
+    uint32_t esp_ota_chunk_crc32_ = 0U;
+    uint8_t  esp_ota_esp_state_   = LOWER_ESP_OTA_ESP_IDLE;
+    uint8_t  esp_ota_esp_err_     = 0U;
+    uint16_t esp_ota_ack_seq_     = 0U;
+    uint8_t  esp_ota_esp_fw_ver_  = 0U;
+    uint8_t  esp_ota_part_idx_    = 0U;
+    uint32_t esp_ota_last_i2c_ms_ = 0U;
+    uint32_t last_now_ms_         = 0U;
+    uint8_t  esp_ota_ack_buf_[LOWER_ESP_OTA_ACK_LEN]{};
+    uint8_t  esp_ota_ack_len_     = 0U;
     uint16_t h1_decim_           = 32U;
     uint16_t h1_sub_             = 0U;
     uint8_t  h1_idx_             = 0U;

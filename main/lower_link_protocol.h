@@ -65,6 +65,27 @@
 #define LOWER_REG_CAL_PARAMS        0x60U  /* LOWER_CAL_PARAMS_LEN bytes (RW)       */
 #define LOWER_REG_TUNNEL_TX         0x70U  /* write one legacy STC request frame    */
 #define LOWER_REG_TUNNEL_RX         0x71U  /* read [len] + legacy response frame    */
+#define LOWER_REG_ESP_OTA_CTRL      0x80U  /* R:16B STM->ESP ctrl, W:8B ESP->STM ack */
+#define LOWER_REG_ESP_OTA_DATA      0x81U  /* R:32B sha256 (BEGIN) or 516B chunk     */
+
+/* ESP32-S3 OTA bridge over STM32 USB 2.0 -> encrypted I2C (FW >= 0x2A) */
+#define LOWER_ESP_OTA_CTRL_LEN      16U
+#define LOWER_ESP_OTA_ACK_LEN       8U
+#define LOWER_ESP_OTA_SHA_LEN       32U
+#define LOWER_ESP_OTA_CHUNK_MAX     512U
+#define LOWER_ESP_OTA_DATA_LEN      (4U + LOWER_ESP_OTA_CHUNK_MAX) /* 516 B */
+
+#define LOWER_ESP_OTA_STM_IDLE      0U
+#define LOWER_ESP_OTA_STM_BEGIN_REQ 1U
+#define LOWER_ESP_OTA_STM_CHUNK_RDY 2U
+#define LOWER_ESP_OTA_STM_FINISH    3U
+#define LOWER_ESP_OTA_STM_ABORT     4U
+
+#define LOWER_ESP_OTA_ESP_IDLE      0U
+#define LOWER_ESP_OTA_ESP_READY     1U
+#define LOWER_ESP_OTA_ESP_CHUNK_OK  2U
+#define LOWER_ESP_OTA_ESP_DONE_OK   3U
+#define LOWER_ESP_OTA_ESP_ERROR     4U
 
 #define LOWER_STATUS_FIFO_NONEMPTY  (1U << 0)
 #define LOWER_STATUS_FIFO_OVERFLOW  (1U << 1)  /* sticky, cleared by CTRL_FIFO_CLEAR */
