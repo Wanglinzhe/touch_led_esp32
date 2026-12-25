@@ -31,6 +31,8 @@ uint16_t Stm32BoardHal::applyBoardDacTrim(uint16_t code) {
     HAL_GPIO_WritePin(PIN_PWR_J1_PORT, PIN_PWR_J1_EN, GPIO_PIN_RESET);
     HAL_GPIO_WritePin(PIN_PWR_J2_PORT, PIN_PWR_J2_EN, GPIO_PIN_RESET);
     HAL_GPIO_WritePin(PIN_PWR_J3_PORT, PIN_PWR_J3_EN, GPIO_PIN_RESET);
+    setUartPortEnabled(true, false);
+    setUartPortEnabled(false, false);
     HAL_GPIO_WritePin(PIN_J3_Z_PORT, PIN_J3_Z, GPIO_PIN_RESET);
     HAL_GPIO_WritePin(PIN_J3_P_PORT, PIN_J3_P, GPIO_PIN_SET);
     HAL_GPIO_WritePin(PIN_J3_Q_PORT, PIN_J3_Q, GPIO_PIN_SET);
@@ -127,6 +129,8 @@ void Stm32BoardHal::initGpio() {
     HAL_GPIO_WritePin(PIN_PWR_J1_PORT, PIN_PWR_J1_EN, GPIO_PIN_RESET);
     HAL_GPIO_WritePin(PIN_PWR_J2_PORT, PIN_PWR_J2_EN, GPIO_PIN_RESET);
     HAL_GPIO_WritePin(PIN_PWR_J3_PORT, PIN_PWR_J3_EN, GPIO_PIN_RESET);
+    setUartPortEnabled(true, false);
+    setUartPortEnabled(false, false);
     HAL_GPIO_WritePin(PIN_J3_Z_PORT, PIN_J3_Z, GPIO_PIN_RESET);
     HAL_GPIO_WritePin(PIN_J3_P_PORT, PIN_J3_P, GPIO_PIN_SET);
     HAL_GPIO_WritePin(PIN_J3_Q_PORT, PIN_J3_Q, GPIO_PIN_SET);
@@ -200,15 +204,9 @@ void Stm32BoardHal::initGpio() {
     g.Pin       = PIN_HOST_I2C_SDA | PIN_HOST_I2C_SCL;
     HAL_GPIO_Init(PIN_HOST_I2C_PORT, &g);
 
-    /* USART1 (PB6/PB7 AF7 -> J1) & USART3 (PB10/PB11 AF7 -> J2) */
-    g.Mode      = GPIO_MODE_AF_PP;
-    g.Pull      = GPIO_PULLUP;
-    g.Alternate = GPIO_AF7_USART1;
-    g.Pin       = PIN_J1_UART_TX | PIN_J1_UART_RX;
-    HAL_GPIO_Init(PIN_J1_UART_PORT, &g);
-    g.Alternate = GPIO_AF7_USART3;
-    g.Pin       = PIN_J2_UART_TX | PIN_J2_UART_RX;
-    HAL_GPIO_Init(PIN_J2_UART_PORT, &g);
+    /* USART1 (PB6/PB7 -> J1) & USART3 (PB10/PB11 -> J2) start isolated (head power OFF) */
+    setUartPortEnabled(true, false);
+    setUartPortEnabled(false, false);
 }
 
 void Stm32BoardHal::initTimers() {
@@ -461,6 +459,10 @@ void Stm32BoardHal::initComm() {
     enableUartRxIrq(USART3);
 
     uart_ready_ = true;
+
+    /* Keep USART1/USART3 isolated while J1/J2 head power is OFF to prevent back-powering */
+    setUartPortEnabled(true, (last_head_pwr_ & LOWER_HEAD_PWR_J1) != 0U);
+    setUartPortEnabled(false, (last_head_pwr_ & LOWER_HEAD_PWR_J2) != 0U);
 
     initUsb();
 }
@@ -871,19 +873,38 @@ void Stm32BoardHal::writeDac(uint16_t dac_sin, uint16_t dac_cos) {
 }
 
 void Stm32BoardHal::setHeadPower(uint8_t mask) {
+    const bool was_j1 = (last_head_pwr_ & LOWER_HEAD_PWR_J1) != 0U;
+    const bool now_j1 = (mask & LOWER_HEAD_PWR_J1) != 0U;
     const bool was_j2 = (last_head_pwr_ & LOWER_HEAD_PWR_J2) != 0U;
     const bool now_j2 = (mask & LOWER_HEAD_PWR_J2) != 0U;
     last_head_pwr_ = mask;
+
+    /* Sequence UART isolation BEFORE cutting head power to prevent ESD back-powering */
+    if (!now_j1) {
+        setUartPortEnabled(true, false);
+    }
+    if (!now_j2) {
+        setUartPortEnabled(false, false);
+    }
     if (!was_j2 && now_j2) {
         j2_z_blank_until_ms_ = HAL_GetTick() + 20U;
         TIM4->SR = 0U;
     }
+
     HAL_GPIO_WritePin(PIN_PWR_J1_PORT, PIN_PWR_J1_EN,
-                      (mask & LOWER_HEAD_PWR_J1) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+                      now_j1 ? GPIO_PIN_SET : GPIO_PIN_RESET);
     HAL_GPIO_WritePin(PIN_PWR_J2_PORT, PIN_PWR_J2_EN,
                       now_j2 ? GPIO_PIN_SET : GPIO_PIN_RESET);
     HAL_GPIO_WritePin(PIN_PWR_J3_PORT, PIN_PWR_J3_EN,
                       (mask & LOWER_HEAD_PWR_J3) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+
+    /* Restore UART AF drive only AFTER head 5V power is enabled */
+    if (now_j1 && !was_j1) {
+        setUartPortEnabled(true, true);
+    }
+    if (now_j2 && !was_j2) {
+        setUartPortEnabled(false, true);
+    }
 }
 
 void Stm32BoardHal::setJ3Limits(bool p_triggered, bool q_triggered) {
@@ -911,6 +932,49 @@ void Stm32BoardHal::applyEncoderCtrl(uint8_t enc_ctrl, bool clear_cnt) {
     }
     if (enable) {
         __HAL_TIM_ENABLE(&htim2_);
+    }
+}
+
+void Stm32BoardHal::setUartPortEnabled(bool port_j1, bool enable) {
+    USART_TypeDef *const u   = port_j1 ? USART1 : USART3;
+    GPIO_TypeDef *const port = port_j1 ? PIN_J1_UART_PORT : PIN_J2_UART_PORT;
+    const uint16_t tx_pin    = port_j1 ? PIN_J1_UART_TX : PIN_J2_UART_TX;
+    const uint16_t rx_pin    = port_j1 ? PIN_J1_UART_RX : PIN_J2_UART_RX;
+    const uint32_t af        = port_j1 ? GPIO_AF7_USART1 : GPIO_AF7_USART3;
+    volatile size_t &tx_idx  = port_j1 ? u1_tx_idx_ : u3_tx_idx_;
+    volatile size_t &tx_rem  = port_j1 ? u1_tx_rem_ : u3_tx_rem_;
+    GPIO_InitTypeDef g{};
+
+    if (!enable) {
+        u->CR1 &= ~(USART_CR1_RXNEIE | USART_CR1_TXEIE | USART_CR1_UE);
+        tx_idx = 0U;
+        tx_rem = 0U;
+
+        /* TX: high-Z input with weak pull-down (eliminates 3.3V / 100R back-power) */
+        g.Pin   = tx_pin;
+        g.Mode  = GPIO_MODE_INPUT;
+        g.Pull  = GPIO_PULLDOWN;
+        g.Speed = GPIO_SPEED_FREQ_LOW;
+        HAL_GPIO_Init(port, &g);
+
+        /* RX: open-drain LOW sinks external 10k pull-up (R50) to 0V */
+        HAL_GPIO_WritePin(port, rx_pin, GPIO_PIN_RESET);
+        g.Pin   = rx_pin;
+        g.Mode  = GPIO_MODE_OUTPUT_OD;
+        g.Pull  = GPIO_NOPULL;
+        g.Speed = GPIO_SPEED_FREQ_LOW;
+        HAL_GPIO_Init(port, &g);
+        return;
+    }
+
+    g.Pin       = tx_pin | rx_pin;
+    g.Mode      = GPIO_MODE_AF_PP;
+    g.Pull      = GPIO_PULLUP;
+    g.Speed     = GPIO_SPEED_FREQ_HIGH;
+    g.Alternate = af;
+    HAL_GPIO_Init(port, &g);
+    if (uart_ready_) {
+        enableUartRxIrq(u);
     }
 }
 
@@ -972,11 +1036,17 @@ void Stm32BoardHal::applySerialConfig(uint32_t baudrate, bool swap_txrx) {
     if (uart_ready_) {
         reconfigOneUart(huart1_, u1_tx_idx_, u1_tx_rem_, baudrate, swap_txrx);
         reconfigOneUart(huart3_, u3_tx_idx_, u3_tx_rem_, baudrate, swap_txrx);
+        setUartPortEnabled(true, (last_head_pwr_ & LOWER_HEAD_PWR_J1) != 0U);
+        setUartPortEnabled(false, (last_head_pwr_ & LOWER_HEAD_PWR_J2) != 0U);
     }
 }
 
 void Stm32BoardHal::uartSend(bool port_j1, const uint8_t *data, size_t len) {
     if ((data == nullptr) || (len == 0U)) {
+        return;
+    }
+    const uint8_t pwr_bit = port_j1 ? LOWER_HEAD_PWR_J1 : LOWER_HEAD_PWR_J2;
+    if ((last_head_pwr_ & pwr_bit) == 0U) {
         return;
     }
     USART_TypeDef *const u = port_j1 ? USART1 : USART3;

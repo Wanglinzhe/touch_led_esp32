@@ -133,6 +133,7 @@ private:
     void reconfigOneUart(UART_HandleTypeDef &huart, volatile size_t &tx_idx,
                          volatile size_t &tx_rem, uint32_t baudrate, bool swap_txrx);
     void enableUartRxIrq(USART_TypeDef *u);
+    void setUartPortEnabled(bool port_j1, bool enable);
     void handleUartIrq(USART_TypeDef *u, bool port_j1, const uint8_t *tx_buf,
                        volatile size_t &tx_idx, volatile size_t &tx_rem);
     static uint16_t applyBoardDacTrim(uint16_t code);
