@@ -959,6 +959,10 @@ async function packBundle(){
   }catch(e){ alert("打包失败: "+e.message); }
 }
 
+window.addEventListener("beforeunload", ()=>{
+  try { navigator.sendBeacon("/api/shutdown", "{}"); } catch(e) {}
+});
+
 renderPresets();
 applyPageVisibility();
 refreshPorts();

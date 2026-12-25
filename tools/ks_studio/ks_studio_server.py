@@ -30,8 +30,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+BASE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 TOOLS_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(TOOLS_DIR))
+if not getattr(sys, "frozen", False):
+    sys.path.insert(0, str(TOOLS_DIR))
 import ks_updater as ku  # noqa: E402
 
 # Live PC Studio encrypted commands (STM32 FW >= 0x2B)
@@ -71,7 +73,18 @@ LOWER_STC_P2_CMD_SAVE = 3
 LOWER_STC_P2_CMD_RESET = 4
 LOWER_STC_P2_PORT_AUTO = 1 << 5
 
-UI_HTML_PATH = Path(__file__).resolve().parent / "ks_studio_ui.html"
+UI_HTML_PATH = BASE_DIR / "ks_studio_ui.html"
+
+CLIENT_LOCK = threading.Lock()
+CLIENT_STATE = {"seen": False, "last_seen": 0.0, "shutdown_at": 0.0}
+SERVER_REF = {"srv": None}
+
+
+def touch_client():
+    with CLIENT_LOCK:
+        CLIENT_STATE["seen"] = True
+        CLIENT_STATE["last_seen"] = time.time()
+        CLIENT_STATE["shutdown_at"] = 0.0
 
 
 def list_com_ports():
@@ -618,6 +631,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urlparse(self.path)
         if u.path in ("/", "/index.html"):
+            touch_client()
             html = UI_HTML_PATH.read_bytes()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -627,17 +641,26 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(html)
             return
         if u.path == "/api/ports":
+            touch_client()
             return self._send_json(200, {"ports": list_com_ports()})
         if u.path == "/api/state":
+            touch_client()
             qs = parse_qs(u.query)
             since = int(qs.get("since", ["0"])[0])
             return self._send_json(200, MANAGER.get_state(since))
         if u.path == "/api/ota/status":
+            touch_client()
             return self._send_json(200, MANAGER.get_ota_status())
         self._send_json(404, {"error": "not found"})
 
     def do_POST(self):
         u = urlparse(self.path)
+        if u.path == "/api/shutdown":
+            with CLIENT_LOCK:
+                if not MANAGER.ota_running:
+                    CLIENT_STATE["shutdown_at"] = time.time() + 1.8
+            return self._send_json(200, {"ok": True})
+        touch_client()
         try:
             body = self._read_json()
             if u.path == "/api/connect":
@@ -694,16 +717,44 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def launch_app_window(url: str):
+    profile_dir = os.path.join(tempfile.gettempdir(), "ks_studio_edge_profile")
     edge_paths = [
         r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
         r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
     ]
     for p in edge_paths:
         if os.path.exists(p):
-            subprocess.Popen([p, f"--app={url}", "--window-size=1280,840", "--disable-extensions"])
+            subprocess.Popen([
+                p,
+                f"--app={url}",
+                "--window-size=1280,840",
+                f"--user-data-dir={profile_dir}",
+                "--no-first-run",
+                "--disable-extensions",
+            ])
             return
     import webbrowser
     webbrowser.open(url)
+
+
+def start_auto_exit_watchdog():
+    def _watch():
+        while True:
+            time.sleep(0.4)
+            with CLIENT_LOCK:
+                seen = CLIENT_STATE["seen"]
+                last_seen = CLIENT_STATE["last_seen"]
+                shutdown_at = CLIENT_STATE["shutdown_at"]
+            if not seen or MANAGER.ota_running:
+                continue
+            now = time.time()
+            if (shutdown_at > 0.0 and now >= shutdown_at) or ((now - last_seen) > 12.0):
+                MANAGER.close()
+                srv = SERVER_REF["srv"]
+                if srv is not None:
+                    srv.shutdown()
+                return
+    threading.Thread(target=_watch, daemon=True).start()
 
 
 def main():
@@ -711,12 +762,17 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--http-port", type=int, default=0)
     ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("--auto-exit", action="store_true", default=bool(getattr(sys, "frozen", False)))
+    ap.add_argument("--no-auto-exit", action="store_true")
     args = ap.parse_args()
 
     srv = ThreadingHTTPServer(("127.0.0.1", args.http_port), Handler)
+    SERVER_REF["srv"] = srv
     port = srv.server_address[1]
     url = f"http://127.0.0.1:{port}/"
     print(f"KS Studio running at {url}", flush=True)
+    if args.auto_exit and not args.no_auto_exit:
+        start_auto_exit_watchdog()
     if not args.no_browser:
         launch_app_window(url)
     try:
