@@ -28,7 +28,8 @@ public:
     bool push(const T &item) {
         if (count() >= kCapacity) {
             overflow_ = true;
-            return false;
+            /* Slide tail forward so headless (no-ESP32) boards never stall PC peekFrom() */
+            tail_++;
         }
         buf_[head_ & kMask] = item;
         head_++;

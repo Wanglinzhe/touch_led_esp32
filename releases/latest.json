@@ -1,0 +1,10 @@
+{
+  "version": "1.0.1",
+  "stm32_fw": 44,
+  "esp32_fw": 17,
+  "pkg_url": "https://raw.githubusercontent.com/Wanglinzhe/touch_led_esp32/feature/lower-board-i2c/releases/latest.ksenc",
+  "pkg_sha256": "748b0073162b8271c5b15905b20ccac683b640bc5846af29e23b33a35cf85286",
+  "pkg_size": 466030,
+  "notes": "优化无屏版调试盒兼容性，提升数据连续性与稳定性。",
+  "released_at": 1798188230
+}

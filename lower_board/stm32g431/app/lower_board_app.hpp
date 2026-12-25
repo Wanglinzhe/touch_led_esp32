@@ -36,7 +36,7 @@ namespace grating::lower {
  */
 class LowerBoardApp {
 public:
-    static constexpr uint8_t  kFwVersion       = 0x2BU; /* v2.11: PC Studio live telemetry & UI sync */
+    static constexpr uint8_t  kFwVersion       = 0x2CU; /* v2.12: headless sliding FIFO for no-ESP32 boxes */
     static constexpr size_t   kHilbert1VppLen  = HilbertPhaseEstimator::k1VppN;
     static constexpr size_t   kStcWinMs        = 20U;
     static constexpr size_t   kTtlVelWinMs     = 20U;

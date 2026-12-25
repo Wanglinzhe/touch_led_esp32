@@ -22,6 +22,7 @@ import ctypes
 import ctypes.wintypes as wt
 import hashlib
 import json
+import os
 import struct
 import sys
 import time
@@ -74,6 +75,46 @@ KS_USB_MASTER_KEY = bytes([
     0x12, 0x9D, 0x57, 0xAA, 0x38, 0xC1, 0x4F, 0x86,
     0xE9, 0x0B, 0x73, 0xD6, 0x52, 0xA4, 0x1E, 0x99,
 ])
+
+# Dedicated 256-bit key for remote encrypted firmware update packages (.ksenc)
+KS_PKG_MASTER_KEY = bytes([
+    0x91, 0x2E, 0x6C, 0x44, 0xB7, 0x08, 0xD3, 0x5F,
+    0x24, 0xA9, 0x71, 0xE6, 0x38, 0xC2, 0x1B, 0x85,
+    0x5A, 0xF0, 0x63, 0x19, 0xDC, 0x47, 0x8E, 0x2A,
+    0xB1, 0x0D, 0x74, 0xE9, 0x32, 0x68, 0xCA, 0x53,
+])
+KS_KSENC_MAGIC = b"KSE1"
+KS_KSENC_VER = 1
+KS_KSENC_HDR_LEN = 22  # 4B magic + 2B ver + 12B nonce + 4B plain_len
+
+
+def encrypt_ksenc_package(plain_zip_bytes: bytes, master_key: bytes = KS_PKG_MASTER_KEY) -> bytes:
+    """Encrypt & authenticate a firmware bundle zip into .ksenc (RFC 8439 ChaCha20-Poly1305)."""
+    nonce = os.urandom(12)
+    hdr = KS_KSENC_MAGIC + struct.pack("<H", KS_KSENC_VER) + nonce + struct.pack("<I", len(plain_zip_bytes))
+    cipher, tag = chacha20_poly1305_encrypt(master_key, nonce, hdr, plain_zip_bytes)
+    return hdr + cipher + tag
+
+
+def decrypt_ksenc_package(enc_bytes: bytes, master_key: bytes = KS_PKG_MASTER_KEY) -> bytes:
+    """Verify & decrypt a .ksenc remote firmware package back into raw zip bytes."""
+    if len(enc_bytes) < KS_KSENC_HDR_LEN + 16:
+        raise ValueError("Invalid .ksenc package length")
+    magic = enc_bytes[:4]
+    ver, = struct.unpack_from("<H", enc_bytes, 4)
+    if magic != KS_KSENC_MAGIC or ver != KS_KSENC_VER:
+        raise ValueError("Invalid .ksenc package header")
+    nonce = enc_bytes[6:18]
+    plain_len, = struct.unpack_from("<I", enc_bytes, 18)
+    if len(enc_bytes) != KS_KSENC_HDR_LEN + plain_len + 16:
+        raise ValueError("Corrupted .ksenc package size")
+    hdr = enc_bytes[:KS_KSENC_HDR_LEN]
+    cipher = enc_bytes[KS_KSENC_HDR_LEN:KS_KSENC_HDR_LEN + plain_len]
+    tag = enc_bytes[KS_KSENC_HDR_LEN + plain_len:]
+    plain = chacha20_poly1305_decrypt(master_key, nonce, hdr, cipher, tag)
+    if plain is None:
+        raise ValueError("Package authentication failed (tampered or wrong key)")
+    return plain
 
 KS_ST_OK = 0
 KS_ST_ERR_AUTH = 9
