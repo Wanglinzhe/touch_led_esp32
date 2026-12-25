@@ -3,6 +3,7 @@
  */
 #include <cstring>
 
+#include "ks_ota_protocol.h"
 #include "lower_board_app.hpp"
 #include "stm32_board_hal.hpp"
 #include "usb_cdc.h"
@@ -190,12 +191,65 @@ size_t formatTtlDiagCsvRow(char *line, size_t cap, uint32_t now_ms,
     return pos;
 }
 
+void usbSendOtaResp(uint8_t cmd, uint16_t seq, const uint8_t *payload, uint16_t len) {
+    uint8_t tx[32];
+    if (static_cast<size_t>(len) + 11U > sizeof(tx)) {
+        return;
+    }
+    tx[0] = KS_OTA_SYNC0;
+    tx[1] = KS_OTA_SYNC1;
+    tx[2] = static_cast<uint8_t>(cmd | KS_OTA_RESP_FLAG);
+    ks_wr_u16_le(&tx[3], seq);
+    ks_wr_u16_le(&tx[5], len);
+    if (len > 0U) {
+        std::memcpy(&tx[7], payload, len);
+    }
+    const uint32_t crc = ks_crc32(&tx[2], static_cast<size_t>(len) + 5U);
+    ks_wr_u32_le(&tx[7U + len], crc);
+
+    const uint32_t total = static_cast<uint32_t>(len) + 11U;
+    uint32_t sent = 0U;
+    const uint32_t start = HAL_GetTick();
+    while ((sent < total) && (static_cast<uint32_t>(HAL_GetTick() - start) < 120U)) {
+        sent += usb_cdc_write(&tx[sent], total - sent);
+        usb_cdc_poll();
+    }
+}
+
+void appWriteBkpBootMagic(uint32_t magic) {
+    RCC->APB1ENR1 |= RCC_APB1ENR1_PWREN;
+    (void)RCC->APB1ENR1;
+    PWR->CR1 |= PWR_CR1_DBP;
+    while ((PWR->CR1 & PWR_CR1_DBP) == 0U) {
+    }
+    RCC->APB1ENR1 |= RCC_APB1ENR1_RTCAPBEN;
+    (void)RCC->APB1ENR1;
+    TAMP->BKP0R = magic;
+}
+
+void appUsbReboot(void) {
+    const uint32_t t0 = HAL_GetTick();
+    while (static_cast<uint32_t>(HAL_GetTick() - t0) < 60U) {
+        usb_cdc_poll();
+    }
+    USB->BCDR &= ~USB_BCDR_DPPU;
+    const uint32_t t1 = HAL_GetTick();
+    while (static_cast<uint32_t>(HAL_GetTick() - t1) < 25U) {
+    }
+    NVIC_SystemReset();
+}
+
 }  // namespace
 
 int main() {
     using grating::lower::LowerBoardApp;
     using grating::lower::StcSerialHost;
     using grating::lower::Stm32BoardHal;
+
+    SCB->VTOR = KS_APP_BASE;
+    __DSB();
+    __ISB();
+    __enable_irq();
 
     Stm32BoardHal &hal = Stm32BoardHal::instance();
     static LowerBoardApp app(hal);
@@ -217,6 +271,24 @@ int main() {
     bool last_usb_is_ttl     = false;
     uint32_t last_usb_tim4   = 0U;
     uint16_t last_usb_zcnt   = 0U;
+
+    /* Compact binary OTA frame parser coexisting with ASCII CSV commands */
+    enum OtaParseState : uint8_t {
+        OTA_SYNC0 = 0U,
+        OTA_SYNC1,
+        OTA_HDR,
+        OTA_PAYLOAD,
+        OTA_CRC
+    };
+    OtaParseState ota_st     = OTA_SYNC0;
+    uint8_t ota_hdr[5]{};
+    uint8_t ota_pl[48]{};
+    uint8_t ota_crc_buf[4]{};
+    uint16_t ota_idx         = 0U;
+    uint8_t ota_cmd          = 0U;
+    uint16_t ota_seq         = 0U;
+    uint16_t ota_plen        = 0U;
+    uint32_t ota_last_rx_ms  = 0U;
 
     while (true) {
         hal.pollUsb();
@@ -292,11 +364,114 @@ int main() {
             }
         }
 
-        /* Non-blocking USB 2.0 FS CDC 4-channel 1Vpp raw data streamer */
+        /* Non-blocking USB 2.0 FS CDC parser: binary KS OTA frames + ASCII CSV commands */
+        if ((ota_st != OTA_SYNC0) && (static_cast<uint32_t>(now - ota_last_rx_ms) > 500U)) {
+            ota_st = OTA_SYNC0;
+        }
         uint8_t rx_buf[16];
         const uint32_t rx_n = usb_cdc_read(rx_buf, sizeof(rx_buf));
         for (uint32_t i = 0U; i < rx_n; ++i) {
-            switch (static_cast<char>(rx_buf[i])) {
+            const uint8_t b = rx_buf[i];
+            if (ota_st != OTA_SYNC0) {
+                ota_last_rx_ms = now;
+                switch (ota_st) {
+                case OTA_SYNC1:
+                    if (b == KS_OTA_SYNC1) {
+                        usb_stream_en    = false;
+                        usb_force_stream = false;
+                        send_header      = false;
+                        send_one         = false;
+                        ota_st           = OTA_HDR;
+                        ota_idx          = 0U;
+                    } else if (b != KS_OTA_SYNC0) {
+                        ota_st = OTA_SYNC0;
+                    }
+                    break;
+                case OTA_HDR:
+                    ota_hdr[ota_idx++] = b;
+                    if (ota_idx >= sizeof(ota_hdr)) {
+                        ota_cmd  = ota_hdr[0];
+                        ota_seq  = ks_rd_u16_le(&ota_hdr[1]);
+                        ota_plen = ks_rd_u16_le(&ota_hdr[3]);
+                        if (ota_plen > sizeof(ota_pl)) {
+                            ota_st = OTA_SYNC0;
+                        } else if (ota_plen == 0U) {
+                            ota_st  = OTA_CRC;
+                            ota_idx = 0U;
+                        } else {
+                            ota_st  = OTA_PAYLOAD;
+                            ota_idx = 0U;
+                        }
+                    }
+                    break;
+                case OTA_PAYLOAD:
+                    ota_pl[ota_idx++] = b;
+                    if (ota_idx >= ota_plen) {
+                        ota_st  = OTA_CRC;
+                        ota_idx = 0U;
+                    }
+                    break;
+                case OTA_CRC:
+                    ota_crc_buf[ota_idx++] = b;
+                    if (ota_idx >= sizeof(ota_crc_buf)) {
+                        uint32_t crc = ks_crc32_update(0xFFFFFFFFU, ota_hdr, sizeof(ota_hdr));
+                        if (ota_plen > 0U) {
+                            crc = ks_crc32_update(crc, ota_pl, ota_plen);
+                        }
+                        crc = ~crc;
+                        const uint32_t got = ks_rd_u32_le(ota_crc_buf);
+                        ota_st = OTA_SYNC0;
+                        if (crc != got) {
+                            const uint8_t st = KS_ST_ERR_CRC;
+                            usbSendOtaResp(ota_cmd, ota_seq, &st, 1U);
+                        } else if (ota_cmd == KS_CMD_PING) {
+                            uint8_t resp[9];
+                            resp[0] = KS_ST_OK;
+                            resp[1] = KS_MODE_APP;
+                            resp[2] = LowerBoardApp::kFwVersion;
+                            resp[3] = 0U;
+                            resp[4] = 0U;
+                            ks_wr_u16_le(&resp[5], KS_OTA_MAX_CHUNK);
+                            ks_wr_u16_le(&resp[7], static_cast<uint16_t>(KS_APP_MAX_SIZE / 1024U));
+                            usbSendOtaResp(ota_cmd, ota_seq, resp, sizeof(resp));
+                        } else if (ota_cmd == KS_CMD_STM_ENTER_BL) {
+                            {
+                                IrqGuard lock;
+                                hal.setHeadPower(0U);
+                                hal.setAcquisition(false, 19U);
+                            }
+                            appWriteBkpBootMagic(KS_BKP_BOOT_MAGIC);
+                            const uint8_t st = KS_ST_OK;
+                            usbSendOtaResp(ota_cmd, ota_seq, &st, 1U);
+                            appUsbReboot();
+                        } else if (ota_cmd == KS_CMD_STM_REBOOT) {
+                            {
+                                IrqGuard lock;
+                                hal.setHeadPower(0U);
+                                hal.setAcquisition(false, 19U);
+                            }
+                            appWriteBkpBootMagic(0U);
+                            const uint8_t st = KS_ST_OK;
+                            usbSendOtaResp(ota_cmd, ota_seq, &st, 1U);
+                            appUsbReboot();
+                        } else {
+                            const uint8_t st = KS_ST_ERR_UNSUP;
+                            usbSendOtaResp(ota_cmd, ota_seq, &st, 1U);
+                        }
+                    }
+                    break;
+                default:
+                    ota_st = OTA_SYNC0;
+                    break;
+                }
+                continue;
+            }
+            if (b == KS_OTA_SYNC0) {
+                ota_st         = OTA_SYNC1;
+                ota_last_rx_ms = now;
+                continue;
+            }
+            switch (static_cast<char>(b)) {
             case 'H': case 'h': case '?':
                 send_header = true;
                 break;
