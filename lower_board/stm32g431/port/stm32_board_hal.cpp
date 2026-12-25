@@ -673,9 +673,68 @@ bool Stm32BoardHal::pollTtlWaveCapture(uint32_t now_ms, bool ttl_active,
         out_wave.duty_a_permille = calcFullPeriodDuty(true);
         out_wave.duty_b_permille = calcFullPeriodDuty(false);
 
+        /* Strict TTL monotonicity, period steadiness & no-flat-tail gate before Hilbert FFT */
+        static constexpr int8_t kQuadLut[16] = {
+             0, -1, +1,  0,
+            +1,  0,  0, -1,
+            -1,  0,  0, +1,
+             0, +1, -1,  0
+        };
+        uint32_t fwd_steps = 0U, rev_steps = 0U, err_steps = 0U;
+        uint32_t rise_cnt = 0U;
+        size_t first_rise = 0U, last_rise = 0U;
+        size_t pmin = kTtlCapLen + 1U, pmax = 0U;
+        uint8_t prev_st = static_cast<uint8_t>(
+            (((ttl_cap_a_[0] & PIN_J2_A) != 0U) ? 2U : 0U) |
+            (((ttl_cap_b_[0] & PIN_J2_B) == 0U) ? 1U : 0U));
+        for (size_t i = 1U; i < kTtlCapLen; ++i) {
+            const bool pa = (ttl_cap_a_[i - 1U] & PIN_J2_A) != 0U;
+            const bool ca = (ttl_cap_a_[i] & PIN_J2_A) != 0U;
+            const bool cb = (ttl_cap_b_[i] & PIN_J2_B) == 0U;
+            if (!pa && ca) {
+                if (rise_cnt == 0U) {
+                    first_rise = i;
+                } else {
+                    const size_t per = i - last_rise;
+                    if (per < pmin) { pmin = per; }
+                    if (per > pmax) { pmax = per; }
+                }
+                last_rise = i;
+                rise_cnt++;
+            }
+            const uint8_t st = static_cast<uint8_t>((ca ? 2U : 0U) | (cb ? 1U : 0U));
+            if (st != prev_st) {
+                if ((st ^ prev_st) == 3U) {
+                    err_steps++;
+                } else {
+                    const int8_t d = kQuadLut[(prev_st << 2U) | st];
+                    if (d > 0) { fwd_steps++; }
+                    else if (d < 0) { rev_steps++; }
+                }
+                prev_st = st;
+            }
+        }
+        const uint32_t trans_diff = (trans_a >= trans_b) ? (trans_a - trans_b) : (trans_b - trans_a);
+        const bool mono_ok = (err_steps == 0U) &&
+                             (((fwd_steps >= 8U) && (rev_steps == 0U)) ||
+                              ((rev_steps >= 8U) && (fwd_steps == 0U)));
+        const bool bal_ok = (trans_a >= 4U) && (trans_b >= 4U) && (trans_diff <= 2U);
+        bool steady_ok = false;
+        if (rise_cnt >= 3U) {
+            steady_ok = (pmin >= 4U) && (pmax <= (2U * pmin + 2U)) &&
+                        (first_rise <= (pmax + 2U)) &&
+                        ((kTtlCapLen - 1U - last_rise) <= (pmax + 2U));
+        } else if (rise_cnt == 2U) {
+            const size_t p = last_rise - first_rise;
+            steady_ok = (p >= 8U) && (p <= 128U) &&
+                        (first_rise <= (p + 2U)) &&
+                        ((kTtlCapLen - 1U - last_rise) <= (p + 2U));
+        }
+        const bool ttl_phase_clean = mono_ok && bal_ok && steady_ok;
+
         /* Compute signed A->B phase difference via discrete Hilbert transform (0.1 deg) */
         HilbertPhaseEstimator::Result hres{};
-        if ((trans_a >= 4U) && (trans_b >= 4U) &&
+        if (ttl_phase_clean &&
             hilbert.estimateTtlSquare(ttl_cap_a_, PIN_J2_A, ttl_cap_b_, PIN_J2_B,
                                       true, kTtlCapLen, hres) &&
             hres.valid) {

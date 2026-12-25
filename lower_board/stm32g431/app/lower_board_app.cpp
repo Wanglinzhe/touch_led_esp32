@@ -144,6 +144,10 @@ void LowerBoardApp::resetHilbertState() {
     h1_dir_            = 0;
     h1_ready_          = false;
     h1_prev_phase64_   = cordic_.accumPhase64();
+    h1_start_phase64_  = 0;
+    h1_prev_sample_phase64_ = 0;
+    h1_min_dph_        = 0ULL;
+    h1_max_dph_        = 0ULL;
     h1_prev_ms_        = 0U;
     h1_rate_primed_    = false;
     h1_cyc_dhz_        = 0U;
@@ -153,6 +157,9 @@ void LowerBoardApp::resetHilbertState() {
     ph_err_ttl_q8_     = 0;
     ph_err_ttl_ddeg_   = 0;
     ph_err_ttl_valid_  = false;
+    ttl_ph_start_cnt_  = 0;
+    ttl_ph_dir_        = 0;
+    ttl_ph_primed_     = false;
 }
 
 void LowerBoardApp::updateHilbertDecim() {
@@ -164,8 +171,8 @@ void LowerBoardApp::updateHilbertDecim() {
     const uint64_t num = static_cast<uint64_t>(fs_hz) * 60ULL;
     const uint64_t den = static_cast<uint64_t>(h1_cyc_dhz_) * static_cast<uint64_t>(kHilbert1VppLen);
     uint64_t decim = (den > 0ULL) ? ((num + (den / 2ULL)) / den) : 32ULL;
-    if (decim < 1ULL)   { decim = 1ULL; }
-    if (decim > 512ULL) { decim = 512ULL; }
+    if (decim < 1ULL)    { decim = 1ULL; }
+    if (decim > 2048ULL) { decim = 2048ULL; }
     h1_decim_ = static_cast<uint16_t>(decim);
 }
 
@@ -178,6 +185,10 @@ bool LowerBoardApp::popHilbert1VppIntoEstimator() {
     h1_sub_   = 0U;
     h1_dir_   = 0;
     h1_ready_ = false;
+    h1_start_phase64_       = 0;
+    h1_prev_sample_phase64_ = 0;
+    h1_min_dph_             = 0ULL;
+    h1_max_dph_             = 0ULL;
     updateHilbertDecim();
     return loaded;
 }
@@ -351,6 +362,8 @@ void LowerBoardApp::zeroAllPositions() {
     ttl_fault_a_only_       = false;
     ttl_fault_b_only_       = false;
     ttl_tv_span_primed_     = false;
+    ttl_ph_primed_          = false;
+    ttl_ph_dir_             = 0;
 }
 
 lower_cordic_telem_t LowerBoardApp::cordicTelem() const {
@@ -419,27 +432,72 @@ void LowerBoardApp::onAdcSample(int16_t raw_sin, int16_t raw_cos, int32_t j2_cou
 
     /* Adaptive uniform-time 1Vpp capture for discrete Hilbert phase error */
     if (!h1_ready_) {
-        const int8_t cur_dir = cordic_.direction();
-        if (!cordic_.isMoving() ||
-            ((h1_dir_ != 0) && (cur_dir != 0) && (cur_dir != h1_dir_))) {
+        if (!cordic_.isMoving()) {
             h1_idx_ = 0U;
             h1_sub_ = 0U;
-            h1_dir_ = cur_dir;
+            h1_dir_ = 0;
         } else {
-            if (h1_dir_ == 0) {
-                h1_dir_ = cur_dir;
-            }
+            bool skip_sub_inc = false;
             if (h1_sub_ == 0U) {
-                h1_sin_[h1_idx_] = cordic_sin;
-                h1_cos_[h1_idx_] = cordic_cos;
-                h1_idx_++;
-                if (h1_idx_ >= kHilbert1VppLen) {
-                    h1_ready_ = true;
+                const int64_t ph64 = cordic_.accumPhase64();
+                bool accept = true;
+                if (h1_idx_ == 0U) {
+                    h1_start_phase64_       = ph64;
+                    h1_prev_sample_phase64_ = ph64;
+                    h1_min_dph_             = UINT64_MAX;
+                    h1_max_dph_             = 0ULL;
+                    h1_dir_                 = 0;
+                } else {
+                    const int64_t step = ph64 - h1_prev_sample_phase64_;
+                    h1_prev_sample_phase64_ = ph64;
+                    const int8_t sdir = (step > 0) ? 1 : ((step < 0) ? -1 : 0);
+                    const uint64_t abs_step = (step < 0) ? static_cast<uint64_t>(-step)
+                                                         : static_cast<uint64_t>(step);
+                    if ((sdir == 0) ||
+                        ((h1_dir_ != 0) && (sdir != h1_dir_)) ||
+                        (abs_step < (1ULL << 25U)) ||
+                        (abs_step > ((1ULL << 32U) / 6U))) {
+                        h1_idx_ = 0U;
+                        h1_sub_ = 0U;
+                        h1_dir_ = 0;
+                        accept = false;
+                        skip_sub_inc = true;
+                    } else {
+                        if (h1_dir_ == 0) {
+                            h1_dir_ = sdir;
+                        }
+                        if (abs_step < h1_min_dph_) { h1_min_dph_ = abs_step; }
+                        if (abs_step > h1_max_dph_) { h1_max_dph_ = abs_step; }
+                    }
+                }
+                if (accept) {
+                    h1_sin_[h1_idx_] = cordic_sin;
+                    h1_cos_[h1_idx_] = cordic_cos;
+                    h1_idx_++;
+                    if (h1_idx_ >= kHilbert1VppLen) {
+                        const int64_t tot = ph64 - h1_start_phase64_;
+                        const uint64_t abs_tot = (tot < 0) ? static_cast<uint64_t>(-tot)
+                                                           : static_cast<uint64_t>(tot);
+                        if ((abs_tot >= (2ULL << 32U)) &&
+                            (abs_tot <= (16ULL << 32U)) &&
+                            (h1_min_dph_ > 0ULL) &&
+                            (h1_max_dph_ <= (h1_min_dph_ * 4ULL))) {
+                            h1_ready_ = true;
+                        } else {
+                            h1_idx_ = 0U;
+                            h1_sub_ = 0U;
+                            h1_dir_ = 0;
+                            skip_sub_inc = true;
+                            updateHilbertDecim();
+                        }
+                    }
                 }
             }
-            h1_sub_++;
-            if (h1_sub_ >= h1_decim_) {
-                h1_sub_ = 0U;
+            if (!skip_sub_inc) {
+                h1_sub_++;
+                if (h1_sub_ >= h1_decim_) {
+                    h1_sub_ = 0U;
+                }
             }
         }
     }
@@ -743,6 +801,19 @@ void LowerBoardApp::onMillisTick(uint32_t now_ms, int32_t j2_count) {
         }
     }
 
+    /* Track monotonic TTL travel for full-pitch Pha update gating */
+    if (!dual_ok || (vel_edges_s_ == 0)) {
+        ttl_ph_primed_ = false;
+        ttl_ph_dir_    = 0;
+    } else {
+        const int8_t vdir = (vel_edges_s_ > 0) ? 1 : -1;
+        if (!ttl_ph_primed_ || (vdir != ttl_ph_dir_)) {
+            ttl_ph_start_cnt_ = j2_count;
+            ttl_ph_dir_       = vdir;
+            ttl_ph_primed_    = true;
+        }
+    }
+
     /* 3. Velocity-driven synthetic TTL Lissajous circle (2000 pts/s = 1 packed 2-pt FIFO record / 1 ms).
      *    Strictly gated: emit ZERO points when stationary or single-channel fault occurs. */
     if (((ctrl_ & LOWER_CTRL_RUN) != 0U) && ((work_mode_ & LOWER_MODE_TTL) != 0U)) {
@@ -856,21 +927,28 @@ void LowerBoardApp::updateTtlWave(uint32_t now_ms, const lower_ttl_wave_t &wave)
             ph_err_ttl_valid_ = false;
         }
     } else if ((ttl_wave_.flags & LOWER_TTL_WAVE_PHASE_VALID) != 0U) {
-        const int16_t abs_dph = (ttl_wave_.phase_diff_ddeg < 0)
-            ? static_cast<int16_t>(-ttl_wave_.phase_diff_ddeg)
-            : ttl_wave_.phase_diff_ddeg;
-        const int16_t err_ddeg = static_cast<int16_t>(abs_dph - 900);
-        const int32_t target_q8 = static_cast<int32_t>(err_ddeg) * 256;
-        if (!ph_err_ttl_valid_) {
-            ph_err_ttl_q8_    = target_q8;
-            ph_err_ttl_valid_ = true;
-        } else {
-            ph_err_ttl_q8_ += (target_q8 - ph_err_ttl_q8_) / 4;
+        const int32_t abs_vel = (vel_edges_s_ < 0) ? -vel_edges_s_ : vel_edges_s_;
+        const int64_t net_disp = static_cast<int64_t>(encoder_.j2_count) -
+                                 static_cast<int64_t>(ttl_ph_start_cnt_);
+        const int64_t abs_disp = (net_disp < 0) ? -net_disp : net_disp;
+        if (ttl_ph_primed_ && (abs_vel >= 80) && (abs_disp >= pitch_edges)) {
+            const int16_t abs_dph = (ttl_wave_.phase_diff_ddeg < 0)
+                ? static_cast<int16_t>(-ttl_wave_.phase_diff_ddeg)
+                : ttl_wave_.phase_diff_ddeg;
+            const int16_t err_ddeg = static_cast<int16_t>(abs_dph - 900);
+            const int32_t target_q8 = static_cast<int32_t>(err_ddeg) * 256;
+            if (!ph_err_ttl_valid_) {
+                ph_err_ttl_q8_    = target_q8;
+                ph_err_ttl_valid_ = true;
+            } else {
+                ph_err_ttl_q8_ += (target_q8 - ph_err_ttl_q8_) / 4;
+            }
+            const int32_t rounded = (ph_err_ttl_q8_ >= 0) ? ((ph_err_ttl_q8_ + 128) / 256)
+                                                          : ((ph_err_ttl_q8_ - 128) / 256);
+            ph_err_ttl_ddeg_ = static_cast<int16_t>(
+                (rounded < -900) ? -900 : (rounded > 900) ? 900 : rounded);
+            ttl_ph_start_cnt_ = encoder_.j2_count;
         }
-        const int32_t rounded = (ph_err_ttl_q8_ >= 0) ? ((ph_err_ttl_q8_ + 128) / 256)
-                                                      : ((ph_err_ttl_q8_ - 128) / 256);
-        ph_err_ttl_ddeg_ = static_cast<int16_t>(
-            (rounded < -900) ? -900 : (rounded > 900) ? 900 : rounded);
     }
 }
 

@@ -59,14 +59,30 @@ public:
             return false;
         }
 
-        const float dc_s = 0.5f * (static_cast<float>(s_min) + static_cast<float>(s_max));
-        const float dc_c = 0.5f * (static_cast<float>(c_min) + static_cast<float>(c_max));
         const float w_step = (2.0f * kPi) / static_cast<float>(n - 1U);
-
+        float w_sum = 0.0f;
+        float s_wsum = 0.0f;
+        float c_wsum = 0.0f;
         for (size_t i = 0U; i < n; ++i) {
             const float w = 0.5f * (1.0f - std::cos(w_step * static_cast<float>(i)));
-            re_[i] = (static_cast<float>(sin_buf[i]) - dc_s) * w;
-            im_[i] = (static_cast<float>(cos_buf[i]) - dc_c) * w;
+            const float s = static_cast<float>(sin_buf[i]);
+            const float c = static_cast<float>(cos_buf[i]);
+            re_[i] = s;
+            im_[i] = c;
+            w_sum += w;
+            s_wsum += s * w;
+            c_wsum += c * w;
+        }
+        if (w_sum <= 1e-6f) {
+            loaded_n_ = 0U;
+            return false;
+        }
+        const float dc_s = s_wsum / w_sum;
+        const float dc_c = c_wsum / w_sum;
+        for (size_t i = 0U; i < n; ++i) {
+            const float w = 0.5f * (1.0f - std::cos(w_step * static_cast<float>(i)));
+            re_[i] = (re_[i] - dc_s) * w;
+            im_[i] = (im_[i] - dc_c) * w;
         }
         loaded_n_ = n;
         return true;
@@ -237,22 +253,16 @@ private:
                 k0 = k;
             }
         }
-        if (k0 < 2U) {
+        if ((k0 < 2U) || (k0 > (n >> 3U))) {
             return false;
         }
 
-        size_t k_lo = 1U;
-        size_t k_hi = half - 1U;
-        if (is_square) {
-            k_lo = (k0 > 3U) ? (k0 - 3U) : 1U;
-            const size_t k_bw = k0 + 3U;
-            const size_t k_harm = (k0 * 11U) / 5U; /* <= 2.2 * k0 rejects 3rd/5th harmonics */
-            k_hi = (k_bw < k_harm) ? k_bw : k_harm;
-            if (k_hi >= half) { k_hi = half - 1U; }
-        } else {
-            k_lo = (k0 >= 4U) ? 2U : 1U;
-            k_hi = half - 1U;
-        }
+        (void)is_square;
+        size_t k_lo = (k0 > 3U) ? (k0 - 3U) : 1U;
+        const size_t k_bw = k0 + 3U;
+        const size_t k_harm = (k0 * 11U) / 5U; /* <= 2.2 * k0 rejects harmonics */
+        size_t k_hi = (k_bw < k_harm) ? k_bw : k_harm;
+        if (k_hi >= half) { k_hi = half - 1U; }
 
         float sum_re = 0.0f;
         float sum_im = 0.0f;
@@ -283,7 +293,7 @@ private:
             return false;
         }
         const float coh = std::hypot(sum_re, sum_im) / denom;
-        if (coh < 0.85f) {
+        if (coh < 0.95f) {
             return false;
         }
 

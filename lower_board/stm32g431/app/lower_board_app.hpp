@@ -230,6 +230,10 @@ private:
     int8_t   h1_dir_             = 0;
     bool     h1_ready_           = false;
     int64_t  h1_prev_phase64_    = 0;
+    int64_t  h1_start_phase64_   = 0;
+    int64_t  h1_prev_sample_phase64_ = 0;
+    uint64_t h1_min_dph_         = 0ULL;
+    uint64_t h1_max_dph_         = 0ULL;
     uint32_t h1_prev_ms_         = 0U;
     bool     h1_rate_primed_     = false;
     uint32_t h1_cyc_dhz_         = 0U;
@@ -239,6 +243,9 @@ private:
     int32_t  ph_err_ttl_q8_      = 0;
     int16_t  ph_err_ttl_ddeg_    = 0;
     bool     ph_err_ttl_valid_   = false;
+    int32_t  ttl_ph_start_cnt_   = 0;
+    int8_t   ttl_ph_dir_         = 0;
+    bool     ttl_ph_primed_      = false;
 
     /* Averaging & sequence state */
     int32_t acc_[2]{};
