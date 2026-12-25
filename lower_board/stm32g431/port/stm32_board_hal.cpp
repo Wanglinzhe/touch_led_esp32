@@ -492,9 +492,9 @@ void Stm32BoardHal::initTtlCapture() {
     __HAL_RCC_DMA1_CLK_ENABLE();
     __HAL_RCC_DMAMUX1_CLK_ENABLE();
 
-    /* DMA1 Ch3: TIM3_UP -> GPIOA->IDR (captures PA15 = J2_A) */
+    /* DMA1 Ch3: TIM3_CH1 -> GPIOA->IDR (captures PA15 = J2_A) */
     hdma_ttl_a_.Instance                 = DMA1_Channel3;
-    hdma_ttl_a_.Init.Request             = DMA_REQUEST_TIM3_UP;
+    hdma_ttl_a_.Init.Request             = DMA_REQUEST_TIM3_CH1;
     hdma_ttl_a_.Init.Direction           = DMA_PERIPH_TO_MEMORY;
     hdma_ttl_a_.Init.PeriphInc           = DMA_PINC_DISABLE;
     hdma_ttl_a_.Init.MemInc              = DMA_MINC_ENABLE;
@@ -504,9 +504,9 @@ void Stm32BoardHal::initTtlCapture() {
     hdma_ttl_a_.Init.Priority            = DMA_PRIORITY_MEDIUM;
     (void)HAL_DMA_Init(&hdma_ttl_a_);
 
-    /* DMA1 Ch4: TIM3_CH1 -> GPIOB->IDR (captures PB3 = J2_B & PB9 = J2_Z) */
+    /* DMA1 Ch4: TIM3_CH2 -> GPIOB->IDR (captures PB3 = J2_B & PB9 = J2_Z) */
     hdma_ttl_b_.Instance                 = DMA1_Channel4;
-    hdma_ttl_b_.Init.Request             = DMA_REQUEST_TIM3_CH1;
+    hdma_ttl_b_.Init.Request             = DMA_REQUEST_TIM3_CH2;
     hdma_ttl_b_.Init.Direction           = DMA_PERIPH_TO_MEMORY;
     hdma_ttl_b_.Init.PeriphInc           = DMA_PINC_DISABLE;
     hdma_ttl_b_.Init.MemInc              = DMA_MINC_ENABLE;
@@ -752,9 +752,9 @@ bool Stm32BoardHal::pollTtlWaveCapture(uint32_t now_ms, bool ttl_active,
         return false;
     }
 
-    /* Adaptive capture rate targeting ~48 samples/cycle (~5.3 full cycles in 256 pts) */
+    /* Adaptive capture rate targeting ~64 samples/cycle (~4.0 full cycles in 256 pts) */
     const uint32_t cyc_hz = edge_rate_hz / 4U;
-    uint32_t target_fs = (cyc_hz > 0U) ? (cyc_hz * 48U) : 2500U;
+    uint32_t target_fs = (cyc_hz > 0U) ? (cyc_hz * 64U) : 2500U;
     if (target_fs < 2500U)    { target_fs = 2500U; }
     if (target_fs > 4000000U) { target_fs = 4000000U; }
 
@@ -777,6 +777,7 @@ bool Stm32BoardHal::pollTtlWaveCapture(uint32_t now_ms, bool ttl_active,
     TIM3->PSC  = psc;
     TIM3->ARR  = arr;
     TIM3->CCR1 = 1U;
+    TIM3->CCR2 = 1U;
     TIM3->CNT  = 0U;
     TIM3->EGR  = TIM_EGR_UG;
     TIM3->SR   = 0U;
@@ -787,7 +788,7 @@ bool Stm32BoardHal::pollTtlWaveCapture(uint32_t now_ms, bool ttl_active,
     (void)HAL_DMA_Start(&hdma_ttl_b_, reinterpret_cast<uint32_t>(&GPIOB->IDR),
                         reinterpret_cast<uint32_t>(ttl_cap_b_), kTtlCapLen);
 
-    TIM3->DIER = TIM_DIER_UDE | TIM_DIER_CC1DE;
+    TIM3->DIER = TIM_DIER_CC1DE | TIM_DIER_CC2DE;
     TIM3->CR1  = TIM_CR1_CEN;
 
     ttl_cap_busy_     = true;
