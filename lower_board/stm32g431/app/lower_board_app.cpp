@@ -88,6 +88,13 @@ void LowerBoardApp::setDefaults() {
     burst_request_ = 1U;
     stc_p2_cmd_staged_ = 0U;
     stc_p2_staged_     = false;
+    std::memset(&ui_sync_, 0, sizeof(ui_sync_));
+    ui_sync_.origin      = LOWER_UI_ORIGIN_NONE;
+    ui_sync_.work_mode   = work_mode_;
+    ui_sync_.interp_1vpp = LOWER_INTERP_1VPP_DEFAULT;
+    ui_sync_.interp_ttl  = LOWER_INTERP_TTL_DEFAULT;
+    ui_sync_.pitch_nm    = LOWER_PITCH_NM_DEFAULT;
+    ui_sync_rx_len_      = 0U;
 }
 
 void LowerBoardApp::init() {
@@ -1106,6 +1113,20 @@ void LowerBoardApp::applyPlainWriteByte(unsigned index, uint8_t value) {
         return;
     }
 
+    if ((reg_ptr_ >= LOWER_REG_UI_SYNC) &&
+        (reg_ptr_ < (LOWER_REG_UI_SYNC + LOWER_UI_SYNC_WRITE_LEN))) {
+        const unsigned off = static_cast<unsigned>(reg_ptr_ - LOWER_REG_UI_SYNC);
+        if (off == 0U) {
+            ui_sync_rx_len_ = 0U;
+        }
+        ui_sync_rx_buf_[off] = value;
+        if (ui_sync_rx_len_ <= off) {
+            ui_sync_rx_len_ = static_cast<uint8_t>(off + 1U);
+        }
+        reg_ptr_++;
+        return;
+    }
+
     switch (reg_ptr_) {
     case LOWER_REG_CTRL:
         writeCtrl(value);
@@ -1247,6 +1268,25 @@ void LowerBoardApp::commitPendingHwUpdates() {
         esp_ota_part_idx_    = esp_ota_ack_buf_[5];
         esp_ota_last_i2c_ms_ = last_now_ms_;
         esp_ota_ack_len_     = 0U;
+    }
+    if (ui_sync_rx_len_ >= LOWER_UI_SYNC_WRITE_LEN) {
+        ui_sync_.ui_flags    = ui_sync_rx_buf_[0];
+        ui_sync_.work_mode   = ui_sync_rx_buf_[1] & LOWER_MODE_PERSIST_MASK;
+        ui_sync_.interp_1vpp = static_cast<uint16_t>(ui_sync_rx_buf_[2]) |
+                               (static_cast<uint16_t>(ui_sync_rx_buf_[3]) << 8U);
+        ui_sync_.interp_ttl  = static_cast<uint16_t>(ui_sync_rx_buf_[4]) |
+                               (static_cast<uint16_t>(ui_sync_rx_buf_[5]) << 8U);
+        ui_sync_.pitch_nm    = static_cast<uint16_t>(ui_sync_rx_buf_[6]) |
+                               (static_cast<uint16_t>(ui_sync_rx_buf_[7]) << 8U);
+        const uint8_t act    = ui_sync_rx_buf_[8];
+        if (act != LOWER_UI_ACT_NONE) {
+            ui_sync_.action_cmd = act;
+            ui_sync_.action_seq++;
+        }
+        ui_sync_.origin      = LOWER_UI_ORIGIN_ESP32;
+        ui_sync_.sync_seq++;
+        esp_ota_last_i2c_ms_ = last_now_ms_;
+        ui_sync_rx_len_      = 0U;
     }
     (void)calibrator_.commitStaged();
     if (acq_dirty_) {
@@ -1473,6 +1513,25 @@ size_t LowerBoardApp::prepareInnerRead(uint8_t *dst, size_t max_len) {
         }
         return 0U;
     }
+    case LOWER_REG_UI_SYNC: {
+        if (max_len < LOWER_UI_SYNC_LEN) {
+            return 0U;
+        }
+        esp_ota_last_i2c_ms_ = last_now_ms_;
+        putU16Le(&dst[0], ui_sync_.sync_seq);
+        dst[2] = ui_sync_.origin;
+        dst[3] = ui_sync_.ui_flags;
+        dst[4] = ui_sync_.work_mode;
+        dst[5] = ui_sync_.action_cmd;
+        putU16Le(&dst[6], ui_sync_.action_seq);
+        putU16Le(&dst[8], ui_sync_.interp_1vpp);
+        putU16Le(&dst[10], ui_sync_.interp_ttl);
+        putU16Le(&dst[12], ui_sync_.pitch_nm);
+        const uint16_t crc = lower_crc16(dst, 14U);
+        dst[14] = static_cast<uint8_t>(crc >> 8U);
+        dst[15] = static_cast<uint8_t>(crc & 0xFFU);
+        return LOWER_UI_SYNC_LEN;
+    }
     default:
         return (reg_ptr_ < LOWER_REG_LATEST) ? preparePlainRead(dst, max_len) : 0U;
     }
@@ -1552,6 +1611,193 @@ void LowerBoardApp::getEspOtaStatus(uint8_t &stm_st, uint8_t &esp_st, uint8_t &e
     part_idx   = esp_ota_part_idx_;
     esp_online = (esp_ota_esp_fw_ver_ != 0U) &&
                  (static_cast<uint32_t>(now_ms - esp_ota_last_i2c_ms_) < 3000U);
+}
+
+size_t LowerBoardApp::pcBuildLiveSnapshot(uint8_t *dst, size_t cap, uint32_t now_ms) const {
+    constexpr size_t kSnapLen = 153U;
+    if ((dst == nullptr) || (cap < kSnapLen)) {
+        return 0U;
+    }
+    std::memset(dst, 0, kSnapLen);
+    dst[0] = 0U; /* KS_ST_OK */
+
+    putU16Le(&dst[1], ui_sync_.sync_seq);
+    dst[3] = ui_sync_.origin;
+    dst[4] = ui_sync_.ui_flags;
+    dst[5] = work_mode_;
+    dst[6] = head_pwr_;
+    putU16Le(&dst[7], cordic_.interpolation());
+    putU16Le(&dst[9], interp_ttl_);
+    putU16Le(&dst[11], pitch_nm_);
+
+    const lower_power_t &pwr = power_.state();
+    putU16Le(&dst[13], pwr.vbat_mv);
+    dst[15] = pwr.soc_percent;
+    dst[16] = pwr.charge_state;
+    dst[17] = static_cast<uint8_t>(pwr.temperature_c);
+    dst[18] = pwr.flags;
+
+    uint8_t tmp[LOWER_TTL_WAVE_LEN];
+    const lower_cordic_telem_t telem = cordicTelem();
+    (void)lower_encode_cordic_telem(&telem, tmp, sizeof(tmp));
+    std::memcpy(&dst[19], tmp, LOWER_CORDIC_TELEM_LEN - 2U); /* 52 B */
+
+    (void)lower_encode_encoder(&encoder_, tmp, sizeof(tmp));
+    std::memcpy(&dst[71], tmp, LOWER_ENCODER_LEN - 2U); /* 16 B */
+
+    (void)lower_encode_ttl_wave(&ttl_wave_, tmp, sizeof(tmp));
+    std::memcpy(&dst[87], tmp, LOWER_TTL_WAVE_LEN - 2U); /* 64 B */
+
+    dst[151] = io_status_;
+    const bool esp_online = (esp_ota_esp_fw_ver_ != 0U) &&
+                            (static_cast<uint32_t>(now_ms - esp_ota_last_i2c_ms_) < 3000U);
+    dst[152] = esp_online ? 1U : 0U;
+    return kSnapLen;
+}
+
+size_t LowerBoardApp::pcPeekPoints(uint32_t &cursor, uint8_t *dst, size_t cap,
+                                   size_t max_recs) const {
+    if ((dst == nullptr) || (cap < 4U)) {
+        return 0U;
+    }
+    const size_t cap_recs = (cap - 4U) / 8U;
+    if (max_recs > cap_recs) {
+        max_recs = cap_recs;
+    }
+    size_t n = 0U;
+    lower_sample_t rec{};
+    while ((n < max_recs) && (fifo_.peekFrom(cursor, &rec, 1U) == 1U)) {
+        uint8_t *p = &dst[4U + (n * 8U)];
+        putU16Le(&p[0], static_cast<uint16_t>(rec.ch[0]));
+        putU16Le(&p[2], static_cast<uint16_t>(rec.ch[1]));
+        putU16Le(&p[4], static_cast<uint16_t>(rec.ch[2]));
+        putU16Le(&p[6], static_cast<uint16_t>(rec.ch[3]));
+        n++;
+    }
+    dst[0] = 0U; /* KS_ST_OK */
+    dst[1] = static_cast<uint8_t>(n);
+    dst[2] = work_mode_;
+    dst[3] = ctrl_;
+    return 4U + (n * 8U);
+}
+
+bool LowerBoardApp::pcApplyUiControl(uint8_t cmd_kind, uint8_t work_mode,
+                                     uint16_t interp_1vpp, uint16_t interp_ttl,
+                                     uint16_t pitch_nm,
+                                     uint16_t &out_sync_seq, uint8_t &out_ui_flags,
+                                     uint8_t &out_head_pwr, uint8_t &out_ctrl) {
+    if (esp_ota_stm_state_ != LOWER_ESP_OTA_STM_IDLE) {
+        return false;
+    }
+    const uint8_t wm = work_mode & LOWER_MODE_PERSIST_MASK;
+    const uint16_t n1 = (interp_1vpp < LOWER_INTERP_1VPP_MIN) ? LOWER_INTERP_1VPP_MIN
+                      : (interp_1vpp > LOWER_INTERP_1VPP_MAX) ? LOWER_INTERP_1VPP_MAX
+                      : interp_1vpp;
+    const uint16_t nt = (interp_ttl < LOWER_INTERP_TTL_MIN) ? LOWER_INTERP_TTL_MIN
+                      : (interp_ttl > LOWER_INTERP_TTL_MAX) ? LOWER_INTERP_TTL_MAX
+                      : interp_ttl;
+    const uint16_t pm = (pitch_nm < LOWER_PITCH_NM_MIN) ? LOWER_PITCH_NM_DEFAULT : pitch_nm;
+    const uint8_t target_pwr = ((wm & LOWER_MODE_TTL) != 0U) ? LOWER_HEAD_PWR_J2 : LOWER_HEAD_PWR_J1;
+
+    auto applyCfgLocked = [&]() {
+        interp_1vpp_staged_ = n1;
+        cordic_.setInterpolation(n1);
+        interp_ttl_staged_ = nt;
+        interp_ttl_ = nt;
+        pitch_nm_staged_ = pm;
+        pitch_nm_ = pm;
+        writeWorkMode(wm);
+    };
+
+    switch (cmd_kind) {
+    case 7U: /* KS_UI_CMD_SELECT_SETUP */
+        if ((ctrl_ & LOWER_CTRL_RUN) == 0U) {
+            applyCfgLocked();
+        }
+        break;
+    case 1U: /* KS_UI_CMD_APPLY_CONFIG (Enter/Update Debug) */
+        writeCtrl(0U);
+        applyCfgLocked();
+        head_pwr_ = target_pwr;
+        ocp_fault_cnt_ = 0U;
+        ocp_tripped_ = false;
+        pwr_dirty_ = true;
+        ui_sync_.ui_flags = LOWER_UI_FLAG_DEBUG_ENTERED;
+        ui_sync_.action_cmd = LOWER_UI_ACT_NONE;
+        break;
+    case 2U: /* KS_UI_CMD_START_ACQ */
+        writeCtrl(0U);
+        applyCfgLocked();
+        head_pwr_ = target_pwr;
+        ocp_fault_cnt_ = 0U;
+        ocp_tripped_ = false;
+        pwr_dirty_ = true;
+        writeCtrl(LOWER_CTRL_RUN | LOWER_CTRL_FIFO_CLEAR);
+        ui_sync_.ui_flags = LOWER_UI_FLAG_DEBUG_ENTERED | LOWER_UI_FLAG_ACQUIRING;
+        ui_sync_.action_cmd = LOWER_UI_ACT_NONE;
+        break;
+    case 3U: /* KS_UI_CMD_STOP_ACQ */
+        writeCtrl(0U);
+        ui_sync_.ui_flags = static_cast<uint8_t>(ui_sync_.ui_flags & ~LOWER_UI_FLAG_ACQUIRING);
+        ui_sync_.action_cmd = LOWER_UI_ACT_NONE;
+        break;
+    case 4U: /* KS_UI_CMD_ZERO_POS */
+        zeroAllPositions();
+        ui_sync_.action_cmd = LOWER_UI_ACT_ZERO_POS;
+        ui_sync_.action_seq++;
+        break;
+    case 5U: /* KS_UI_CMD_RST_AMP */
+        cordic_.resetAmpStats();
+        stc_cordic_.resetAmpStats();
+        resetTtlTvState();
+        resetHilbertState();
+        ui_sync_.action_cmd = LOWER_UI_ACT_RST_AMP;
+        ui_sync_.action_seq++;
+        break;
+    case 6U: /* KS_UI_CMD_EXIT_DEBUG */
+        writeCtrl(0U);
+        head_pwr_ = 0U;
+        ocp_fault_cnt_ = 0U;
+        ocp_tripped_ = false;
+        pwr_dirty_ = true;
+        ui_sync_.ui_flags = 0U;
+        ui_sync_.action_cmd = LOWER_UI_ACT_NONE;
+        break;
+    default:
+        return false;
+    }
+
+    commitPendingHwUpdates();
+    ui_sync_.work_mode   = work_mode_;
+    ui_sync_.interp_1vpp = cordic_.interpolation();
+    ui_sync_.interp_ttl  = interp_ttl_;
+    ui_sync_.pitch_nm    = pitch_nm_;
+    ui_sync_.origin      = LOWER_UI_ORIGIN_PC;
+    ui_sync_.sync_seq++;
+
+    out_sync_seq = ui_sync_.sync_seq;
+    out_ui_flags = ui_sync_.ui_flags;
+    out_head_pwr = head_pwr_;
+    out_ctrl     = ctrl_;
+    return true;
+}
+
+void LowerBoardApp::pcHandleStcP2(uint8_t cmd_flags, uint8_t mask, uint8_t out_resp[7]) {
+    const uint8_t cmd_code = cmd_flags & LOWER_STC_P2_CMD_MASK;
+    if (cmd_code != 0U) {
+        const bool port_j1 = ((cmd_flags & LOWER_STC_P2_PORT_AUTO) != 0U)
+            ? ((work_mode_ & LOWER_MODE_TTL) == 0U)
+            : ((cmd_flags & LOWER_STC_P2_PORT_J1) != 0U);
+        serial_.requestP2Cmd(cmd_code, mask, port_j1);
+    }
+    const lower_stc_p2_t &p2 = serial_.p2State();
+    out_resp[0] = 0U; /* KS_ST_OK */
+    out_resp[1] = p2.current_mask;
+    out_resp[2] = p2.eeprom_mask;
+    out_resp[3] = p2.state;
+    out_resp[4] = p2.stc_status;
+    out_resp[5] = p2.ack_seq;
+    out_resp[6] = p2.active_port;
 }
 
 size_t LowerBoardApp::prepareI2cRead(const uint8_t *&data) {

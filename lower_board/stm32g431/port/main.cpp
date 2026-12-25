@@ -256,7 +256,7 @@ void usbSendOtaResp(uint8_t cmd, uint16_t seq, const uint8_t *payload, uint16_t 
 
 void usbSendSecResp(const lower_sec_session_t &sess, uint16_t frame_seq, uint32_t sec_seq,
                     uint8_t inner_cmd, const uint8_t *payload, uint16_t len) {
-    uint8_t tx[64];
+    uint8_t tx[448];
     if (!sess.established ||
         (static_cast<size_t>(len) + 1U + KS_USB_ENV_OVERHEAD + 11U > sizeof(tx))) {
         return;
@@ -265,10 +265,9 @@ void usbSendSecResp(const lower_sec_session_t &sess, uint16_t frame_seq, uint32_
     const uint16_t outer_len = static_cast<uint16_t>(inner_len + KS_USB_ENV_OVERHEAD);
     const uint8_t outer_cmd = static_cast<uint8_t>(KS_CMD_SEC_ENVELOPE | KS_OTA_RESP_FLAG);
 
-    uint8_t plain[32];
-    plain[0] = static_cast<uint8_t>(inner_cmd | KS_OTA_RESP_FLAG);
+    tx[11] = static_cast<uint8_t>(inner_cmd | KS_OTA_RESP_FLAG);
     if (len > 0U) {
-        std::memcpy(&plain[1], payload, len);
+        std::memcpy(&tx[12], payload, len);
     }
 
     uint8_t aad[9];
@@ -291,7 +290,7 @@ void usbSendSecResp(const lower_sec_session_t &sess, uint16_t frame_seq, uint32_
 
     lower_chacha20_poly1305_encrypt(sess.session_key, nonce,
                                     aad, sizeof(aad),
-                                    plain, inner_len,
+                                    &tx[11], inner_len,
                                     &tx[11],
                                     &tx[11U + inner_len]);
 
@@ -390,6 +389,7 @@ int main() {
 
     static lower_sec_session_t usb_sec_sess{};
     uint32_t usb_sec_rx_seq  = 0U;
+    uint32_t pc_fifo_cursor  = 0U;
 
     /* Non-blocking waiter for ESP32 OTA commands bridged over I2C */
     uint8_t  esp_wait_cmd     = 0U;
@@ -469,6 +469,10 @@ int main() {
                                 lower_sec_derive_session(&usb_sec_sess, kUsbMasterKey, salt);
                                 usb_sec_rx_seq = 0U;
                                 esp_wait_cmd = 0U;
+                                {
+                                    IrqGuard lock;
+                                    pc_fifo_cursor = app.fifoHeadIndex();
+                                }
 
                                 uint8_t resp[KS_USB_HELLO_RESP_LEN];
                                 resp[0] = KS_ST_OK;
@@ -655,6 +659,73 @@ int main() {
                                             resp[7] = part_idx;
                                             usbSendSecResp(usb_sec_sess, ota_seq, sec_seq,
                                                            icmd, resp, sizeof(resp));
+                                        } else if (icmd == KS_CMD_LIVE_SNAPSHOT) {
+                                            uint8_t snap[160];
+                                            size_t slen = 0U;
+                                            {
+                                                IrqGuard lock;
+                                                slen = app.pcBuildLiveSnapshot(snap, sizeof(snap), now);
+                                            }
+                                            usbSendSecResp(usb_sec_sess, ota_seq, sec_seq,
+                                                           icmd, snap, static_cast<uint16_t>(slen));
+                                        } else if (icmd == KS_CMD_LIVE_POINTS) {
+                                            uint8_t pts[392];
+                                            size_t plen_out = 0U;
+                                            {
+                                                IrqGuard lock;
+                                                plen_out = app.pcPeekPoints(pc_fifo_cursor, pts, sizeof(pts), 48U);
+                                            }
+                                            usbSendSecResp(usb_sec_sess, ota_seq, sec_seq,
+                                                           icmd, pts, static_cast<uint16_t>(plen_out));
+                                        } else if (icmd == KS_CMD_UI_CONTROL) {
+                                            if (iplen < 8U) {
+                                                usbSendSecStatus(usb_sec_sess, ota_seq, sec_seq,
+                                                                 icmd, KS_ST_ERR_PARAM);
+                                            } else {
+                                                const uint8_t ckind = ipl[0];
+                                                const uint8_t wm = ipl[1];
+                                                const uint16_t n1 = ks_rd_u16_le(&ipl[2]);
+                                                const uint16_t nt = ks_rd_u16_le(&ipl[4]);
+                                                const uint16_t pm = ks_rd_u16_le(&ipl[6]);
+                                                uint16_t out_seq = 0U;
+                                                uint8_t out_flags = 0U, out_pwr = 0U, out_ctrl = 0U;
+                                                bool ok = false;
+                                                {
+                                                    IrqGuard lock;
+                                                    ok = app.pcApplyUiControl(ckind, wm, n1, nt, pm,
+                                                                              out_seq, out_flags,
+                                                                              out_pwr, out_ctrl);
+                                                    if (ok && (ckind == KS_UI_CMD_START_ACQ)) {
+                                                        pc_fifo_cursor = app.fifoHeadIndex();
+                                                    }
+                                                }
+                                                if (!ok) {
+                                                    usbSendSecStatus(usb_sec_sess, ota_seq, sec_seq,
+                                                                     icmd, KS_ST_ERR_STATE);
+                                                } else {
+                                                    uint8_t resp[6];
+                                                    resp[0] = KS_ST_OK;
+                                                    ks_wr_u16_le(&resp[1], out_seq);
+                                                    resp[3] = out_flags;
+                                                    resp[4] = out_pwr;
+                                                    resp[5] = out_ctrl;
+                                                    usbSendSecResp(usb_sec_sess, ota_seq, sec_seq,
+                                                                   icmd, resp, sizeof(resp));
+                                                }
+                                            }
+                                        } else if (icmd == KS_CMD_STC_P2) {
+                                            if (iplen < 2U) {
+                                                usbSendSecStatus(usb_sec_sess, ota_seq, sec_seq,
+                                                                 icmd, KS_ST_ERR_PARAM);
+                                            } else {
+                                                uint8_t resp[7];
+                                                {
+                                                    IrqGuard lock;
+                                                    app.pcHandleStcP2(ipl[0], ipl[1], resp);
+                                                }
+                                                usbSendSecResp(usb_sec_sess, ota_seq, sec_seq,
+                                                               icmd, resp, sizeof(resp));
+                                            }
                                         } else {
                                             usbSendSecStatus(usb_sec_sess, ota_seq, sec_seq,
                                                              icmd, KS_ST_ERR_UNSUP);

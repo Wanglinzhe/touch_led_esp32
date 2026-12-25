@@ -1,0 +1,969 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>凯上调试盒上位机 - KS Photonics Studio</title>
+<style>
+:root{
+  --win-bg:#EDF4C8;--card-bg:#F4F9D8;--panel:#F8FBE2;--border:#9CA854;
+  --hdr-top:#D5DF66;--hdr-bot:#E7EE98;--menu-bg:#F3F3EE;--toolbar-bg:#EAEAE2;
+  --status-bg:#E6EC96;--text:#161A10;--sub:#2B331C;--muted:#4B5536;
+  --pos-green:#006E12;--ok:#168A4E;--blue:#2074D4;--red:#D92B2B;--amber:#D97706;--yellow:#EAB308;
+  --btn-off:#E8ECD0;--font:"Microsoft YaHei UI","Segoe UI",sans-serif;--mono:"Consolas","JetBrains Mono",monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0;user-select:none}
+html,body{height:100%;background:var(--win-bg);color:var(--text);font-family:var(--font);font-size:13px;overflow:hidden}
+body{display:flex;flex-direction:column}
+button,select,input{font-family:inherit;font-size:12px}
+
+.topbar{
+  display:flex;align-items:center;gap:8px;padding:6px 10px;
+  background:linear-gradient(180deg,#F9FAF4,#E6E8DE);border-bottom:1px solid #B5B9A8;min-height:46px;flex-wrap:wrap;
+}
+.brand{display:flex;align-items:center;gap:8px;padding-right:10px;border-right:1px solid #C2C7B4;margin-right:2px}
+.brand-title{font-size:16px;font-weight:700;color:#11366C;letter-spacing:.5px}
+.ctrl-group{display:flex;align-items:center;gap:5px}
+select,input[type="text"],input[type="password"]{
+  height:28px;padding:0 8px;border:1px solid #9FA58F;border-radius:4px;background:#fff;color:var(--text);outline:none;user-select:text;
+}
+.btn{
+  height:28px;padding:0 11px;border:1px solid #7C8758;border-radius:4px;
+  background:linear-gradient(180deg,#F7F9EC,#DFE5C5);color:var(--text);font-weight:600;cursor:pointer;
+}
+.btn:hover{filter:brightness(0.96)}
+.btn:active{transform:translateY(1px)}
+.btn:disabled{opacity:.48;cursor:not-allowed;transform:none}
+.btn-green{background:linear-gradient(180deg,#20A560,#147A43);border-color:#0F5E34;color:#fff}
+.btn-red{background:linear-gradient(180deg,#E44141,#B82222);border-color:#8E1616;color:#fff}
+.btn-blue{background:linear-gradient(180deg,#3085E8,#1D5FB5);border-color:#15488A;color:#fff}
+.btn-amber{background:linear-gradient(180deg,#E99118,#C46C04);border-color:#965000;color:#fff}
+.btn-gray{background:linear-gradient(180deg,#8A9385,#616A5D);border-color:#4A5247;color:#fff}
+
+.pill{
+  display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:999px;
+  background:#E5E9D6;border:1px solid #B0B796;font-size:11.5px;font-weight:600;color:var(--sub);white-space:nowrap;
+}
+.pill.ok{background:#DCF5E3;border-color:#49B66B;color:#0A5C26}
+.pill.err{background:#FDE2E2;border-color:#DF6666;color:#991B1B}
+.pill.sec{background:#E0EEFF;border-color:#5A95DD;color:#11448A}
+.pill.warn{background:#FEF3C7;border-color:#D97706;color:#92400E}
+.spacer{flex:1}
+
+.main{flex:1;position:relative;overflow:hidden;padding:8px}
+.page{position:absolute;inset:8px;display:flex;flex-direction:column;gap:8px}
+.hidden{display:none!important}
+
+.card{
+  background:var(--card-bg);border:1px solid var(--border);border-radius:4px;overflow:hidden;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.7);
+}
+.card-hdr{
+  display:flex;align-items:center;justify-content:space-between;padding:4px 10px;min-height:27px;
+  background:linear-gradient(180deg,var(--hdr-top),var(--hdr-bot));border-bottom:1px solid var(--border);
+  font-size:12px;font-weight:700;color:var(--text);
+}
+
+/* Setup Page */
+.setup-wrap{flex:1;display:flex;flex-direction:column;gap:12px;max-width:1120px;width:100%;margin:6px auto 0}
+.mode-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.mode-card{
+  padding:18px 22px;border-radius:6px;border:2px solid #9FA874;background:var(--panel);
+  cursor:pointer;display:flex;align-items:center;justify-content:space-between;transition:.12s;
+}
+.mode-card.active{border-color:#168A4E;background:#E2F4DF;box-shadow:0 0 0 2px rgba(22,138,78,.15)}
+.mode-name{font-size:24px;font-weight:700;color:#152212}
+.mode-sub{font-size:13px;color:var(--muted);margin-top:4px}
+.mode-badge{padding:5px 12px;border-radius:4px;font-weight:700;font-size:12px;background:#D6DCC4;color:#2E3622}
+.mode-card.active .mode-badge{background:#168A4E;color:#fff}
+
+.preset-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:10px;padding:14px}
+.preset-btn{
+  height:52px;border:1px solid #9CA854;border-radius:5px;background:#F9FCE8;
+  font-size:15px;font-weight:700;color:#1E2A14;cursor:pointer;
+}
+.preset-btn.active{background:#168A4E;border-color:#0F5E34;color:#fff}
+.setup-footer{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 18px;
+  background:var(--status-bg);border:1px solid var(--border);border-radius:5px;
+}
+
+/* Debug Page */
+.debug-grid{flex:1;display:grid;grid-template-columns:minmax(480px,1.08fr) minmax(460px,1fr);gap:8px;min-height:0}
+.left-col,.right-col{display:flex;flex-direction:column;gap:8px;min-height:0}
+.plot-card{flex:1;display:flex;flex-direction:column;min-height:0}
+.plot-body{flex:1;display:flex;align-items:center;justify-content:center;padding:8px;background:var(--panel);min-height:0;position:relative}
+#lissCanvas{background:#FFFFFF;border:1px solid #8A9652;box-shadow:inset 0 0 0 1px #E6ECBE;max-width:100%;max-height:100%}
+.strip-card{height:126px;display:flex;flex-direction:column}
+.strip-body{flex:1;padding:4px 8px 6px;background:var(--panel);min-height:0}
+#stripCanvas{width:100%;height:100%;display:block;background:#FFFFFF;border:1px solid #8A9652}
+
+.enc-card{padding:10px 14px;display:flex;flex-direction:column;gap:8px;background:var(--panel)}
+.enc-top{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.pos-value{font-family:var(--mono);font-size:44px;font-weight:700;color:var(--pos-green);letter-spacing:1px;line-height:1.05}
+.pos-sub{font-family:var(--mono);font-size:13px;color:var(--sub)}
+.z-badge{
+  display:flex;align-items:center;gap:8px;padding:6px 12px;border-radius:5px;
+  border:1px solid #9AA47A;background:#ECEFE2;font-weight:700;min-width:130px;justify-content:center;
+}
+.z-led{width:16px;height:16px;border-radius:50%;background:#A6ACA0;border:2px solid #555D4F;box-shadow:inset 0 1px 2px rgba(0,0,0,.3)}
+.z-badge.lit{background:#D9F9DE;border-color:#1FA44B;color:#0A5C26}
+.z-badge.lit .z-led{background:#1AE04C;border-color:#0D7B2B;box-shadow:0 0 10px rgba(26,224,76,.85)}
+.dir-badge{padding:5px 14px;border-radius:4px;font-weight:700;font-size:14px;background:#DFE4CF;color:#3E482C;min-width:84px;text-align:center}
+.dir-badge.fwd{background:#D7F5DF;color:#006E12;border:1px solid #2CA84E}
+.dir-badge.rev{background:#E0EEFF;color:#0B4BA3;border:1px solid #3B82F6}
+
+.bars-card{flex:1;display:flex;flex-direction:column;min-height:0}
+.bars-body{flex:1;padding:12px 14px;background:var(--panel);display:flex;flex-direction:column;justify-content:space-between;gap:8px;min-height:0}
+.bar-row{display:grid;grid-template-columns:56px 1fr 122px;align-items:center;gap:10px}
+.bar-name{font-size:14px;font-weight:700;color:#1D2614}
+.bar-track{position:relative;height:22px;background:#FFFFFF;border:1.5px solid #222;border-radius:2px;overflow:hidden}
+.bar-fill{position:absolute;top:0;bottom:0;left:0;background:#22B048;transition:width .06s linear,left .06s linear}
+.bar-center{position:absolute;top:0;bottom:0;left:50%;width:1px;background:#444;opacity:.6;pointer-events:none}
+.bar-val{font-family:var(--mono);font-size:14px;font-weight:700;color:#151D0F;text-align:right;white-space:nowrap}
+.bars-summary{display:flex;align-items:center;justify-content:space-between;padding-top:6px;border-top:1px dashed #B5BF83;font-family:var(--mono);font-size:12.5px;color:var(--sub)}
+
+.toolbar{
+  display:flex;align-items:center;gap:8px;padding:6px 10px;
+  background:var(--toolbar-bg);border-top:1px solid #B5B9A8;flex-wrap:wrap;
+}
+.statusbar{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;padding:4px 12px;
+  background:var(--status-bg);border-top:1px solid var(--border);font-family:var(--mono);font-size:11.5px;color:var(--sub);
+}
+
+/* Modals */
+.modal-backdrop{
+  position:fixed;inset:0;background:rgba(20,28,12,.45);display:flex;align-items:center;justify-content:center;z-index:100;
+}
+.modal{
+  width:680px;max-width:94vw;background:var(--panel);border:2px solid var(--border);border-radius:6px;
+  box-shadow:0 18px 48px rgba(0,0,0,.35);overflow:hidden;
+}
+.modal-body{padding:16px;display:flex;flex-direction:column;gap:12px}
+.p2-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.p2-btn{height:58px;border-radius:5px;border:1px solid #8A9652;background:#E8ECD0;font-weight:700;cursor:pointer;line-height:1.35}
+.p2-btn.active{background:#168A4E;border-color:#0F5E34;color:#fff}
+.ota-box{background:#FFFFFF;border:1px solid #B8C094;border-radius:5px;padding:12px;display:flex;flex-direction:column;gap:8px}
+.progress-track{height:22px;background:#fff;border:1px solid #222;border-radius:3px;overflow:hidden;position:relative}
+.progress-fill{height:100%;width:0%;background:linear-gradient(90deg,#1EA84B,#2DD463);transition:width .12s linear}
+.progress-txt{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-family:var(--mono);font-size:12px;font-weight:700;color:#111}
+.log-box{
+  height:140px;overflow:auto;background:#10150E;color:#C8F4BE;font-family:var(--mono);font-size:11.5px;
+  padding:8px;border-radius:4px;white-space:pre-wrap;user-select:text;
+}
+.qual-badge{padding:2px 8px;border-radius:3px;font-size:11px;font-weight:700;background:#D7DCE0;color:#222}
+.qual-OK{background:#1E9E46;color:#fff}
+.qual-USABLE{background:#2074D4;color:#fff}
+.qual-WEAK{background:#D97706;color:#fff}
+.qual-CLIP{background:#D92B2B;color:#fff}
+.qual-LOST{background:#666D62;color:#fff}
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="brand">
+    <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true">
+      <rect x="1" y="1" width="30" height="30" rx="6" fill="#0B3B82"/>
+      <path d="M8 7h4v8l8-8h5l-9 9 9 9h-5l-8-8v8H8V7z" fill="#FFFFFF"/>
+      <circle cx="24" cy="8" r="2.6" fill="#32D74B"/>
+    </svg>
+    <div class="brand-title">凯上调试盒</div>
+  </div>
+  <div class="ctrl-group">
+    <select id="portSelect" style="width:105px"></select>
+    <button class="btn" onclick="refreshPorts()">刷新</button>
+    <button id="btnConn" class="btn btn-green" onclick="toggleConnect()">连接设备</button>
+  </div>
+  <span id="pillSec" class="pill">未连接</span>
+  <span id="pillStm" class="pill">STM32: --</span>
+  <span id="pillEsp" class="pill">ESP32: --</span>
+  <span id="pillPwr" class="pill">5V: --</span>
+  <span id="pillSync" class="pill">双向同步: 就绪</span>
+  <div class="spacer"></div>
+  <button class="btn btn-amber" onclick="openPinModal()">STC P2</button>
+  <button class="btn btn-blue" onclick="openOtaModal()">固件更新</button>
+</div>
+
+<div class="main">
+  <!-- Setup Page -->
+  <div id="setupPage" class="page">
+    <div class="setup-wrap">
+      <div class="card">
+        <div class="card-hdr">
+          <span>读数头类型选择（与 ESP32 屏幕实时双向同步）</span>
+          <span id="setupPowerNote" style="color:#006E12">DB15 供电：已关闭（防倒灌隔离中）</span>
+        </div>
+        <div style="padding:14px" class="mode-grid">
+          <div id="card1Vpp" class="mode-card active" onclick="selectMode(false)">
+            <div>
+              <div class="mode-name">1Vpp 读数头</div>
+              <div class="mode-sub">A000 正余弦差分信号（J1 接口）</div>
+            </div>
+            <span id="badge1Vpp" class="mode-badge">已选中</span>
+          </div>
+          <div id="cardTtl" class="mode-card" onclick="selectMode(true)">
+            <div>
+              <div class="mode-name">TTL 读数头</div>
+              <div class="mode-sub">KS20-N 方波与 STC32 幅值（J2 接口）</div>
+            </div>
+            <span id="badgeTtl" class="mode-badge">点击选择</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hdr">
+          <span id="paramTitle">1Vpp 细分倍数选择（栅距 20 μm）</span>
+          <button id="btnCalOut" class="btn btn-green" onclick="toggleCalOut()">CalOut: ON</button>
+        </div>
+        <div id="presetGrid" class="preset-grid"></div>
+      </div>
+
+      <div class="setup-footer">
+        <div id="setupSummary" style="font-size:15px;font-weight:700;color:#1A2810">1Vpp · 细分 N=256 · 分辨率 78.125 nm · CalOut ON</div>
+        <button id="btnEnterDebug" class="btn btn-green" style="height:40px;padding:0 26px;font-size:15px" onclick="sendUi('ENTER_DEBUG')">Confirm &amp; Enter Debug（同步进入）</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Debug Page -->
+  <div id="debugPage" class="page hidden">
+    <div class="debug-grid">
+      <div class="left-col">
+        <div class="card plot-card">
+          <div class="card-hdr">
+            <span id="plotHdr">Lissajous 1:1 (±1.5 V)</span>
+            <span id="plotPersist">余辉 500 ms</span>
+          </div>
+          <div class="plot-body" id="plotBody">
+            <canvas id="lissCanvas" width="380" height="380"></canvas>
+          </div>
+        </div>
+        <div class="card strip-card">
+          <div class="card-hdr">
+            <span id="stripHdr">Raw Signal Monitor</span>
+            <span id="stripInfo" style="font-family:var(--mono);font-weight:600">--</span>
+          </div>
+          <div class="strip-body">
+            <canvas id="stripCanvas" width="600" height="90"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <div class="right-col">
+        <div class="card">
+          <div class="card-hdr">
+            <span id="encTitle">Position / Zero Reference</span>
+            <span id="encModeBadge" style="font-family:var(--mono)">1Vpp</span>
+          </div>
+          <div class="enc-card">
+            <div class="enc-top">
+              <div>
+                <div id="posVal" class="pos-value">+0.0000 mm</div>
+                <div id="posSub" class="pos-sub">0 cnt · cyc=0</div>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:8px;align-items:flex-end">
+                <div id="dirBadge" class="dir-badge">STOP</div>
+                <div id="zBadge" class="z-badge"><span class="z-led"></span><span id="zText">Z #0</span></div>
+              </div>
+            </div>
+            <div id="zInfo" class="pos-sub">零位参考：等待触发（收到零位信号后绿灯亮 0.5 s）</div>
+          </div>
+        </div>
+
+        <div class="card bars-card">
+          <div class="card-hdr">
+            <span id="ampTitle">Signal Evaluation (ATS)</span>
+            <span id="qualBadge" class="qual-badge qual-LOST">LOST</span>
+          </div>
+          <div class="bars-body">
+            <div class="bar-row"><div class="bar-name" id="bn0">R</div><div class="bar-track"><div id="bf0" class="bar-fill"></div></div><div class="bar-val" id="bv0">--</div></div>
+            <div class="bar-row"><div class="bar-name" id="bn1">Sin</div><div class="bar-track"><div id="bf1" class="bar-fill"></div></div><div class="bar-val" id="bv1">--</div></div>
+            <div class="bar-row"><div class="bar-name" id="bn2">Cos</div><div class="bar-track"><div id="bf2" class="bar-fill"></div></div><div class="bar-val" id="bv2">--</div></div>
+            <div class="bar-row"><div class="bar-name" id="bn3">PHA</div><div class="bar-track"><div class="bar-center"></div><div id="bf3" class="bar-fill"></div></div><div class="bar-val" id="bv3">--</div></div>
+            <div class="bar-row"><div class="bar-name" id="bn4">TVA</div><div class="bar-track"><div class="bar-center"></div><div id="bf4" class="bar-fill"></div></div><div class="bar-val" id="bv4">--</div></div>
+            <div class="bar-row"><div class="bar-name" id="bn5">TVB</div><div class="bar-track"><div class="bar-center"></div><div id="bf5" class="bar-fill"></div></div><div class="bar-val" id="bv5">--</div></div>
+            <div class="bars-summary">
+              <span id="ampSumLeft">Rmin/Rmax: -- / -- mV</span>
+              <span id="ampSumRight">Cfg: --</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toolbar">
+  <button id="tbSetup" class="btn" onclick="sendUi('EXIT_DEBUG')">&lt; Setup（断电返回）</button>
+  <button id="tbStart" class="btn btn-green" onclick="onStart()">Start</button>
+  <button id="tbStop" class="btn btn-red" onclick="sendUi('STOP_ACQ')">Stop</button>
+  <button class="btn" onclick="sendUi('ZERO_POS')">Zero</button>
+  <button class="btn" onclick="onResetAmp()">Rst Amp</button>
+  <button id="tbCapture" class="btn btn-amber" onclick="onCapture5s()">Capture 5s</button>
+  <button class="btn" onclick="clearPlot()">Clear</button>
+  <div class="spacer"></div>
+  <button class="btn" onclick="openPinModal()">STC32 P2 (8848)</button>
+  <button class="btn btn-blue" onclick="openOtaModal()">在线固件更新</button>
+</div>
+
+<div class="statusbar">
+  <span id="stLeft">等待连接 STM32 USB 2.0 CDC (COM22)...</span>
+  <span id="stRight">RFC 8439 ChaCha20-Poly1305 AEAD · PC ↔ STM32 ↔ ESP32</span>
+</div>
+
+<!-- PIN Modal -->
+<div id="pinModal" class="modal-backdrop hidden">
+  <div class="modal" style="width:360px">
+    <div class="card-hdr"><span>STC32 工厂调试解锁</span><button class="btn" style="height:22px;padding:0 8px" onclick="closeModal('pinModal')">关闭</button></div>
+    <div class="modal-body">
+      <div>请输入 4 位调试密码（默认 8848）：</div>
+      <input id="pinInput" type="password" maxlength="8" placeholder="PIN" onkeydown="if(event.key==='Enter')verifyPin()">
+      <div id="pinErr" style="color:var(--red);font-size:12px;min-height:16px"></div>
+      <div style="display:flex;justify-content:flex-end;gap:8px">
+        <button class="btn" onclick="closeModal('pinModal')">取消</button>
+        <button class="btn btn-green" onclick="verifyPin()">解锁进入</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- STC32 P2 Modal -->
+<div id="p2Modal" class="modal-backdrop hidden">
+  <div class="modal">
+    <div class="card-hdr"><span>STC32 P2.4–P2.7 工厂调试</span><span id="p2Status" style="font-family:var(--mono)">未查询</span></div>
+    <div class="modal-body">
+      <div class="ota-box">
+        <div style="font-weight:700">A/B 相模拟幅值（P2.4 = SWL1, P2.5 = SWL2）</div>
+        <div class="p2-grid">
+          <button id="p2x10" class="p2-btn" onclick="setP2Swl(3)">×1.0<br>SWL1=H, SWL2=H</button>
+          <button id="p2x18" class="p2-btn" onclick="setP2Swl(1)">×1.8（默认）<br>SWL1=H, SWL2=L</button>
+          <button id="p2apc" class="p2-btn" onclick="setP2Swl(2)">APC<br>SWL1=L, SWL2=H</button>
+        </div>
+      </div>
+      <div class="ota-box" style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+        <div>
+          <div style="font-weight:700;margin-bottom:6px">Q 信号有效电平（P2.6）</div>
+          <div style="display:flex;gap:8px">
+            <button id="p2qHi" class="p2-btn" style="flex:1;height:40px" onclick="setP2Bit(2,true)">高电平有效 (1)</button>
+            <button id="p2qLo" class="p2-btn" style="flex:1;height:40px" onclick="setP2Bit(2,false)">低电平有效 (0)</button>
+          </div>
+        </div>
+        <div>
+          <div style="font-weight:700;margin-bottom:6px">P 信号有效电平（P2.7）</div>
+          <div style="display:flex;gap:8px">
+            <button id="p2pHi" class="p2-btn" style="flex:1;height:40px" onclick="setP2Bit(3,true)">高电平有效 (1)</button>
+            <button id="p2pLo" class="p2-btn" style="flex:1;height:40px" onclick="setP2Bit(3,false)">低电平有效 (0)</button>
+          </div>
+        </div>
+      </div>
+      <div id="p2Summary" style="font-family:var(--mono);font-size:12px;color:var(--sub)">mask=0x0D</div>
+      <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
+        <div style="display:flex;gap:8px">
+          <button class="btn btn-blue" onclick="sendP2('QUERY')">刷新读取</button>
+          <button class="btn btn-amber" onclick="sendP2('RESET')">恢复默认</button>
+          <button class="btn btn-green" onclick="sendP2('SAVE')">保存到 EEPROM</button>
+        </div>
+        <button class="btn btn-gray" onclick="closeModal('p2Modal')">关闭并锁定</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Firmware OTA Modal -->
+<div id="otaModal" class="modal-backdrop hidden">
+  <div class="modal">
+    <div class="card-hdr"><span>在线固件更新（仅经 STM32 加密 USB 2.0 CDC）</span><button class="btn" style="height:22px;padding:0 8px" onclick="closeModal('otaModal')">关闭</button></div>
+    <div class="modal-body">
+      <div class="ota-box">
+        <div style="display:grid;grid-template-columns:130px 1fr 120px;gap:8px;align-items:center">
+          <label><b>升级模式：</b></label>
+          <select id="otaMode" onchange="onOtaModeChange()">
+            <option value="stm32">STM32G431 固件 (.bin)</option>
+            <option value="esp32">ESP32-S3 固件 (.bin，经加密 I2C 双分区 OTA)</option>
+            <option value="pkg">双芯片升级包 (.kspkg，先 ESP32 后 STM32)</option>
+          </select>
+          <input id="otaFwVer" type="text" value="0x2B" placeholder="FW版本 e.g. 0x2B">
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;margin-top:4px">
+          <input id="otaFile" type="file" accept=".bin,.kspkg" style="flex:1">
+          <button id="btnStartOta" class="btn btn-green" onclick="startOta()">开始加密升级</button>
+        </div>
+      </div>
+
+      <div class="ota-box">
+        <div style="font-weight:700">打包双芯片 .kspkg 升级包</div>
+        <div style="display:grid;grid-template-columns:1fr 90px;gap:6px;align-items:center">
+          <input id="packStmFile" type="file" accept=".bin">
+          <input id="packStmVer" type="text" value="0x2B" placeholder="STM FW">
+          <input id="packEspFile" type="file" accept=".bin">
+          <input id="packEspVer" type="text" value="0x11" placeholder="ESP FW">
+        </div>
+        <div style="display:flex;justify-content:flex-end">
+          <button class="btn btn-blue" onclick="packBundle()">生成并下载 .kspkg</button>
+        </div>
+      </div>
+
+      <div class="progress-track">
+        <div id="otaFill" class="progress-fill"></div>
+        <div id="otaPct" class="progress-txt">0% - 空闲</div>
+      </div>
+      <div id="otaLogs" class="log-box">就绪。所有升级流量均经 ChaCha20-Poly1305 AEAD 加密校验。</div>
+    </div>
+  </div>
+</div>
+
+<script>
+const INTERP_1VPP = [4,10,20,40,100,200,256,400,1000,1024,2000,4096];
+const INTERP_TTL  = [5,10,25,50,100,250,500,1000,2500,5000,20000];
+const TTL_CODES   = ["T0020","T0040","T0100","T0200","T0400","T1000","T2000","T4000","T10KD","T20KD","T80KD"];
+const MODE_TTL = 1, MODE_CAL_OUT = 2, TV_INVALID = 0xFFFF;
+const ENC_FLAG_J1_Z_LVL=1, ENC_FLAG_J2_Z_LVL=2, ENC_FLAG_J1_Z_LATCH=4, ENC_FLAG_J2_Z_LATCH=8;
+
+let state = {
+  connected:false, debugEntered:false, acquiring:false,
+  workMode: MODE_CAL_OUT, interp1vpp:256, interpTtl:5, pitchNm:20000,
+  pointSeq:0, lastSyncSeq:-1, p2Mask:0x0D, otaPoll:null,
+  zFlashUntil:0, prevJ1Z:0, prevJ2Z:0, zPrimed:false,
+  heldTva:TV_INVALID, heldTvb:TV_INVALID,
+  dots:[], capturedDots:[], captureActive:false, captureEnd:0,
+  sinHist:[], cosHist:[], lastSnap:null,
+};
+
+function fmtResNm(nm){
+  if(nm>=1000){const u=nm/1000; return (Math.abs(u-Math.round(u))<1e-3?Math.round(u):+u.toFixed(3))+" um";}
+  return (Math.abs(nm-Math.round(nm))<1e-3?Math.round(nm):+nm.toFixed(2))+" nm";
+}
+
+function renderPresets(){
+  const isTtl = (state.workMode & MODE_TTL) !== 0;
+  const g = document.getElementById("presetGrid");
+  g.innerHTML = "";
+  document.getElementById("paramTitle").textContent = isTtl ? "TTL 分辨率选择（KS20-N）" : "1Vpp 细分倍数选择（栅距 20 μm）";
+  document.getElementById("btnCalOut").classList.toggle("hidden", isTtl);
+  const calOn = (state.workMode & MODE_CAL_OUT) !== 0;
+  const calBtn = document.getElementById("btnCalOut");
+  calBtn.textContent = calOn ? "CalOut: ON" : "CalOut: OFF";
+  calBtn.className = "btn " + (calOn ? "btn-green" : "btn-gray");
+
+  document.getElementById("card1Vpp").classList.toggle("active", !isTtl);
+  document.getElementById("cardTtl").classList.toggle("active", isTtl);
+  document.getElementById("badge1Vpp").textContent = !isTtl ? "已选中" : "点击选择";
+  document.getElementById("badgeTtl").textContent = isTtl ? "已选中" : "点击选择";
+
+  if(isTtl){
+    INTERP_TTL.forEach((n,i)=>{
+      const res = state.pitchNm / 4 / n;
+      const b = document.createElement("button");
+      b.className = "preset-btn" + (state.interpTtl===n ? " active" : "");
+      b.textContent = fmtResNm(res);
+      b.onclick = ()=>{ state.interpTtl = n; renderPresets(); if(state.connected && !state.acquiring) sendUi("SELECT_SETUP"); };
+      g.appendChild(b);
+    });
+    document.getElementById("setupSummary").textContent = `TTL · 分辨率 ${fmtResNm(state.pitchNm/4/state.interpTtl)}`;
+  } else {
+    INTERP_1VPP.forEach(n=>{
+      const b = document.createElement("button");
+      b.className = "preset-btn" + (state.interp1vpp===n ? " active" : "");
+      b.textContent = `${n}`;
+      b.onclick = ()=>{ state.interp1vpp = n; renderPresets(); if(state.connected && !state.acquiring) sendUi("SELECT_SETUP"); };
+      g.appendChild(b);
+    });
+    document.getElementById("setupSummary").textContent =
+      `1Vpp · 细分 N=${state.interp1vpp} · 分辨率 ${fmtResNm(state.pitchNm/state.interp1vpp)} · CalOut ${calOn?"ON":"OFF"}`;
+  }
+}
+
+function selectMode(ttl){
+  if(state.acquiring) return;
+  if(ttl) state.workMode |= MODE_TTL; else state.workMode &= ~MODE_TTL;
+  renderPresets();
+  if(state.connected) sendUi("SELECT_SETUP");
+}
+function toggleCalOut(){
+  if(state.acquiring) return;
+  state.workMode ^= MODE_CAL_OUT;
+  renderPresets();
+  if(state.connected) sendUi("SELECT_SETUP");
+}
+
+function applyPageVisibility(){
+  document.getElementById("setupPage").classList.toggle("hidden", state.debugEntered);
+  document.getElementById("debugPage").classList.toggle("hidden", !state.debugEntered);
+  document.getElementById("tbSetup").disabled = !state.debugEntered;
+  document.getElementById("tbStart").disabled = !state.debugEntered || state.acquiring;
+  document.getElementById("tbStop").disabled = !state.debugEntered || !state.acquiring;
+}
+
+async function api(path, opts={}){
+  const r = await fetch(path, opts);
+  const j = await r.json();
+  if(!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  return j;
+}
+
+async function refreshPorts(){
+  try{
+    const d = await api("/api/ports");
+    const sel = document.getElementById("portSelect");
+    const cur = sel.value;
+    sel.innerHTML = "";
+    d.ports.forEach(p=>{
+      const o = document.createElement("option");
+      o.value = p.port; o.textContent = p.port;
+      sel.appendChild(o);
+    });
+    if(cur && [...sel.options].some(o=>o.value===cur)) sel.value = cur;
+  }catch(e){ console.error(e); }
+}
+
+async function toggleConnect(){
+  const btn = document.getElementById("btnConn");
+  try{
+    if(state.connected){
+      await api("/api/disconnect",{method:"POST",body:"{}"});
+      state.connected = false;
+      btn.textContent = "连接设备"; btn.className = "btn btn-green";
+      return;
+    }
+    const port = document.getElementById("portSelect").value;
+    if(!port) return alert("请选择 COM 口");
+    btn.disabled = true; btn.textContent = "连接中...";
+    await api("/api/connect",{method:"POST",body:JSON.stringify({port})});
+    state.connected = true; state.pointSeq = 0; state.dots = [];
+    btn.textContent = "断开连接"; btn.className = "btn btn-red";
+  }catch(e){
+    alert("连接失败: "+e.message);
+    btn.textContent = "连接设备"; btn.className = "btn btn-green";
+  }finally{ btn.disabled = false; }
+}
+
+async function sendUi(cmd){
+  if(!state.connected){ if(cmd==="ENTER_DEBUG") alert("请先连接 STM32 USB 2.0 串口（如 COM22）"); return; }
+  try{
+    await api("/api/ui",{method:"POST",body:JSON.stringify({
+      cmd, work_mode:state.workMode, interp_1vpp:state.interp1vpp,
+      interp_ttl:state.interpTtl, pitch_nm:state.pitchNm
+    })});
+    if(cmd==="ENTER_DEBUG"){ state.debugEntered = true; state.dots = []; state.heldTva=TV_INVALID; state.heldTvb=TV_INVALID; }
+    if(cmd==="START_ACQ"){ state.debugEntered = true; state.acquiring = true; state.dots = []; state.pointSeq = 0; }
+    if(cmd==="STOP_ACQ"){ state.acquiring = false; state.captureActive = false; }
+    if(cmd==="EXIT_DEBUG"){ state.debugEntered = false; state.acquiring = false; state.captureActive = false; state.capturedDots = []; state.heldTva=TV_INVALID; state.heldTvb=TV_INVALID; }
+    applyPageVisibility();
+  }catch(e){ alert("操作失败: "+e.message); }
+}
+function onStart(){ sendUi("START_ACQ"); }
+function onResetAmp(){ state.heldTva=TV_INVALID; state.heldTvb=TV_INVALID; clearPlot(); sendUi("RST_AMP"); }
+function clearPlot(){ state.dots=[]; state.capturedDots=[]; state.captureActive=false; document.getElementById("tbCapture").textContent="Capture 5s"; }
+function onCapture5s(){
+  if(!state.acquiring) return;
+  state.capturedDots = [];
+  state.captureActive = true;
+  state.captureEnd = performance.now() + 5000;
+}
+
+function setBar(i, frac, color, text, bipolar=false){
+  const el = document.getElementById("bf"+i);
+  const f = Math.max(0, Math.min(1, frac));
+  if(bipolar){
+    const w = Math.abs(f - 0.5) * 100;
+    const left = Math.min(f, 0.5) * 100;
+    el.style.left = left + "%"; el.style.width = w + "%";
+  }else{
+    el.style.left = "0%"; el.style.width = (f*100) + "%";
+  }
+  el.style.background = color;
+  document.getElementById("bv"+i).textContent = text;
+}
+
+function updateTelemetry(snap){
+  const t = snap.telem, enc = snap.encoder, tw = snap.ttl_wave;
+  const isTtl = snap.is_ttl;
+  document.getElementById("encModeBadge").textContent = isTtl ? "TTL (KS20-N)" : "1Vpp (A000)";
+  document.getElementById("plotPersist").textContent = isTtl ? "余辉 250 ms" : "余辉 500 ms";
+  document.getElementById("plotHdr").textContent = isTtl ? "TTL Lissajous 1:1 (±1.5 V)" : "1Vpp Lissajous 1:1 (±1.5 V)";
+
+  // Displacement
+  const nm = t.pos_nm;
+  let posTxt;
+  if(Math.abs(nm) >= 1000000) posTxt = (nm>=0?"+":"") + (nm/1e6).toFixed(4) + " mm";
+  else if(Math.abs(nm) >= 1000) posTxt = (nm>=0?"+":"") + (nm/1e3).toFixed(3) + " um";
+  else posTxt = (nm>=0?"+":"") + nm + " nm";
+  document.getElementById("posVal").textContent = posTxt;
+  document.getElementById("posSub").textContent = isTtl
+    ? `cnt=${t.pos_ttl} · vel=${tw.vel_edges_s} Hz`
+    : `cnt=${t.pos_1vpp} · cyc=${t.cycles_1vpp}`;
+
+  // Direction
+  const dir = isTtl ? t.dir_ttl : t.dir_1vpp;
+  const db = document.getElementById("dirBadge");
+  db.textContent = dir > 0 ? "FWD →" : (dir < 0 ? "← REV" : "STOP");
+  db.className = "dir-badge" + (dir>0?" fwd":(dir<0?" rev":""));
+
+  // Zero LED (bright green 500ms on edge/latch)
+  const j1z = enc.j1_z_count, j2z = enc.j2_index_count;
+  const latch = isTtl ? ((enc.flags & ENC_FLAG_J2_Z_LATCH)!==0) : ((enc.flags & ENC_FLAG_J1_Z_LATCH)!==0);
+  if(state.zPrimed){
+    if(latch || (isTtl ? j2z!==state.prevJ2Z : j1z!==state.prevJ1Z)){
+      state.zFlashUntil = performance.now() + 500;
+    }
+  }
+  state.zPrimed = true; state.prevJ1Z = j1z; state.prevJ2Z = j2z;
+  const lit = performance.now() < state.zFlashUntil;
+  const zb = document.getElementById("zBadge");
+  zb.classList.toggle("lit", lit);
+  document.getElementById("zText").textContent = isTtl ? `Z #${j2z}` : `Z #${j1z}`;
+  document.getElementById("zInfo").textContent = isTtl
+    ? `TTL 零位：计数=${j2z} · 位置=${enc.j2_index_pos} · 电平=${(enc.flags&ENC_FLAG_J2_Z_LVL)?1:0}`
+    : `1Vpp 零位：计数=${j1z} · R=${(enc.j1_z_seq>>>16)} mV · 电平=${(enc.flags&ENC_FLAG_J1_Z_LVL)?1:0}`;
+
+  // Quality badge
+  const q = t.signal_quality;
+  const qb = document.getElementById("qualBadge");
+  let qName="LOST", qCls="qual-LOST";
+  if(q & 4){ qName="CLIP"; qCls="qual-CLIP"; }
+  else if(q & 1){ qName="OK"; qCls="qual-OK"; }
+  else if(q & 64){ qName="USABLE"; qCls="qual-USABLE"; }
+  else if(q & 2){ qName="WEAK"; qCls="qual-WEAK"; }
+  qb.textContent = qName; qb.className = "qual-badge " + qCls;
+
+  // TV hold
+  if(t.tv_a_permille <= 1000) state.heldTva = t.tv_a_permille;
+  if(t.tv_b_permille <= 1000) state.heldTvb = t.tv_b_permille;
+
+  const rDisp = isTtl ? Math.round((t.vpp_avg_mv+1)/2) : t.vpp_avg_mv;
+  const rCol = (q&4)?"#D92B2B":(q&1)?"#22B048":(q&64)?"#2074D4":(q&2)?"#EAB308":"#9BA398";
+  setBar(0, rDisp/1500, rCol, `${(rDisp/1000).toFixed(3)} V`);
+
+  if(isTtl){
+    document.getElementById("bn1").textContent = "Vel";
+    document.getElementById("bn2").textContent = "Rate";
+    setBar(1, Math.min(1, Math.abs(tw.vel_edges_s)/200000), "#2074D4", `${tw.vel_edges_s} Hz`);
+    setBar(2, Math.min(1, t.ttl_edge_rate_hz/200000), "#168A4E", `${t.ttl_edge_rate_hz} Hz`);
+    document.getElementById("ampSumLeft").textContent = `R=${rDisp} mV · Rmin/max: ${Math.round(t.radius_min_mv/2)}/${Math.round(t.radius_max_mv/2)} mV`;
+    document.getElementById("ampSumRight").textContent = `Res=${fmtResNm(snap.pitch_nm/4/snap.interp_ttl)}`;
+  } else {
+    document.getElementById("bn1").textContent = "Sin";
+    document.getElementById("bn2").textContent = "Cos";
+    setBar(1, t.sin_vpp_mv/1500, "#22B048", `${(t.sin_vpp_mv/1000).toFixed(3)} V`);
+    setBar(2, t.cos_vpp_mv/1500, "#2074D4", `${(t.cos_vpp_mv/1000).toFixed(3)} V`);
+    document.getElementById("ampSumLeft").textContent = `Rmin/Rmax: ${t.radius_min_mv} / ${t.radius_max_mv} mV`;
+    document.getElementById("ampSumRight").textContent = `N=${snap.interp_1vpp} · Res=${fmtResNm(snap.pitch_nm/snap.interp_1vpp)}`;
+  }
+
+  // Phase error (bipolar +-30 deg)
+  const phValid = (q & 0x80) !== 0;
+  if(phValid){
+    const deg = t.phase_err_ddeg / 10;
+    const pc = Math.abs(deg)<=2?"#22B048":Math.abs(deg)<=6?"#2074D4":"#D92B2B";
+    setBar(3, 0.5 + (deg/60), pc, `${deg>=0?"+":""}${deg.toFixed(1)}°`, true);
+  } else {
+    setBar(3, 0.5, "#B0B6AA", "N/A", true);
+  }
+
+  // TVA / TVB (center 50%, +-20%)
+  const tva = state.heldTva <= 1000 ? state.heldTva/10 : null;
+  const tvb = state.heldTvb <= 1000 ? state.heldTvb/10 : null;
+  if(tva!==null) setBar(4, 0.5 + (tva-50)/40, Math.abs(tva-50)<=5?"#22B048":"#D97706", `${tva.toFixed(1)}%`, true);
+  else setBar(4, 0.5, "#B0B6AA", "--.-%", true);
+  if(tvb!==null) setBar(5, 0.5 + (tvb-50)/40, Math.abs(tvb-50)<=5?"#22B048":"#D97706", `${tvb.toFixed(1)}%`, true);
+  else setBar(5, 0.5, "#B0B6AA", "--.-%", true);
+
+  // 1Vpp scrolling history for waveform strip
+  if(!isTtl){
+    const ang = t.phase_u16 * Math.PI * 2 / 65536;
+    state.sinHist.push(rDisp * Math.sin(ang));
+    state.cosHist.push(rDisp * Math.cos(ang));
+    if(state.sinHist.length > 180){ state.sinHist.shift(); state.cosHist.shift(); }
+  }
+}
+
+function drawLissajous(){
+  const c = document.getElementById("lissCanvas");
+  const body = document.getElementById("plotBody");
+  const side = Math.max(240, Math.min(body.clientWidth - 16, body.clientHeight - 16, 480));
+  if(c.width !== side || c.height !== side){ c.width = side; c.height = side; }
+  const ctx = c.getContext("2d");
+  const W = c.width, H = c.height, cx = W/2, cy = H/2, R = (W/2) - 14;
+  ctx.fillStyle = "#FFFFFF"; ctx.fillRect(0,0,W,H);
+
+  // Grid
+  ctx.strokeStyle = "#DDE6AC"; ctx.lineWidth = 1;
+  for(let i=-3;i<=3;i++){
+    const p = (i/3)*R;
+    ctx.beginPath(); ctx.moveTo(cx+p, cy-R); ctx.lineTo(cx+p, cy+R); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx-R, cy+p); ctx.lineTo(cx+R, cy+p); ctx.stroke();
+  }
+  // Axes
+  ctx.strokeStyle = "#5C6638"; ctx.beginPath();
+  ctx.moveTo(cx-R,cy); ctx.lineTo(cx+R,cy); ctx.moveTo(cx,cy-R); ctx.lineTo(cx,cy+R); ctx.stroke();
+
+  // Quality rings (±1.5V full scale)
+  const drawRing = (mv, col, lw, dash=[])=>{
+    ctx.save(); ctx.strokeStyle=col; ctx.lineWidth=lw; ctx.setLineDash(dash);
+    ctx.beginPath(); ctx.arc(cx, cy, (mv/1500)*R, 0, Math.PI*2); ctx.stroke(); ctx.restore();
+  };
+  drawRing(1300, "#D92B2B", 1, [4,4]);
+  drawRing(1150, "#2A78D4", 1.2);
+  drawRing(1000, "#168A4E", 1.6);
+  drawRing(850,  "#2A78D4", 1.2);
+  drawRing(700,  "#D97706", 1, [4,4]);
+
+  // Captured 5s permanent amber dots
+  if(state.capturedDots.length){
+    ctx.fillStyle = "#D97706";
+    for(const d of state.capturedDots){
+      const x = cx + (d.x/1500)*R, y = cy - (d.y/1500)*R;
+      ctx.fillRect(x-1.2, y-1.2, 2.4, 2.4);
+    }
+  }
+
+  // Live fading dots
+  const now = performance.now();
+  const isTtl = (state.workMode & MODE_TTL) !== 0;
+  const maxAge = isTtl ? 250 : 500;
+  state.dots = state.dots.filter(d => (now - d.ts) <= maxAge);
+  for(const d of state.dots){
+    const age = now - d.ts;
+    ctx.fillStyle = age < maxAge*0.35 ? "#0033CC" : (age < maxAge*0.7 ? "#4A7AE0" : "#A6C0E8");
+    const x = cx + (d.x/1500)*R, y = cy - (d.y/1500)*R;
+    ctx.fillRect(x-1.5, y-1.5, 3, 3);
+  }
+  if(state.dots.length){
+    const last = state.dots[state.dots.length-1];
+    ctx.fillStyle = "#CC1818";
+    ctx.beginPath(); ctx.arc(cx + (last.x/1500)*R, cy - (last.y/1500)*R, 4, 0, Math.PI*2); ctx.fill();
+  }
+
+  // Capture countdown
+  if(state.captureActive){
+    const rem = Math.max(0, (state.captureEnd - now)/1000);
+    document.getElementById("tbCapture").textContent = `Capturing ${rem.toFixed(1)}s`;
+    if(rem <= 0){ state.captureActive = false; document.getElementById("tbCapture").textContent = "Capture 5s"; }
+  }
+}
+
+function drawStrip(){
+  const c = document.getElementById("stripCanvas");
+  const w = c.clientWidth, h = c.clientHeight;
+  if(w<20 || h<20) return;
+  if(c.width !== w || c.height !== h){ c.width = w; c.height = h; }
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "#FFFFFF"; ctx.fillRect(0,0,w,h);
+  const snap = state.lastSnap;
+  if(!snap) return;
+
+  if(snap.is_ttl){
+    const tw = snap.ttl_wave;
+    document.getElementById("stripHdr").textContent = "TTL Raw Digital Waveforms (A / B / Z)";
+    const dph = (tw.phase_diff_ddeg/10).toFixed(1);
+    document.getElementById("stripInfo").textContent = `dPh=${dph}°  Fs=${tw.sample_rate_hz} Hz  N=${tw.sample_count}`;
+    const drawDig = (bits, yTop, yH, col)=>{
+      if(!bits || !bits.length) return;
+      ctx.strokeStyle = col; ctx.lineWidth = 1.6; ctx.beginPath();
+      const dx = w / Math.max(1, bits.length - 1);
+      for(let i=0;i<bits.length;i++){
+        const x = i*dx, y = yTop + (bits[i]?0:yH);
+        if(i===0) ctx.moveTo(x,y);
+        else{ ctx.lineTo(x, yTop + (bits[i-1]?0:yH)); ctx.lineTo(x,y); }
+      }
+      ctx.stroke();
+    };
+    drawDig(tw.a, 8,  18, "#CC1818");
+    drawDig(tw.b, 34, 18, "#0038CC");
+    drawDig(tw.z, 60, 18, "#008822");
+  }else{
+    document.getElementById("stripHdr").textContent = "1Vpp Analog Signals (SIN / COS)";
+    document.getElementById("stripInfo").textContent = `R=${snap.telem.vpp_avg_mv} mV`;
+    const drawAna = (arr, col)=>{
+      if(arr.length<2) return;
+      ctx.strokeStyle = col; ctx.lineWidth = 1.5; ctx.beginPath();
+      const dx = w / 179;
+      for(let i=0;i<arr.length;i++){
+        const x = i*dx, y = h/2 - (arr[i]/1500)*(h*0.42);
+        if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+      }
+      ctx.stroke();
+    };
+    drawAna(state.sinHist, "#CC1818");
+    drawAna(state.cosHist, "#0038CC");
+  }
+}
+
+async function pollLoop(){
+  try{
+    const d = await api(`/api/state?since=${state.pointSeq}`);
+    state.connected = d.connected;
+    const btn = document.getElementById("btnConn");
+    btn.textContent = d.connected ? "断开连接" : "连接设备";
+    btn.className = "btn " + (d.connected ? "btn-red" : "btn-green");
+
+    const pSec = document.getElementById("pillSec");
+    if(d.connected){
+      pSec.textContent = `加密在线 (${d.salt})`; pSec.className = "pill sec";
+      document.getElementById("pillStm").textContent = `STM32: 0x${(d.info.stm_fw||0).toString(16).toUpperCase()}`;
+      document.getElementById("pillStm").className = "pill ok";
+      const espOk = d.info.esp_online || (d.snapshot && d.snapshot.esp_online);
+      const es = d.esp_status || {};
+      document.getElementById("pillEsp").textContent = espOk ? `ESP32: 0x${(es.esp_fw||0).toString(16).toUpperCase()} (${es.part_name||"?"})` : "ESP32: 离线";
+      document.getElementById("pillEsp").className = "pill " + (espOk ? "ok" : "err");
+    }else{
+      pSec.textContent = d.ota_running ? "OTA 升级中..." : "未连接";
+      pSec.className = "pill " + (d.ota_running ? "warn" : "");
+      document.getElementById("pillStm").textContent = "STM32: --"; document.getElementById("pillStm").className="pill";
+      document.getElementById("pillEsp").textContent = "ESP32: --"; document.getElementById("pillEsp").className="pill";
+    }
+
+    if(d.snapshot){
+      const s = d.snapshot;
+      state.lastSnap = s;
+      document.getElementById("pillPwr").textContent = `5V: ${s.power.vbat_mv} mV`;
+      document.getElementById("pillPwr").className = "pill " + (s.power.vbat_mv>=4400?"ok":"warn");
+      document.getElementById("pillSync").textContent = `同步 #${s.sync_seq} (${s.origin_name})`;
+      document.getElementById("pillSync").className = "pill ok";
+
+      if(s.sync_seq !== state.lastSyncSeq){
+        state.lastSyncSeq = s.sync_seq;
+        state.debugEntered = s.debug_entered;
+        state.acquiring = s.acquiring;
+        state.workMode = s.work_mode;
+        state.interp1vpp = s.interp_1vpp;
+        state.interpTtl = s.interp_ttl;
+        state.pitchNm = s.pitch_nm;
+        renderPresets();
+        applyPageVisibility();
+      }
+      updateTelemetry(s);
+      document.getElementById("stLeft").textContent =
+        `${d.port} | hpwr=0x${s.head_pwr.toString(16).padStart(2,"0")} | ${s.acquiring?"RUN":"IDLE"} | io=0x${s.io_status.toString(16).padStart(2,"0")}`;
+    }
+
+    if(d.points && d.points.length){
+      const now = performance.now();
+      for(const p of d.points){
+        const [seq, rMv, phU16] = p;
+        if(seq > state.pointSeq) state.pointSeq = seq;
+        const ang = phU16 * Math.PI * 2 / 65536;
+        const pt = { x: rMv * Math.sin(ang), y: rMv * Math.cos(ang), ts: now };
+        state.dots.push(pt);
+        if(state.captureActive) state.capturedDots.push(pt);
+      }
+      if(state.dots.length > 2500) state.dots.splice(0, state.dots.length - 2500);
+      if(state.capturedDots.length > 8000) state.capturedDots.splice(0, state.capturedDots.length - 8000);
+    }
+
+    if(d.p2_state) renderP2State(d.p2_state);
+  }catch(e){}
+  setTimeout(pollLoop, 45);
+}
+
+function animLoop(){
+  if(state.debugEntered){ drawLissajous(); drawStrip(); }
+  requestAnimationFrame(animLoop);
+}
+
+/* Modals & STC P2 */
+function openModal(id){ document.getElementById(id).classList.remove("hidden"); }
+function closeModal(id){ document.getElementById(id).classList.add("hidden"); }
+function openPinModal(){ document.getElementById("pinInput").value=""; document.getElementById("pinErr").textContent=""; openModal("pinModal"); setTimeout(()=>document.getElementById("pinInput").focus(),50); }
+function verifyPin(){
+  if(document.getElementById("pinInput").value === "8848"){
+    closeModal("pinModal"); openModal("p2Modal"); sendP2("QUERY");
+  }else{
+    document.getElementById("pinErr").textContent = "密码错误";
+  }
+}
+function renderP2State(p2){
+  if(p2.state & 1) state.p2Mask = p2.current_mask & 0x0F;
+  const swl = state.p2Mask & 3;
+  document.getElementById("p2x10").classList.toggle("active", swl===3);
+  document.getElementById("p2x18").classList.toggle("active", swl===1);
+  document.getElementById("p2apc").classList.toggle("active", swl===2);
+  document.getElementById("p2qHi").classList.toggle("active", !!(state.p2Mask&4));
+  document.getElementById("p2qLo").classList.toggle("active", !(state.p2Mask&4));
+  document.getElementById("p2pHi").classList.toggle("active", !!(state.p2Mask&8));
+  document.getElementById("p2pLo").classList.toggle("active", !(state.p2Mask&8));
+  document.getElementById("p2Status").textContent = (p2.state&2)?"BUSY...":`cur=0x${p2.current_mask.toString(16)} ee=0x${p2.eeprom_mask.toString(16)} J${p2.active_port?1:2}`;
+  document.getElementById("p2Summary").textContent = `mask=0x${state.p2Mask.toString(16).toUpperCase().padStart(2,"0")}  P24(SWL1)=${state.p2Mask&1?1:0}  P25(SWL2)=${state.p2Mask&2?1:0}  P26(Q)=${state.p2Mask&4?1:0}  P27(P)=${state.p2Mask&8?1:0}`;
+}
+function setP2Swl(v){ state.p2Mask = (state.p2Mask & ~3) | v; sendP2("APPLY"); }
+function setP2Bit(b,hi){ state.p2Mask = hi ? (state.p2Mask | (1<<b)) : (state.p2Mask & ~(1<<b)); sendP2("APPLY"); }
+async function sendP2(action){
+  try{
+    const r = await api("/api/stc_p2",{method:"POST",body:JSON.stringify({action, mask:state.p2Mask})});
+    renderP2State(r.data);
+  }catch(e){ alert("STC P2 失败: "+e.message); }
+}
+
+/* OTA */
+function openOtaModal(){ openModal("otaModal"); pollOtaStatus(); }
+function onOtaModeChange(){
+  const m = document.getElementById("otaMode").value;
+  document.getElementById("otaFwVer").disabled = (m !== "stm32");
+}
+function fileToB64(file){
+  return new Promise((res,rej)=>{
+    const rd = new FileReader();
+    rd.onload = ()=>res(rd.result.split(",")[1]);
+    rd.onerror = rej;
+    rd.readAsDataURL(file);
+  });
+}
+async function startOta(){
+  const f = document.getElementById("otaFile").files[0];
+  if(!f) return alert("请先选择固件文件");
+  const mode = document.getElementById("otaMode").value;
+  const fw_ver = document.getElementById("otaFwVer").value.trim() || "0x2B";
+  try{
+    document.getElementById("btnStartOta").disabled = true;
+    const data_b64 = await fileToB64(f);
+    await api("/api/ota/flash",{method:"POST",body:JSON.stringify({mode, filename:f.name, data_b64, fw_ver})});
+    pollOtaStatus();
+  }catch(e){
+    alert("启动升级失败: "+e.message);
+    document.getElementById("btnStartOta").disabled = false;
+  }
+}
+async function pollOtaStatus(){
+  clearTimeout(state.otaPoll);
+  try{
+    const s = await api("/api/ota/status");
+    document.getElementById("otaFill").style.width = s.pct + "%";
+    document.getElementById("otaPct").textContent = `${s.pct}% - ${s.msg}`;
+    const lb = document.getElementById("otaLogs");
+    lb.textContent = (s.logs && s.logs.length) ? s.logs.join("\n") : s.msg;
+    lb.scrollTop = lb.scrollHeight;
+    document.getElementById("btnStartOta").disabled = s.running;
+    if(s.running) state.otaPoll = setTimeout(pollOtaStatus, 250);
+  }catch(e){}
+}
+async function packBundle(){
+  const fs = document.getElementById("packStmFile").files[0];
+  const fe = document.getElementById("packEspFile").files[0];
+  if(!fs && !fe) return alert("至少选择一个 STM32 或 ESP32 固件 .bin");
+  try{
+    const payload = {
+      stm32_ver: document.getElementById("packStmVer").value.trim() || "0x2B",
+      esp32_ver: document.getElementById("packEspVer").value.trim() || "0x11",
+      stm32_b64: fs ? await fileToB64(fs) : null,
+      esp32_b64: fe ? await fileToB64(fe) : null,
+      out_name: "ks_debug_bundle.kspkg",
+    };
+    const r = await api("/api/ota/pack",{method:"POST",body:JSON.stringify(payload)});
+    const a = document.createElement("a");
+    a.href = "data:application/octet-stream;base64," + r.data_b64;
+    a.download = r.filename;
+    a.click();
+  }catch(e){ alert("打包失败: "+e.message); }
+}
+
+renderPresets();
+applyPageVisibility();
+refreshPorts();
+pollLoop();
+requestAnimationFrame(animLoop);
+</script>
+</body>
+</html>

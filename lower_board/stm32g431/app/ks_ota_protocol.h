@@ -66,6 +66,20 @@ extern "C" {
 #define KS_CMD_ESP_ABORT        0x23U
 #define KS_CMD_ESP_STATUS       0x24U
 
+/* Live PC Studio telemetry, UI sync & STC32 P2 commands (FW >= 0x2B, encrypted) */
+#define KS_CMD_LIVE_SNAPSHOT    0x30U
+#define KS_CMD_LIVE_POINTS      0x31U
+#define KS_CMD_UI_CONTROL       0x32U
+#define KS_CMD_STC_P2           0x33U
+
+#define KS_UI_CMD_APPLY_CONFIG  1U  /* Enter/update Debug mode & power on selected readhead */
+#define KS_UI_CMD_START_ACQ     2U  /* Apply config, enter Debug & start acquisition */
+#define KS_UI_CMD_STOP_ACQ      3U  /* Stop acquisition (stay in Debug) */
+#define KS_UI_CMD_ZERO_POS      4U  /* Zero active/1Vpp/TTL position */
+#define KS_UI_CMD_RST_AMP       5U  /* Reset Lissajous amp stats */
+#define KS_UI_CMD_EXIT_DEBUG    6U  /* Return to Setup, stop acq & cut DB15 head power */
+#define KS_UI_CMD_SELECT_SETUP  7U  /* Sync Setup mode/subdivision/CalOut without entering Debug */
+
 #define KS_CMD_SEC_ENVELOPE     0x7FU
 
 /* USB ChaCha20-Poly1305 AEAD parameters (distinct from I2C link key & domains) */

@@ -67,6 +67,21 @@
 #define LOWER_REG_TUNNEL_RX         0x71U  /* read [len] + legacy response frame    */
 #define LOWER_REG_ESP_OTA_CTRL      0x80U  /* R:16B STM->ESP ctrl, W:8B ESP->STM ack */
 #define LOWER_REG_ESP_OTA_DATA      0x81U  /* R:32B sha256 (BEGIN) or 516B chunk     */
+#define LOWER_REG_UI_SYNC           0x82U  /* R:16B UI sync state, W:10B ESP->STM    */
+
+#define LOWER_UI_SYNC_LEN           16U    /* sync_seq16, origin8, flags8, mode8, act8, act_seq16, N1_16, Nttl16, pitch16, crc16 */
+#define LOWER_UI_SYNC_WRITE_LEN     10U    /* flags8, mode8, N1_16, Nttl16, pitch16, act8, rsv8 */
+
+#define LOWER_UI_ORIGIN_NONE        0U
+#define LOWER_UI_ORIGIN_ESP32       1U
+#define LOWER_UI_ORIGIN_PC          2U
+
+#define LOWER_UI_FLAG_DEBUG_ENTERED (1U << 0)
+#define LOWER_UI_FLAG_ACQUIRING     (1U << 1)
+
+#define LOWER_UI_ACT_NONE           0U
+#define LOWER_UI_ACT_ZERO_POS       1U
+#define LOWER_UI_ACT_RST_AMP        2U
 
 /* ESP32-S3 OTA bridge over STM32 USB 2.0 -> encrypted I2C (FW >= 0x2A) */
 #define LOWER_ESP_OTA_CTRL_LEN      16U
@@ -318,6 +333,19 @@ typedef struct
     uint8_t ack_seq;       /* Incremented on completion or timeout                      */
     uint8_t active_port;   /* 0 = J2 (USART3), 1 = J1 (USART1)                          */
 } lower_stc_p2_t;
+
+typedef struct
+{
+    uint16_t sync_seq;
+    uint8_t  origin;       /* LOWER_UI_ORIGIN_* */
+    uint8_t  ui_flags;     /* LOWER_UI_FLAG_*   */
+    uint8_t  work_mode;
+    uint8_t  action_cmd;   /* LOWER_UI_ACT_*    */
+    uint16_t action_seq;
+    uint16_t interp_1vpp;
+    uint16_t interp_ttl;
+    uint16_t pitch_nm;
+} lower_ui_sync_t;
 
 /*
  * Heydemann 5-parameter linear calibration (Q14 fixed point: 16384 = 1.0):

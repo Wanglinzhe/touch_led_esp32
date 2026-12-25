@@ -45,9 +45,22 @@ public:
     }
 
     uint32_t count() const { return head_ - tail_; }
+    uint32_t headIndex() const { return head_; }
     bool isEmpty() const { return count() == 0U; }
     bool isFull() const { return count() >= kCapacity; }
     bool overflow() const { return overflow_; }
+
+    size_t peekFrom(uint32_t &cursor, T *dst, size_t max_count) const {
+        if ((head_ - cursor) > kCapacity) {
+            cursor = head_ - kCapacity;
+        }
+        size_t n = 0U;
+        while ((cursor != head_) && (n < max_count)) {
+            dst[n++] = buf_[cursor & kMask];
+            cursor++;
+        }
+        return n;
+    }
 
 private:
     T buf_[kCapacity]{};

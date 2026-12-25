@@ -36,7 +36,7 @@ namespace grating::lower {
  */
 class LowerBoardApp {
 public:
-    static constexpr uint8_t  kFwVersion       = 0x2AU; /* v2.10: USB->I2C ESP32 OTA bridge */
+    static constexpr uint8_t  kFwVersion       = 0x2BU; /* v2.11: PC Studio live telemetry & UI sync */
     static constexpr size_t   kHilbert1VppLen  = HilbertPhaseEstimator::k1VppN;
     static constexpr size_t   kStcWinMs        = 20U;
     static constexpr size_t   kTtlVelWinMs     = 20U;
@@ -106,6 +106,16 @@ public:
     void getEspOtaStatus(uint8_t &stm_st, uint8_t &esp_st, uint8_t &esp_err,
                          uint16_t &ack_seq, uint8_t &esp_ver, uint8_t &part_idx,
                          bool &esp_online, uint32_t now_ms) const;
+
+    /* PC Studio encrypted live telemetry, non-destructive point peek & two-way UI sync */
+    uint32_t fifoHeadIndex() const { return fifo_.headIndex(); }
+    size_t pcBuildLiveSnapshot(uint8_t *dst, size_t cap, uint32_t now_ms) const;
+    size_t pcPeekPoints(uint32_t &cursor, uint8_t *dst, size_t cap, size_t max_recs = 48U) const;
+    bool pcApplyUiControl(uint8_t cmd_kind, uint8_t work_mode,
+                          uint16_t interp_1vpp, uint16_t interp_ttl, uint16_t pitch_nm,
+                          uint16_t &out_sync_seq, uint8_t &out_ui_flags,
+                          uint8_t &out_head_pwr, uint8_t &out_ctrl);
+    void pcHandleStcP2(uint8_t cmd_flags, uint8_t mask, uint8_t out_resp[7]);
 
     /* Read-only accessors */
     uint8_t status() const;
@@ -257,6 +267,9 @@ private:
     uint32_t last_now_ms_         = 0U;
     uint8_t  esp_ota_ack_buf_[LOWER_ESP_OTA_ACK_LEN]{};
     uint8_t  esp_ota_ack_len_     = 0U;
+    lower_ui_sync_t ui_sync_{};
+    uint8_t  ui_sync_rx_buf_[LOWER_UI_SYNC_WRITE_LEN]{};
+    uint8_t  ui_sync_rx_len_      = 0U;
     uint16_t h1_decim_           = 32U;
     uint16_t h1_sub_             = 0U;
     uint8_t  h1_idx_             = 0U;
