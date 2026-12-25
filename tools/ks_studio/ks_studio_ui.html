@@ -288,7 +288,7 @@ select,input[type="text"],input[type="password"]{
   </div>
 </div>
 
-<div class="toolbar">
+<div id="debugToolbar" class="toolbar hidden">
   <button id="tbSetup" class="btn" onclick="sendUi('EXIT_DEBUG')">&lt; Setup</button>
   <button id="tbStart" class="btn btn-green" onclick="onStart()">Start</button>
   <button id="tbStop" class="btn btn-red" onclick="sendUi('STOP_ACQ')">Stop</button>
@@ -296,8 +296,6 @@ select,input[type="text"],input[type="password"]{
   <button class="btn" onclick="onResetAmp()">Rst Amp</button>
   <button id="tbCapture" class="btn btn-amber" onclick="onCapture5s()">Capture 5s</button>
   <button class="btn" onclick="clearPlot()">Clear</button>
-  <div class="spacer"></div>
-  <button class="btn" onclick="openPinModal()">工厂调试 (8848)</button>
 </div>
 
 <div class="statusbar">
@@ -467,6 +465,7 @@ function toggleCalOut(){
 function applyPageVisibility(){
   document.getElementById("setupPage").classList.toggle("hidden", state.debugEntered);
   document.getElementById("debugPage").classList.toggle("hidden", !state.debugEntered);
+  document.getElementById("debugToolbar").classList.toggle("hidden", !state.debugEntered);
   document.getElementById("tbSetup").disabled = !state.debugEntered;
   document.getElementById("tbStart").disabled = !state.debugEntered || state.acquiring;
   document.getElementById("tbStop").disabled = !state.debugEntered || !state.acquiring;
