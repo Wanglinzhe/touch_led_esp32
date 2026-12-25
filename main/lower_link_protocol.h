@@ -156,7 +156,9 @@ typedef enum
 #define LOWER_POWER_LEN             8U   /* vbat_mv u16, soc, chg, temp, flags, crc16 */
 #define LOWER_ENCODER_LEN           18U  /* j2_cnt32, j2_idx32, j2_idx_cnt16, j1_z_seq32, j1_z_cnt8, flags8, crc16 */
 #define LOWER_SER_STATS_LEN         18U  /* ok32, timeout32, crc32, fmt32, crc16 */
-#define LOWER_CORDIC_TELEM_LEN      50U  /* i64 + 4*i32 + u32 + 7*u16 + 2*i8 + 2*u8 + i16 + crc16 */
+#define LOWER_CORDIC_TELEM_LEN      54U  /* i64 + 4*i32 + u32 + 9*u16 + 2*i8 + 2*u8 + i16 + crc16 */
+#define LOWER_CORDIC_TELEM_V28_LEN  50U  /* Legacy FW <= 0x28 telemetry frame length (no TV A/B) */
+#define LOWER_TV_INVALID            0xFFFFU /* TV A/B duty ratio unavailable until 1 full cycle/pitch */
 #define LOWER_TTL_WAVE_SAMPLES      128U
 #define LOWER_TTL_WAVE_BYTES        (LOWER_TTL_WAVE_SAMPLES / 8U)
 #define LOWER_TTL_WAVE_LEN          66U  /* u32 + i32 + 3*u16 + u8 + u8 + 16B A + 16B B + 16B Z + crc16 */
@@ -268,6 +270,8 @@ typedef struct
     uint8_t  signal_quality;   /* Active LOWER_SIG_* bitmask (J1 1Vpp or J2 STC32)     */
     uint8_t  mode_echo;        /* Persistent LOWER_REG_WORK_MODE bits                  */
     int16_t  phase_err_ddeg;   /* Hilbert quadrature error vs 90 deg (0.1 deg, +-900)  */
+    uint16_t tv_a_permille;    /* Full-cycle/pitch TV A duty ratio (0..1000, 0xFFFF=NA)*/
+    uint16_t tv_b_permille;    /* Full-cycle/pitch TV B duty ratio (0..1000, 0xFFFF=NA)*/
 } lower_cordic_telem_t;
 
 typedef struct
@@ -344,6 +348,8 @@ lower_parse_result_t lower_parse_ser_stats(const uint8_t *buffer, size_t length,
                                            lower_ser_stats_t *stats);
 lower_parse_result_t lower_parse_cordic_telem(const uint8_t *buffer, size_t length,
                                               lower_cordic_telem_t *telem);
+lower_parse_result_t lower_parse_cordic_telem_v28(const uint8_t *buffer, size_t length,
+                                                  lower_cordic_telem_t *telem);
 lower_parse_result_t lower_parse_ttl_wave(const uint8_t *buffer, size_t length,
                                           lower_ttl_wave_t *wave);
 lower_parse_result_t lower_parse_stc_p2(const uint8_t *buffer, size_t length,

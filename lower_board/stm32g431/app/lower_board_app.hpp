@@ -36,7 +36,7 @@ namespace grating::lower {
  */
 class LowerBoardApp {
 public:
-    static constexpr uint8_t  kFwVersion       = 0x28U; /* v2.8: TIM4_CH4 TTL Z + Hilbert phase err */
+    static constexpr uint8_t  kFwVersion       = 0x29U; /* v2.9: Full-cycle/pitch TV A & TV B hold */
     static constexpr size_t   kHilbert1VppLen  = HilbertPhaseEstimator::k1VppN;
     static constexpr size_t   kStcWinMs        = 20U;
     static constexpr size_t   kTtlVelWinMs     = 20U;
@@ -127,6 +127,7 @@ private:
     int64_t computePosNm(int32_t count, uint32_t divisor) const;
     bool isCalOutputActive() const;
     void zeroAllPositions();
+    void resetTtlTvState();
     void resetHilbertState();
     void updateHilbertDecim();
     void pushSampleRecord(const int16_t ch[LOWER_CHANNEL_COUNT]);
@@ -184,6 +185,15 @@ private:
     bool     ttl_hist_primed_    = false;
     uint16_t ttl_sim_phase_u16_  = 0U;
     lower_ttl_wave_t ttl_wave_{};
+
+    /* Full 20 um grating-pitch gated TTL TV A / TV B hold state */
+    int32_t  ttl_tv_min_cnt_     = 0;
+    int32_t  ttl_tv_max_cnt_     = 0;
+    bool     ttl_tv_span_primed_ = false;
+    int32_t  tv_ttl_a_q8_        = 0;
+    int32_t  tv_ttl_b_q8_        = 0;
+    uint16_t tv_ttl_a_permille_  = LOWER_TV_INVALID;
+    uint16_t tv_ttl_b_permille_  = LOWER_TV_INVALID;
 
     /* Two-tier dual-channel TTL quadrature gate state */
     bool     ttl_chan_mon_armed_    = false;

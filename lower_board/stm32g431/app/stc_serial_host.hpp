@@ -45,11 +45,13 @@ public:
         pending_       = false;
         deadline_ms_   = 0U;
         next_poll_ms_  = 0U;
+        poll_time_primed_ = false;
         tunnel_tx_len_ = 0U;
         tunnel_tx_rdy_ = false;
         tunnel_rx_len_ = 0U;
         cfg_dirty_     = false;
         use_diff_batch_ = true;
+        diff_batch_unk_cnt_ = 0U;
         std::memset(&p2_state_, 0, sizeof(p2_state_));
         p2_state_.current_mask = STC_P2_DEFAULT_MASK;
         p2_state_.eeprom_mask  = STC_P2_DEFAULT_MASK;
@@ -99,7 +101,10 @@ public:
     }
 
     void markCfgDirty() { cfg_dirty_ = true; }
-    void cancelPending() { pending_ = false; }
+    void cancelPending() {
+        pending_ = false;
+        poll_time_primed_ = false;
+    }
 
     void requestP2Cmd(uint8_t cmd_code, uint8_t mask, bool port_j1) {
         if ((cmd_code < LOWER_STC_P2_CMD_QUERY) || (cmd_code > LOWER_STC_P2_CMD_RESET)) {
@@ -242,6 +247,12 @@ public:
             return false;
         }
 
+        if (!poll_time_primed_ ||
+            (static_cast<int32_t>(now_ms - next_poll_ms_) <
+             -static_cast<int32_t>(static_cast<uint32_t>(poll_ms_) + 100U))) {
+            next_poll_ms_ = now_ms;
+            poll_time_primed_ = true;
+        }
         if (!pending_ && (static_cast<int32_t>(now_ms - next_poll_ms_) >= 0)) {
             size_t len = 0U;
             pending_seq_ = seq_++;
@@ -370,11 +381,14 @@ public:
 
         pending_ = false;
         if ((resp.status == ADC_DEBUG_STATUS_UNKNOWN_CMD) && use_diff_batch_) {
-            /* Seamless fallback for older STC32 firmware supporting only CMD=0x01 */
-            use_diff_batch_ = false;
+            /* Seamless fallback only after 3 consecutive UNKNOWN_CMD responses */
+            if (++diff_batch_unk_cnt_ >= 3U) {
+                use_diff_batch_ = false;
+            }
             return false;
         }
         if ((resp.status == ADC_DEBUG_STATUS_OK) && (resp.diff_count > 0U)) {
+            diff_batch_unk_cnt_ = 0U;
             uint8_t n = resp.diff_count;
             if (n > ADC_DEBUG_MAX_DIFF_BATCH) {
                 n = ADC_DEBUG_MAX_DIFF_BATCH;
@@ -406,6 +420,7 @@ private:
     bool pending_          = false;
     uint32_t deadline_ms_  = 0U;
     uint32_t next_poll_ms_ = 0U;
+    bool poll_time_primed_ = false;
 
     uint8_t tunnel_tx_[ADC_DEBUG_MAX_FRAME_LEN]{};
     uint8_t tunnel_tx_len_ = 0U;
@@ -414,6 +429,7 @@ private:
     uint8_t tunnel_rx_len_ = 0U;
     bool cfg_dirty_        = false;
     bool use_diff_batch_   = true;
+    uint8_t diff_batch_unk_cnt_ = 0U;
 
     lower_stc_p2_t p2_state_{};
     bool     p2_req_queued_  = false;

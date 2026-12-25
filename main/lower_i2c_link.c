@@ -31,6 +31,7 @@ static const char *TAG = "lower_i2c";
 static SemaphoreHandle_t s_drdy_semaphore;
 static int s_drdy_gpio = -1;
 static uint32_t s_seq_state;
+static uint8_t s_fw_version;
 static uint8_t s_master_key[LOWER_SEC_KEY_LEN];
 static bool s_master_key_loaded;
 static lower_sec_session_t s_sec_session;
@@ -365,6 +366,7 @@ esp_err_t lower_i2c_link_probe(uint8_t *fw_version)
                  id[0], id[1], hello_fw);
         return ESP_ERR_NOT_FOUND;
     }
+    s_fw_version = id[1];
     if (fw_version != NULL)
     {
         *fw_version = id[1];
@@ -655,12 +657,15 @@ esp_err_t lower_i2c_link_reset_amp_stats(uint8_t current_work_mode)
 esp_err_t lower_i2c_link_read_cordic_telem(lower_cordic_telem_t *telem)
 {
     uint8_t buffer[LOWER_CORDIC_TELEM_LEN];
+    const bool is_v29 = (s_fw_version >= 0x29U);
+    const size_t read_len = is_v29 ? LOWER_CORDIC_TELEM_LEN : LOWER_CORDIC_TELEM_V28_LEN;
     lower_parse_result_t result;
 
     ESP_RETURN_ON_FALSE(telem != NULL, ESP_ERR_INVALID_ARG, TAG, "telem");
-    ESP_RETURN_ON_ERROR(lower_i2c_link_read_reg(LOWER_REG_CORDIC_TELEM, buffer, sizeof(buffer)),
+    ESP_RETURN_ON_ERROR(lower_i2c_link_read_reg(LOWER_REG_CORDIC_TELEM, buffer, read_len),
                         TAG, "cordic_telem");
-    result = lower_parse_cordic_telem(buffer, sizeof(buffer), telem);
+    result = is_v29 ? lower_parse_cordic_telem(buffer, read_len, telem)
+                    : lower_parse_cordic_telem_v28(buffer, read_len, telem);
     if (result == LOWER_PARSE_BAD_CRC)
     {
         return ESP_ERR_INVALID_CRC;

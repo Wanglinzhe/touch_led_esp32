@@ -256,7 +256,8 @@ int main() {
         }
 
         /* Zero-CPU TIM3+DMA raw TTL A/B/Z waveform capture & Hilbert phase measurement */
-        lower_ttl_wave_t ttl_wave{};
+        static lower_ttl_wave_t ttl_wave{};
+        static char usb_line[192];
         if (hal.pollTtlWaveCapture(now, ttl_active, ttl_rate_hz, ttl_vel,
                                    app.hilbertEstimator(), ttl_wave)) {
             IrqGuard lock;
@@ -279,6 +280,9 @@ int main() {
         }
 
         /* Sample 5V supply rail every 100 ms (4x 12-bit injected sum -> 14-bit). */
+        if (static_cast<int32_t>(next_pwr_ms - now) > 500) {
+            next_pwr_ms = now;
+        }
         if (static_cast<int32_t>(now - next_pwr_ms) >= 0) {
             int32_t code14 = 0;
             next_pwr_ms = now + 100U;
@@ -386,11 +390,10 @@ int main() {
                                       (usb_stream_en && (dtr_now || usb_force_stream) &&
                                        (due || z_edge_changed));
                 if (want_row && !send_header) {
-                    char line[192];
-                    const size_t len = formatTtlDiagCsvRow(line, sizeof(line), now,
+                    const size_t len = formatTtlDiagCsvRow(usb_line, sizeof(usb_line), now,
                                                            j2_cnt_tick, ttl_vel, io_now,
                                                            zdiag, enc);
-                    if (usbTrySend(line, len)) {
+                    if (usbTrySend(usb_line, len)) {
                         send_one       = false;
                         last_usb_tim4  = zdiag.tim4_fall_cnt;
                         last_usb_zcnt  = enc.j2_index_count;
@@ -414,10 +417,9 @@ int main() {
                             1000000ULL);
                         r_pwm21_mv = telem.vpp_avg_mv;
                     }
-                    char line[192];
-                    const size_t len = formatRaw1VppCsvRow(line, sizeof(line), now, snap,
+                    const size_t len = formatRaw1VppCsvRow(usb_line, sizeof(usb_line), now, snap,
                                                            r_adc_mv, r_pwm21_mv);
-                    if (usbTrySend(line, len)) {
+                    if (usbTrySend(usb_line, len)) {
                         send_one = false;
                         next_usb_ms = now + usb_period_ms;
                     }

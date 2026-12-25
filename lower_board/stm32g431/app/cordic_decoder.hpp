@@ -157,6 +157,22 @@ public:
         cur_win_.reset();
         prev_win_.reset();
         has_prev_win_ = false;
+        cyc_primed_ = false;
+        cyc_start_phase64_ = 0;
+        cyc_sector_mask_ = 0U;
+        cyc_sin_min_ = 32767;
+        cyc_sin_max_ = -32768;
+        cyc_cos_min_ = 32767;
+        cyc_cos_max_ = -32768;
+        has_complete_cyc_ = false;
+        held_sin_min_ = 0;
+        held_sin_max_ = 0;
+        held_cos_min_ = 0;
+        held_cos_max_ = 0;
+        tv_a_iir_q8_ = 0;
+        tv_b_iir_q8_ = 0;
+        tv_a_permille_ = LOWER_TV_INVALID;
+        tv_b_permille_ = LOWER_TV_INVALID;
     }
 
     /**
@@ -202,6 +218,7 @@ public:
         /* Lock & phase unwrapping only when signal is above noise floor */
         if (radius < cfg_.min_lock_counts) {
             locked_ = false;
+            cyc_primed_ = false;
             dir_accum_ = 0;
             dir_ = LOWER_DIR_STOPPED;
             moving_ = false;
@@ -225,6 +242,49 @@ public:
         }
 
         accum_phase_64_ += static_cast<int64_t>(dphi);
+
+        /* Track complete 360-deg Lissajous circle (= 1 full 20 um grating pitch) for TV A / TV B */
+        if (!cyc_primed_) {
+            cyc_primed_ = true;
+            cyc_start_phase64_ = accum_phase_64_;
+            cyc_sector_mask_ = 0U;
+            cyc_sin_min_ = sin_val;
+            cyc_sin_max_ = sin_val;
+            cyc_cos_min_ = cos_val;
+            cyc_cos_max_ = cos_val;
+        } else {
+            if (sin_val < cyc_sin_min_) { cyc_sin_min_ = sin_val; }
+            if (sin_val > cyc_sin_max_) { cyc_sin_max_ = sin_val; }
+            if (cos_val < cyc_cos_min_) { cyc_cos_min_ = cos_val; }
+            if (cos_val > cyc_cos_max_) { cyc_cos_max_ = cos_val; }
+        }
+        cyc_sector_mask_ |= static_cast<uint16_t>(1U << (phase_u16_ >> 12U));
+        const int64_t cyc_dph = accum_phase_64_ - cyc_start_phase64_;
+        const uint64_t cyc_abs = (cyc_dph < 0) ? static_cast<uint64_t>(-cyc_dph)
+                                               : static_cast<uint64_t>(cyc_dph);
+        if ((cyc_sector_mask_ == 0xFFFFU) && (cyc_abs >= (1ULL << 32U))) {
+            held_sin_min_ = cyc_sin_min_;
+            held_sin_max_ = cyc_sin_max_;
+            held_cos_min_ = cyc_cos_min_;
+            held_cos_max_ = cyc_cos_max_;
+            has_complete_cyc_ = true;
+
+            const uint16_t inst_tva = computeSineDutyPermille(cyc_sin_min_, cyc_sin_max_);
+            const uint16_t inst_tvb = computeSineDutyPermille(cyc_cos_min_, cyc_cos_max_);
+            if (inst_tva <= 1000U) {
+                const int32_t ta_q8 = static_cast<int32_t>(inst_tva) * 256;
+                tv_a_iir_q8_ = (tv_a_permille_ > 1000U) ? ta_q8
+                                                        : (tv_a_iir_q8_ + (ta_q8 - tv_a_iir_q8_) / 4);
+                tv_a_permille_ = static_cast<uint16_t>((tv_a_iir_q8_ + 128) / 256);
+            }
+            if (inst_tvb <= 1000U) {
+                const int32_t tb_q8 = static_cast<int32_t>(inst_tvb) * 256;
+                tv_b_iir_q8_ = (tv_b_permille_ > 1000U) ? tb_q8
+                                                        : (tv_b_iir_q8_ + (tb_q8 - tv_b_iir_q8_) / 4);
+                tv_b_permille_ = static_cast<uint16_t>((tv_b_iir_q8_ + 128) / 256);
+            }
+            resetInProgressCircle(accum_phase_64_);
+        }
 
         /* Direction detection with hysteresis and idle timeout */
         dir_accum_ += static_cast<int64_t>(dphi);
@@ -310,6 +370,8 @@ public:
 
     uint16_t sinVppMv() const { return spanToVppMv(effectiveSinSpan()); }
     uint16_t cosVppMv() const { return spanToVppMv(effectiveCosSpan()); }
+    uint16_t tvAPermille() const { return tv_a_permille_; }
+    uint16_t tvBPermille() const { return tv_b_permille_; }
 
     uint16_t radiusMinMv() const {
         if (has_prev_win_ && cur_win_.count > 0U) {
@@ -363,6 +425,11 @@ public:
     }
 
     bool effectiveSinBounds(int16_t &out_min, int16_t &out_max) const {
+        if (has_complete_cyc_) {
+            out_min = held_sin_min_;
+            out_max = held_sin_max_;
+            return true;
+        }
         if (has_prev_win_ && cur_win_.count > 0U) {
             out_min = (prev_win_.sin_min < cur_win_.sin_min) ? prev_win_.sin_min : cur_win_.sin_min;
             out_max = (prev_win_.sin_max > cur_win_.sin_max) ? prev_win_.sin_max : cur_win_.sin_max;
@@ -382,6 +449,11 @@ public:
     }
 
     bool effectiveCosBounds(int16_t &out_min, int16_t &out_max) const {
+        if (has_complete_cyc_) {
+            out_min = held_cos_min_;
+            out_max = held_cos_max_;
+            return true;
+        }
         if (has_prev_win_ && cur_win_.count > 0U) {
             out_min = (prev_win_.cos_min < cur_win_.cos_min) ? prev_win_.cos_min : cur_win_.cos_min;
             out_max = (prev_win_.cos_max > cur_win_.cos_max) ? prev_win_.cos_max : cur_win_.cos_max;
@@ -485,13 +557,92 @@ private:
         }
     };
 
+    void resetInProgressCircle(int64_t phase64) {
+        cyc_primed_ = true;
+        cyc_start_phase64_ = phase64;
+        cyc_sector_mask_ = 0U;
+        cyc_sin_min_ = 32767;
+        cyc_sin_max_ = -32768;
+        cyc_cos_min_ = 32767;
+        cyc_cos_max_ = -32768;
+    }
+
+    static uint32_t isqrtU32(uint32_t n) {
+        uint32_t res = 0U;
+        uint32_t bit = 1U << 30U;
+        while (bit > n) { bit >>= 2U; }
+        while (bit != 0U) {
+            if (n >= res + bit) {
+                n -= res + bit;
+                res = (res >> 1U) + bit;
+            } else {
+                res >>= 1U;
+            }
+            bit >>= 2U;
+        }
+        return res;
+    }
+
+    static int32_t asinPolyQ14(int32_t x_q14) {
+        const int64_t x = static_cast<int64_t>(x_q14);
+        const int64_t x2 = (x * x) >> 14U;
+        const int64_t x3 = (x2 * x) >> 14U;
+        const int64_t x5 = (x3 * x2) >> 14U;
+        return static_cast<int32_t>(x + (x3 / 6LL) + ((3LL * x5) / 40LL));
+    }
+
+    /**
+     * Sinusoidal 0-crossing high duty ratio (TV A / TV B in 0.1% permille):
+     *   D = 500 + (1000 / pi) * arcsin((vmax + vmin) / (vmax - vmin))
+     * Returns LOWER_TV_INVALID when span <= 16 counts.
+     */
+    static uint16_t computeSineDutyPermille(int16_t vmin, int16_t vmax) {
+        const int32_t span = static_cast<int32_t>(vmax) - static_cast<int32_t>(vmin);
+        if (span <= 16) {
+            return LOWER_TV_INVALID;
+        }
+        const int32_t sum = static_cast<int32_t>(vmax) + static_cast<int32_t>(vmin);
+        int64_t x_q14 = (static_cast<int64_t>(sum) * 16384LL) / static_cast<int64_t>(span);
+        if (x_q14 > 16384LL) { x_q14 = 16384LL; }
+        if (x_q14 < -16384LL) { x_q14 = -16384LL; }
+
+        const bool neg = (x_q14 < 0LL);
+        const int32_t u_q14 = static_cast<int32_t>(neg ? -x_q14 : x_q14);
+        int32_t asin_q14;
+        if (u_q14 <= 8192) {
+            asin_q14 = asinPolyQ14(u_q14);
+        } else {
+            const uint32_t t_q28 = static_cast<uint32_t>(16384 - u_q14) << 13U;
+            const int32_t w_q14 = static_cast<int32_t>(isqrtU32(t_q28));
+            asin_q14 = 25736 - (2 * asinPolyQ14(w_q14));
+        }
+        if (neg) {
+            asin_q14 = -asin_q14;
+        }
+        const int64_t num = static_cast<int64_t>(asin_q14) * 1000LL;
+        const int64_t delta_pm = (num >= 0LL) ? ((num + 25736LL) / 51472LL)
+                                              : ((num - 25736LL) / 51472LL);
+        const int64_t tv = 500LL + delta_pm;
+        if (tv < 0LL) { return 0U; }
+        if (tv > 1000LL) { return 1000U; }
+        return static_cast<uint16_t>(tv);
+    }
+
     uint32_t effectiveSinSpan() const {
+        if (has_complete_cyc_ && (held_sin_max_ >= held_sin_min_)) {
+            return static_cast<uint32_t>(static_cast<int32_t>(held_sin_max_) -
+                                         static_cast<int32_t>(held_sin_min_));
+        }
         const uint32_t cur = cur_win_.sinSpan();
         const uint32_t prev = has_prev_win_ ? prev_win_.sinSpan() : 0U;
         return (cur > prev) ? cur : prev;
     }
 
     uint32_t effectiveCosSpan() const {
+        if (has_complete_cyc_ && (held_cos_max_ >= held_cos_min_)) {
+            return static_cast<uint32_t>(static_cast<int32_t>(held_cos_max_) -
+                                         static_cast<int32_t>(held_cos_min_));
+        }
         const uint32_t cur = cur_win_.cosSpan();
         const uint32_t prev = has_prev_win_ ? prev_win_.cosSpan() : 0U;
         return (cur > prev) ? cur : prev;
@@ -532,6 +683,24 @@ private:
     AmpWindow cur_win_{};
     AmpWindow prev_win_{};
     bool      has_prev_win_  = false;
+
+    /* Complete 360-deg Lissajous circle tracker & held bounds/TV A/B (1Vpp) */
+    bool     cyc_primed_        = false;
+    int64_t  cyc_start_phase64_ = 0;
+    uint16_t cyc_sector_mask_   = 0U;
+    int16_t  cyc_sin_min_       = 32767;
+    int16_t  cyc_sin_max_       = -32768;
+    int16_t  cyc_cos_min_       = 32767;
+    int16_t  cyc_cos_max_       = -32768;
+    bool     has_complete_cyc_  = false;
+    int16_t  held_sin_min_      = 0;
+    int16_t  held_sin_max_      = 0;
+    int16_t  held_cos_min_      = 0;
+    int16_t  held_cos_max_      = 0;
+    int32_t  tv_a_iir_q8_       = 0;
+    int32_t  tv_b_iir_q8_       = 0;
+    uint16_t tv_a_permille_     = LOWER_TV_INVALID;
+    uint16_t tv_b_permille_     = LOWER_TV_INVALID;
 };
 
 }  // namespace grating::lower

@@ -48,6 +48,7 @@ void LowerBoardApp::setDefaults() {
     ttl_hist_primed_   = false;
     ttl_sim_phase_u16_ = 0U;
     std::memset(&ttl_wave_, 0, sizeof(ttl_wave_));
+    resetTtlTvState();
     ttl_chan_mon_armed_    = false;
     ttl_pin_primed_        = false;
     ttl_prev_a_            = false;
@@ -122,6 +123,18 @@ void LowerBoardApp::resetAccumulator() {
     acc_[1] = 0;
     acc_count_ = 0U;
     polar_staged_ = false;
+}
+
+void LowerBoardApp::resetTtlTvState() {
+    ttl_tv_min_cnt_     = 0;
+    ttl_tv_max_cnt_     = 0;
+    ttl_tv_span_primed_ = false;
+    tv_ttl_a_q8_        = 0;
+    tv_ttl_b_q8_        = 0;
+    tv_ttl_a_permille_  = LOWER_TV_INVALID;
+    tv_ttl_b_permille_  = LOWER_TV_INVALID;
+    ttl_wave_.duty_a_permille = LOWER_TV_INVALID;
+    ttl_wave_.duty_b_permille = LOWER_TV_INVALID;
 }
 
 void LowerBoardApp::resetHilbertState() {
@@ -337,6 +350,7 @@ void LowerBoardApp::zeroAllPositions() {
     ttl_single_fault_       = false;
     ttl_fault_a_only_       = false;
     ttl_fault_b_only_       = false;
+    ttl_tv_span_primed_     = false;
 }
 
 lower_cordic_telem_t LowerBoardApp::cordicTelem() const {
@@ -371,6 +385,8 @@ lower_cordic_telem_t LowerBoardApp::cordicTelem() const {
     t.signal_quality   = liss.signalQuality();
     t.mode_echo        = work_mode_ & LOWER_MODE_PERSIST_MASK;
     t.phase_err_ddeg   = is_ttl ? ph_err_ttl_ddeg_ : ph_err_1vpp_ddeg_;
+    t.tv_a_permille    = is_ttl ? tv_ttl_a_permille_ : cordic_.tvAPermille();
+    t.tv_b_permille    = is_ttl ? tv_ttl_b_permille_ : cordic_.tvBPermille();
     if (is_ttl ? ph_err_ttl_valid_ : ph_err_1vpp_valid_) {
         t.signal_quality |= LOWER_SIG_PHASE_VALID;
     }
@@ -645,6 +661,16 @@ void LowerBoardApp::tickStc(uint32_t now_ms) {
 void LowerBoardApp::onMillisTick(uint32_t now_ms, int32_t j2_count) {
     encoder_.j2_count = j2_count;
 
+    /* Track traversed TTL edge span (20 um grating pitch = interp_ttl_ * 4 edges) */
+    if (!ttl_tv_span_primed_) {
+        ttl_tv_min_cnt_ = j2_count;
+        ttl_tv_max_cnt_ = j2_count;
+        ttl_tv_span_primed_ = true;
+    } else {
+        if (j2_count < ttl_tv_min_cnt_) { ttl_tv_min_cnt_ = j2_count; }
+        if (j2_count > ttl_tv_max_cnt_) { ttl_tv_max_cnt_ = j2_count; }
+    }
+
     /* 0. Measure 1Vpp electrical frequency (0.1 Hz) every 50 ms for adaptive Hilbert decimation */
     if ((work_mode_ & LOWER_MODE_TTL) == 0U) {
         const int64_t ph64 = cordic_.accumPhase64();
@@ -794,6 +820,35 @@ void LowerBoardApp::updateTtlWave(uint32_t now_ms, const lower_ttl_wave_t &wave)
         }
     }
 
+    const int64_t pitch_edges = static_cast<int64_t>(interp_ttl_) * static_cast<int64_t>(LOWER_TTL_QUAD_FACTOR);
+    const int64_t span_edges = ttl_tv_span_primed_
+        ? (static_cast<int64_t>(ttl_tv_max_cnt_) - static_cast<int64_t>(ttl_tv_min_cnt_))
+        : 0;
+    if (isTtlDualValid(now_ms) &&
+        (wave.duty_a_permille <= 1000U) &&
+        (wave.duty_b_permille <= 1000U) &&
+        (span_edges >= pitch_edges)) {
+        const int32_t ta_q8 = static_cast<int32_t>(wave.duty_a_permille) * 256;
+        const int32_t tb_q8 = static_cast<int32_t>(wave.duty_b_permille) * 256;
+        if (tv_ttl_a_permille_ > 1000U) {
+            tv_ttl_a_q8_ = ta_q8;
+        } else {
+            tv_ttl_a_q8_ += (ta_q8 - tv_ttl_a_q8_) / 4;
+        }
+        if (tv_ttl_b_permille_ > 1000U) {
+            tv_ttl_b_q8_ = tb_q8;
+        } else {
+            tv_ttl_b_q8_ += (tb_q8 - tv_ttl_b_q8_) / 4;
+        }
+        tv_ttl_a_permille_ = static_cast<uint16_t>((tv_ttl_a_q8_ + 128) / 256);
+        tv_ttl_b_permille_ = static_cast<uint16_t>((tv_ttl_b_q8_ + 128) / 256);
+        ttl_tv_min_cnt_ = encoder_.j2_count;
+        ttl_tv_max_cnt_ = encoder_.j2_count;
+        ttl_tv_span_primed_ = true;
+    }
+    ttl_wave_.duty_a_permille = tv_ttl_a_permille_;
+    ttl_wave_.duty_b_permille = tv_ttl_b_permille_;
+
     if (!isTtlDualValid(now_ms)) {
         ttl_wave_.vel_edges_s = 0;
         ttl_wave_.flags &= static_cast<uint8_t>(~LOWER_TTL_WAVE_PHASE_VALID);
@@ -873,6 +928,13 @@ void LowerBoardApp::writeCtrl(uint8_t value) {
     ctrl_ = value & static_cast<uint8_t>(LOWER_CTRL_RUN | LOWER_CTRL_TUNNEL);
     if ((ctrl_ & LOWER_CTRL_RUN) != old_run) {
         resetAccumulator();
+        if (((ctrl_ & LOWER_CTRL_RUN) != 0U) && ((work_mode_ & LOWER_MODE_TTL) != 0U)) {
+            src_sel_ = LOWER_SRC_J2_STC;
+            if (serial_.pollMs() == 0U) {
+                serial_.setPollMs(StcSerialHost::kDefaultPollMs);
+            }
+            serial_.cancelPending();
+        }
         acq_dirty_ = true;
     }
 }
@@ -885,6 +947,7 @@ void LowerBoardApp::writeWorkMode(uint8_t value) {
     if ((value & LOWER_MODE_RESET_AMP_STATS) != 0U) {
         cordic_.resetAmpStats();
         stc_cordic_.resetAmpStats();
+        resetTtlTvState();
         resetHilbertState();
     }
 
@@ -904,6 +967,7 @@ void LowerBoardApp::writeWorkMode(uint8_t value) {
         }
         if (now_ttl != was_ttl) {
             serial_.cancelPending();
+            resetTtlTvState();
             resetHilbertState();
         }
     } else {
@@ -914,6 +978,7 @@ void LowerBoardApp::writeWorkMode(uint8_t value) {
         if (now_ttl != was_ttl) {
             resetAccumulator();
             serial_.cancelPending();
+            resetTtlTvState();
             resetHilbertState();
         }
     }

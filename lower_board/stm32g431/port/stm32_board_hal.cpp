@@ -541,7 +541,7 @@ bool Stm32BoardHal::pollTtlWaveCapture(uint32_t now_ms, bool ttl_active,
         const uint32_t rem_a = DMA1_Channel3->CNDTR;
         const uint32_t rem_b = DMA1_Channel4->CNDTR;
         if ((rem_a != 0U) || (rem_b != 0U)) {
-            if ((now_ms - ttl_cap_start_ms_) < 120U) {
+            if ((now_ms - ttl_cap_start_ms_) < 150U) {
                 return false;
             }
             /* Safety abort on timeout (e.g. DMA stalled) */
@@ -568,8 +568,6 @@ bool Stm32BoardHal::pollTtlWaveCapture(uint32_t now_ms, bool ttl_active,
         out_wave.sample_count   = static_cast<uint8_t>(LOWER_TTL_WAVE_SAMPLES);
 
         uint8_t flags = 0U;
-        uint32_t high_a = 0U;
-        uint32_t high_b = 0U;
         uint32_t trans_a = 0U;
         uint32_t trans_b = 0U;
         bool z_seen = false;
@@ -578,8 +576,6 @@ bool Stm32BoardHal::pollTtlWaveCapture(uint32_t now_ms, bool ttl_active,
             const bool a_hi = (ttl_cap_a_[i] & PIN_J2_A) != 0U;
             const bool b_hi = (ttl_cap_b_[i] & PIN_J2_B) == 0U;
             const bool z_hi = (ttl_cap_b_[i] & PIN_J2_Z) == 0U;
-            if (a_hi) { high_a++; }
-            if (b_hi) { high_b++; }
             if (z_hi) { z_seen = true; }
             if (i > 0U) {
                 const bool pa_hi = (ttl_cap_a_[i - 1U] & PIN_J2_A) != 0U;
@@ -635,8 +631,47 @@ bool Stm32BoardHal::pollTtlWaveCapture(uint32_t now_ms, bool ttl_active,
             }
         }
 
-        out_wave.duty_a_permille = static_cast<uint16_t>((high_a * 1000U + kTtlCapLen / 2U) / kTtlCapLen);
-        out_wave.duty_b_permille = static_cast<uint16_t>((high_b * 1000U + kTtlCapLen / 2U) / kTtlCapLen);
+        /* Exact integer full-period duty cycle (prefers rising edges, falls back to falling edges) */
+        auto calcFullPeriodDuty = [&](bool is_ch_a) -> uint16_t {
+            size_t first_rise = 0U, last_rise = 0U;
+            size_t first_fall = 0U, last_fall = 0U;
+            uint32_t rise_cnt = 0U, fall_cnt = 0U;
+            for (size_t i = 1U; i < kTtlCapLen; ++i) {
+                const bool prev = is_ch_a ? ((ttl_cap_a_[i - 1U] & PIN_J2_A) != 0U)
+                                          : ((ttl_cap_b_[i - 1U] & PIN_J2_B) == 0U);
+                const bool curr = is_ch_a ? ((ttl_cap_a_[i] & PIN_J2_A) != 0U)
+                                          : ((ttl_cap_b_[i] & PIN_J2_B) == 0U);
+                if (!prev && curr) {
+                    if (rise_cnt == 0U) { first_rise = i; }
+                    last_rise = i;
+                    rise_cnt++;
+                } else if (prev && !curr) {
+                    if (fall_cnt == 0U) { first_fall = i; }
+                    last_fall = i;
+                    fall_cnt++;
+                }
+            }
+            size_t start_idx = 0U, end_idx = 0U;
+            if ((rise_cnt >= 2U) && (last_rise > first_rise)) {
+                start_idx = first_rise;
+                end_idx = last_rise;
+            } else if ((fall_cnt >= 2U) && (last_fall > first_fall)) {
+                start_idx = first_fall;
+                end_idx = last_fall;
+            } else {
+                return LOWER_TV_INVALID;
+            }
+            const size_t span = end_idx - start_idx;
+            size_t high_cnt = 0U;
+            for (size_t i = start_idx; i < end_idx; ++i) {
+                const bool hi = is_ch_a ? ((ttl_cap_a_[i] & PIN_J2_A) != 0U)
+                                        : ((ttl_cap_b_[i] & PIN_J2_B) == 0U);
+                if (hi) { high_cnt++; }
+            }
+            return static_cast<uint16_t>((high_cnt * 1000U + (span / 2U)) / span);
+        };
+        out_wave.duty_a_permille = calcFullPeriodDuty(true);
+        out_wave.duty_b_permille = calcFullPeriodDuty(false);
 
         /* Compute signed A->B phase difference via discrete Hilbert transform (0.1 deg) */
         HilbertPhaseEstimator::Result hres{};
@@ -651,14 +686,17 @@ bool Stm32BoardHal::pollTtlWaveCapture(uint32_t now_ms, bool ttl_active,
         return true;
     }
 
+    if (static_cast<int32_t>(ttl_cap_next_ms_ - now_ms) > 500) {
+        ttl_cap_next_ms_ = now_ms;
+    }
     if (static_cast<int32_t>(now_ms - ttl_cap_next_ms_) < 0) {
         return false;
     }
 
     /* Adaptive capture rate targeting ~48 samples/cycle (~5.3 full cycles in 256 pts) */
     const uint32_t cyc_hz = edge_rate_hz / 4U;
-    uint32_t target_fs = (cyc_hz > 0U) ? (cyc_hz * 48U) : 8000U;
-    if (target_fs < 8000U)    { target_fs = 8000U; }
+    uint32_t target_fs = (cyc_hz > 0U) ? (cyc_hz * 48U) : 2500U;
+    if (target_fs < 2500U)    { target_fs = 2500U; }
     if (target_fs > 4000000U) { target_fs = 4000000U; }
 
     /* Compute 170 MHz / (PSC+1) / (ARR+1) */
