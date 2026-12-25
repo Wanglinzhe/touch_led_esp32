@@ -93,10 +93,10 @@ select,input[type="text"],input[type="password"]{
 .left-col,.right-col{display:flex;flex-direction:column;gap:8px;min-height:0}
 .plot-card{flex:1;display:flex;flex-direction:column;min-height:0}
 .plot-body{flex:1;display:flex;align-items:center;justify-content:center;padding:8px;background:var(--panel);min-height:0;position:relative}
-#lissCanvas{background:#FFFFFF;border:1px solid #8A9652;box-shadow:inset 0 0 0 1px #E6ECBE;max-width:100%;max-height:100%}
-.strip-card{height:126px;display:flex;flex-direction:column}
-.strip-body{flex:1;padding:4px 8px 6px;background:var(--panel);min-height:0}
-#stripCanvas{width:100%;height:100%;display:block;background:#FFFFFF;border:1px solid #8A9652}
+#lissCanvas{background:#F4F9D8;max-width:100%;max-height:100%}
+.strip-card{height:122px;display:flex;flex-direction:column}
+.strip-body{flex:1;padding:2px 6px 4px;background:var(--card-bg);min-height:0}
+#stripCanvas{width:100%;height:100%;display:block;background:#F4F9D8}
 
 .enc-card{padding:10px 14px;display:flex;flex-direction:column;gap:8px;background:var(--panel)}
 .enc-top{display:flex;align-items:center;justify-content:space-between;gap:10px}
@@ -112,16 +112,15 @@ select,input[type="text"],input[type="password"]{
 .dir-badge{padding:5px 14px;border-radius:4px;font-weight:700;font-size:14px;background:#DFE4CF;color:#3E482C;min-width:84px;text-align:center}
 .dir-badge.fwd{background:#D7F5DF;color:#006E12;border:1px solid #2CA84E}
 .dir-badge.rev{background:#E0EEFF;color:#0B4BA3;border:1px solid #3B82F6}
+.dir-badge.fault{background:#FEE2E2;color:#B91C1C;border:1px solid #DC2626}
 
 .bars-card{flex:1;display:flex;flex-direction:column;min-height:0}
-.bars-body{flex:1;padding:12px 14px;background:var(--panel);display:flex;flex-direction:column;justify-content:space-between;gap:8px;min-height:0}
-.bar-row{display:grid;grid-template-columns:56px 1fr 122px;align-items:center;gap:10px}
-.bar-name{font-size:14px;font-weight:700;color:#1D2614}
-.bar-track{position:relative;height:22px;background:#FFFFFF;border:1.5px solid #222;border-radius:2px;overflow:hidden}
-.bar-fill{position:absolute;top:0;bottom:0;left:0;background:#22B048;transition:width .06s linear,left .06s linear}
-.bar-center{position:absolute;top:0;bottom:0;left:50%;width:1px;background:#444;opacity:.6;pointer-events:none}
-.bar-val{font-family:var(--mono);font-size:14px;font-weight:700;color:#151D0F;text-align:right;white-space:nowrap}
-.bars-summary{display:flex;align-items:center;justify-content:space-between;padding-top:6px;border-top:1px dashed #B5BF83;font-family:var(--mono);font-size:12.5px;color:var(--sub)}
+.bars-body{flex:1;padding:8px 12px 10px;background:var(--card-bg);display:flex;flex-direction:column;justify-content:space-between;gap:2px;min-height:0}
+.bar-row{display:grid;grid-template-columns:52px 1fr 84px;align-items:start;gap:8px;min-height:36px}
+.bar-name{font-size:13px;font-weight:700;color:#1D2614;line-height:20px}
+.bar-canvas{width:100%;height:34px;display:block}
+.bar-val{font-family:var(--mono);font-size:13px;font-weight:700;color:#151D0F;text-align:right;white-space:nowrap;line-height:20px}
+.bars-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:6px;border-top:1px dashed #B5BF83;font-family:var(--mono);font-size:12px;color:var(--sub);flex-wrap:wrap}
 
 .toolbar{
   display:flex;align-items:center;gap:8px;padding:6px 10px;
@@ -150,10 +149,10 @@ select,input[type="text"],input[type="password"]{
 .progress-txt{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-family:var(--mono);font-size:12px;font-weight:700;color:#111}
 .qual-badge{padding:2px 8px;border-radius:3px;font-size:11px;font-weight:700;background:#D7DCE0;color:#222}
 .qual-OK{background:#1E9E46;color:#fff}
-.qual-USABLE{background:#2074D4;color:#fff}
-.qual-WEAK{background:#D97706;color:#fff}
-.qual-CLIP{background:#D92B2B;color:#fff}
-.qual-LOST{background:#666D62;color:#fff}
+.qual-USE{background:#2074D4;color:#fff}
+.qual-WEAK{background:#B88214;color:#fff}
+.qual-CLIP{background:#C93636;color:#fff}
+.qual-LOST{background:#6E7868;color:#fff}
 </style>
 </head>
 <body>
@@ -226,17 +225,17 @@ select,input[type="text"],input[type="password"]{
       <div class="left-col">
         <div class="card plot-card">
           <div class="card-hdr">
-            <span id="plotHdr">Lissajous 1:1 (±1.5 V)</span>
+            <span id="plotHdr">X/Y-Display   1Vpp</span>
             <span id="plotPersist">余辉 500 ms</span>
           </div>
-          <div class="plot-body" id="plotBody">
-            <canvas id="lissCanvas" width="380" height="380"></canvas>
+          <div class="plot-body" id="plotBody" style="background:var(--card-bg)">
+            <canvas id="lissCanvas" width="420" height="340"></canvas>
           </div>
         </div>
         <div class="card strip-card">
           <div class="card-hdr">
-            <span id="stripHdr">Raw Signal Monitor</span>
-            <span id="stripInfo" style="font-family:var(--mono);font-weight:600">--</span>
+            <span id="stripHdr">PWT Amp</span>
+            <span id="stripInfo" style="font-family:var(--mono);font-weight:600">R: ---- mV  Z:0(#0)</span>
           </div>
           <div class="strip-body">
             <canvas id="stripCanvas" width="600" height="90"></canvas>
@@ -247,39 +246,39 @@ select,input[type="text"],input[type="password"]{
       <div class="right-col">
         <div class="card">
           <div class="card-hdr">
-            <span id="encTitle">Position / Zero Reference</span>
-            <span id="encModeBadge" style="font-family:var(--mono)">1Vpp</span>
+            <span id="encTitle">Position  [1Vpp]</span>
+            <span id="encModeBadge" style="font-family:var(--mono)">1 Vpp</span>
           </div>
           <div class="enc-card">
             <div class="enc-top">
               <div>
                 <div id="posVal" class="pos-value">+0.0000 mm</div>
-                <div id="posSub" class="pos-sub">0 cnt · cyc=0</div>
+                <div id="posSub" class="pos-sub">Cnt: 0 · Cyc: 0 · N = 256</div>
               </div>
               <div style="display:flex;flex-direction:column;gap:8px;align-items:flex-end">
                 <div id="dirBadge" class="dir-badge">STOP</div>
-                <div id="zBadge" class="z-badge"><span class="z-led"></span><span id="zText">Z #0</span></div>
+                <div id="zBadge" class="z-badge"><span class="z-led"></span><span id="zText">ZERO</span><span id="zBadgeSub" style="font-family:var(--mono);font-size:11.5px;color:#4B5536;margin-left:2px">L=0 #0</span></div>
               </div>
             </div>
-            <div id="zInfo" class="pos-sub">零位参考：等待触发（收到零位信号后绿灯亮 0.5 s）</div>
+            <div id="zInfo" class="pos-sub">R: ---- mV   Ph: ---.-°   Z: #0</div>
           </div>
         </div>
 
         <div class="card bars-card">
           <div class="card-hdr">
-            <span id="ampTitle">Signal Evaluation (ATS)</span>
+            <span id="ampTitle">Signal  (1Vpp)</span>
             <span id="qualBadge" class="qual-badge qual-LOST">LOST</span>
           </div>
           <div class="bars-body">
-            <div class="bar-row"><div class="bar-name" id="bn0">R</div><div class="bar-track"><div id="bf0" class="bar-fill"></div></div><div class="bar-val" id="bv0">--</div></div>
-            <div class="bar-row"><div class="bar-name" id="bn1">Sin</div><div class="bar-track"><div id="bf1" class="bar-fill"></div></div><div class="bar-val" id="bv1">--</div></div>
-            <div class="bar-row"><div class="bar-name" id="bn2">Cos</div><div class="bar-track"><div id="bf2" class="bar-fill"></div></div><div class="bar-val" id="bv2">--</div></div>
-            <div class="bar-row"><div class="bar-name" id="bn3">PHA</div><div class="bar-track"><div class="bar-center"></div><div id="bf3" class="bar-fill"></div></div><div class="bar-val" id="bv3">--</div></div>
-            <div class="bar-row"><div class="bar-name" id="bn4">TVA</div><div class="bar-track"><div class="bar-center"></div><div id="bf4" class="bar-fill"></div></div><div class="bar-val" id="bv4">--</div></div>
-            <div class="bar-row"><div class="bar-name" id="bn5">TVB</div><div class="bar-track"><div class="bar-center"></div><div id="bf5" class="bar-fill"></div></div><div class="bar-val" id="bv5">--</div></div>
+            <div class="bar-row" id="barRow0"><div class="bar-name" id="bn0">Sig A</div><canvas id="bc0" class="bar-canvas" width="320" height="34"></canvas><div class="bar-val" id="bv0">-.--- V</div></div>
+            <div class="bar-row" id="barRow1"><div class="bar-name" id="bn1">Sig B</div><canvas id="bc1" class="bar-canvas" width="320" height="34"></canvas><div class="bar-val" id="bv1">-.--- V</div></div>
+            <div class="bar-row" id="barRow2"><div class="bar-name" id="bn2">A / B</div><canvas id="bc2" class="bar-canvas" width="320" height="34"></canvas><div class="bar-val" id="bv2">-.---</div></div>
+            <div class="bar-row" id="barRow3"><div class="bar-name" id="bn3">Pha</div><canvas id="bc3" class="bar-canvas" width="320" height="34"></canvas><div class="bar-val" id="bv3">---.-°</div></div>
+            <div class="bar-row" id="barRow4"><div class="bar-name" id="bn4">TV A</div><canvas id="bc4" class="bar-canvas" width="320" height="34"></canvas><div class="bar-val" id="bv4">--.- %</div></div>
+            <div class="bar-row" id="barRow5"><div class="bar-name" id="bn5">TV B</div><canvas id="bc5" class="bar-canvas" width="320" height="34"></canvas><div class="bar-val" id="bv5">--.- %</div></div>
             <div class="bars-summary">
-              <span id="ampSumLeft">Rmin/Rmax: -- / -- mV</span>
-              <span id="ampSumRight">Cfg: --</span>
+              <span id="ampSumLeft">SINpp: ---- mV · COSpp: ---- mV</span>
+              <span id="ampSumRight">Rmin..max: ----..---- mV · Rad: --</span>
             </div>
           </div>
         </div>
@@ -392,18 +391,25 @@ select,input[type="text"],input[type="password"]{
 const INTERP_1VPP = [4,10,20,40,100,200,256,400,1000,1024,2000,4096];
 const INTERP_TTL  = [5,10,25,50,100,250,500,1000,2500,5000,20000];
 const MODE_TTL = 1, MODE_CAL_OUT = 2, TV_INVALID = 0xFFFF;
-const ENC_FLAG_J1_Z_LVL=1, ENC_FLAG_J2_Z_LVL=2, ENC_FLAG_J1_Z_LATCH=4, ENC_FLAG_J2_Z_LATCH=8;
+const ENC_FLAG_J1_Z_LVL=1, ENC_FLAG_J2_Z_LVL=2, ENC_FLAG_J1_Z_LATCH=4, ENC_FLAG_J2_Z_LATCH=8, ENC_FLAG_J2_Z_VALID=32;
+const TTL_WAVE_PHASE_VALID=2, TTL_WAVE_A_LVL=4, TTL_WAVE_B_LVL=8, TTL_WAVE_Z_LVL=16, TTL_WAVE_A_ACTIVE=64, TTL_WAVE_B_ACTIVE=128;
+const SIG_OK=1, SIG_WEAK=2, SIG_CLIP=4, SIG_LOST=8, SIG_USABLE=64, SIG_PHASE_VALID=128;
 
 let state = {
   connected:false, debugEntered:false, acquiring:false,
   workMode: MODE_CAL_OUT, interp1vpp:256, interpTtl:5, pitchNm:20000,
   pointSeq:0, lastSyncSeq:-1, p2Mask:0x0D,
   zFlashUntil:0, prevJ1Z:0, prevJ2Z:0, zPrimed:false,
-  heldTva:TV_INVALID, heldTvb:TV_INVALID,
   dots:[], capturedDots:[], captureActive:false, captureEnd:0,
-  sinHist:[], cosHist:[], lastSnap:null,
+  lastDotTs:0, lastSnap:null,
   updModalDismissed:false, updWasRunning:false,
 };
+
+function fmtPhase(valid, errDdeg){
+  if(!valid) return "---.-°";
+  const v = errDdeg / 10;
+  return `${v >= 0 ? "+" : ""}${v.toFixed(1)}°`;
+}
 
 function fmtResNm(nm){
   if(nm>=1000){const u=nm/1000; return (Math.abs(u-Math.round(u))<1e-3?Math.round(u):+u.toFixed(3))+" um";}
@@ -521,16 +527,17 @@ async function sendUi(cmd){
       cmd, work_mode:state.workMode, interp_1vpp:state.interp1vpp,
       interp_ttl:state.interpTtl, pitch_nm:state.pitchNm
     })});
-    if(cmd==="ENTER_DEBUG"){ state.debugEntered = true; state.dots = []; state.heldTva=TV_INVALID; state.heldTvb=TV_INVALID; }
-    if(cmd==="START_ACQ"){ state.debugEntered = true; state.acquiring = true; state.dots = []; state.pointSeq = 0; }
+    if(cmd==="ENTER_DEBUG"){ state.debugEntered = true; state.dots = []; state.lastDotTs = 0; }
+    if(cmd==="START_ACQ"){ state.debugEntered = true; state.acquiring = true; state.dots = []; state.pointSeq = 0; state.lastDotTs = 0; }
     if(cmd==="STOP_ACQ"){ state.acquiring = false; state.captureActive = false; }
-    if(cmd==="EXIT_DEBUG"){ state.debugEntered = false; state.acquiring = false; state.captureActive = false; state.capturedDots = []; state.heldTva=TV_INVALID; state.heldTvb=TV_INVALID; }
+    if(cmd==="EXIT_DEBUG"){ state.debugEntered = false; state.acquiring = false; state.captureActive = false; state.capturedDots = []; state.lastDotTs = 0; }
     applyPageVisibility();
+    if(state.debugEntered){ renderAtsBars(state.lastSnap); drawStrip(); }
   }catch(e){ alert("操作失败: "+e.message); }
 }
 function onStart(){ sendUi("START_ACQ"); }
-function onResetAmp(){ state.heldTva=TV_INVALID; state.heldTvb=TV_INVALID; clearPlot(); sendUi("RST_AMP"); }
-function clearPlot(){ state.dots=[]; state.capturedDots=[]; state.captureActive=false; document.getElementById("tbCapture").textContent="Capture 5s"; }
+function onResetAmp(){ clearPlot(); sendUi("RST_AMP"); }
+function clearPlot(){ state.dots=[]; state.capturedDots=[]; state.captureActive=false; state.lastDotTs=0; document.getElementById("tbCapture").textContent="Capture 5s"; }
 function onCapture5s(){
   if(!state.acquiring) return;
   state.capturedDots = [];
@@ -538,26 +545,239 @@ function onCapture5s(){
   state.captureEnd = performance.now() + 5000;
 }
 
-function setBar(i, frac, color, text, bipolar=false){
-  const el = document.getElementById("bf"+i);
-  const f = Math.max(0, Math.min(1, frac));
-  if(bipolar){
-    const w = Math.abs(f - 0.5) * 100;
-    const left = Math.min(f, 0.5) * 100;
-    el.style.left = left + "%"; el.style.width = w + "%";
-  }else{
-    el.style.left = "0%"; el.style.width = (f*100) + "%";
+function drawAtsBar(idx, opts){
+  const {name, vmin, vmax, tolLo, tolHi, warnLo=0, warnHi=0, val=0, valid=false,
+         centerOrigin=false, hasWarn=false, majorStep=0, labels=null, text="--", outOfRange=false} = opts;
+  document.getElementById("bn"+idx).textContent = name;
+  const valEl = document.getElementById("bv"+idx);
+  valEl.textContent = text;
+  valEl.style.color = !valid ? "#4B5536" : (outOfRange ? "#D92B2B" : "#161A10");
+
+  const c = document.getElementById("bc"+idx);
+  const cssW = c.clientWidth || 320;
+  const cssH = c.clientHeight || 34;
+  const dpr = window.devicePixelRatio || 1;
+  const pw = Math.round(cssW * dpr), ph = Math.round(cssH * dpr);
+  if(c.width !== pw || c.height !== ph){ c.width = pw; c.height = ph; }
+  const ctx = c.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = "#F4F9D8";
+  ctx.fillRect(0, 0, cssW, cssH);
+
+  const tx0 = 10, tw = Math.max(40, cssW - 20), ty = 2, th = 16;
+  const mapX = (v)=>{
+    if(vmax <= vmin) return tx0;
+    const f = Math.max(0, Math.min(1, (v - vmin) / (vmax - vmin)));
+    return tx0 + f * tw;
+  };
+
+  ctx.fillStyle = "#FFFFFF";
+  ctx.fillRect(tx0, ty, tw, th);
+
+  if(valid){
+    const inOk = (val >= tolLo) && (val <= tolHi);
+    const inWarn = hasWarn && (val >= warnLo) && (val <= warnHi) && !inOk;
+    ctx.fillStyle = inOk ? "#22B048" : (inWarn ? "#2074D4" : "#D92B2B");
+    if(centerOrigin){
+      const xm = mapX((vmin + vmax) / 2);
+      const xv = mapX(val);
+      const lx = Math.min(xm, xv), rx = Math.max(xm, xv);
+      const bw = rx - lx;
+      if(bw < 6){
+        const cx = Math.max(tx0 + 1, Math.min(tx0 + tw - 7, xv - 3));
+        ctx.fillRect(cx, ty + 1, 6, th - 2);
+      }else{
+        ctx.fillRect(lx, ty + 1, bw, th - 2);
+      }
+    }else{
+      const xv = mapX(val);
+      const fw = Math.max(2, xv - tx0 - 1);
+      ctx.fillRect(tx0 + 1, ty + 1, Math.min(tw - 2, fw), th - 2);
+    }
   }
-  el.style.background = color;
-  document.getElementById("bv"+i).textContent = text;
+
+  if(hasWarn){
+    ctx.fillStyle = "#2074D4";
+    ctx.fillRect(Math.round(mapX(warnLo)) - 1, ty, 2, th);
+    ctx.fillRect(Math.round(mapX(warnHi)) - 1, ty, 2, th);
+  }
+
+  ctx.fillStyle = "#D92B2B";
+  ctx.fillRect(Math.round(mapX(tolLo)) - 1, ty, 2, th);
+  ctx.fillRect(Math.round(mapX(tolHi)) - 1, ty, 2, th);
+
+  ctx.strokeStyle = "#222222";
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(tx0 + 0.5, ty + 0.5, tw - 1, th - 1);
+
+  if(majorStep > 0){
+    ctx.strokeStyle = "#5C6638";
+    ctx.lineWidth = 1;
+    ctx.fillStyle = "#4B5536";
+    ctx.font = "10px Consolas, monospace";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    let idxLbl = 0;
+    for(let tv = vmin; tv <= vmax + 1e-6; tv += majorStep){
+      const px = Math.round(mapX(tv)) + 0.5;
+      ctx.beginPath(); ctx.moveTo(px, ty + th); ctx.lineTo(px, ty + th + 3); ctx.stroke();
+      if(labels && idxLbl < labels.length){
+        ctx.fillText(labels[idxLbl], px, ty + th + 4);
+      }
+      idxLbl++;
+    }
+  }
+}
+
+function renderAtsBars(snap){
+  const isTtl = snap ? snap.is_ttl : ((state.workMode & MODE_TTL) !== 0);
+  const tv = !!snap;
+  const t = snap ? snap.telem : null;
+  document.getElementById("barRow5").classList.toggle("hidden", isTtl);
+
+  if(!isTtl){
+    const sinMv = tv ? t.sin_vpp_mv : 0;
+    const cosMv = tv ? t.cos_vpp_mv : 0;
+    const ratioOk = tv && sinMv > 20 && cosMv > 20;
+    const ratioM = ratioOk ? Math.round((sinMv * 1000) / cosMv) : 0;
+    const phOk = tv && ((t.signal_quality & SIG_PHASE_VALID) !== 0);
+    const phDdeg = phOk ? t.phase_err_ddeg : 0;
+    const tvaOk = tv && (t.tv_a_permille <= 1000);
+    const tvbOk = tv && (t.tv_b_permille <= 1000);
+    const tvaPm = tvaOk ? t.tv_a_permille : 0;
+    const tvbPm = tvbOk ? t.tv_b_permille : 0;
+
+    drawAtsBar(0, {
+      name:"Sig A", vmin:400, vmax:1400, tolLo:850, tolHi:1150, warnLo:700, warnHi:1300,
+      hasWarn:true, val:sinMv, valid:tv, majorStep:200,
+      labels:["0.4","0.6","0.8","1.0","1.2","1.4"],
+      text: tv ? `${(sinMv/1000).toFixed(3)} V` : "-.--- V",
+      outOfRange: tv && (sinMv < 700 || sinMv > 1300),
+    });
+    drawAtsBar(1, {
+      name:"Sig B", vmin:400, vmax:1400, tolLo:850, tolHi:1150, warnLo:700, warnHi:1300,
+      hasWarn:true, val:cosMv, valid:tv, majorStep:200,
+      labels:["0.4","0.6","0.8","1.0","1.2","1.4"],
+      text: tv ? `${(cosMv/1000).toFixed(3)} V` : "-.--- V",
+      outOfRange: tv && (cosMv < 700 || cosMv > 1300),
+    });
+    drawAtsBar(2, {
+      name:"A / B", vmin:600, vmax:1400, tolLo:900, tolHi:1100, centerOrigin:true,
+      val:ratioM, valid:ratioOk, majorStep:200,
+      labels:["0.6","0.8","1.0","1.2","1.4"],
+      text: ratioOk ? `${(ratioM/1000).toFixed(3)}` : "-.---",
+      outOfRange: ratioOk && (ratioM < 900 || ratioM > 1100),
+    });
+    drawAtsBar(3, {
+      name:"Pha", vmin:-150, vmax:150, tolLo:-50, tolHi:50, centerOrigin:true,
+      val:phDdeg, valid:phOk, majorStep:50,
+      labels:["-15","-10","-5","0","5","10","15"],
+      text: fmtPhase(phOk, phDdeg),
+      outOfRange: phOk && (phDdeg < -50 || phDdeg > 50),
+    });
+    drawAtsBar(4, {
+      name:"TV A", vmin:300, vmax:700, tolLo:450, tolHi:550, centerOrigin:true,
+      val:tvaPm, valid:tvaOk, majorStep:100,
+      labels:["30","40","50","60","70%"],
+      text: tvaOk ? `${(tvaPm/10).toFixed(1)} %` : "--.- %",
+      outOfRange: tvaOk && (tvaPm < 450 || tvaPm > 550),
+    });
+    drawAtsBar(5, {
+      name:"TV B", vmin:300, vmax:700, tolLo:450, tolHi:550, centerOrigin:true,
+      val:tvbPm, valid:tvbOk, majorStep:100,
+      labels:["30","40","50","60","70%"],
+      text: tvbOk ? `${(tvbPm/10).toFixed(1)} %` : "--.- %",
+      outOfRange: tvbOk && (tvbPm < 450 || tvbPm > 550),
+    });
+
+    const sumL = document.getElementById("ampSumLeft");
+    sumL.style.color = "";
+    sumL.textContent = tv ? `SINpp: ${sinMv} mV · COSpp: ${cosMv} mV` : "SINpp: ---- mV · COSpp: ---- mV";
+    document.getElementById("ampSumRight").textContent = tv
+      ? `Rmin..max: ${t.radius_min_mv}..${t.radius_max_mv} mV · Rad: ${t.radius_counts}`
+      : "Rmin..max: ----..---- mV · Rad: --";
+  } else {
+    const rMv = tv ? Math.round((t.vpp_avg_mv + 1) / 2) : 0;
+    const phOk = tv && ((t.signal_quality & SIG_PHASE_VALID) !== 0);
+    const phDdeg = phOk ? t.phase_err_ddeg : 0;
+    const tvaOk = tv && (t.tv_a_permille <= 1000);
+    const tvbOk = tv && (t.tv_b_permille <= 1000);
+    const tvaPm = tvaOk ? t.tv_a_permille : 0;
+    const tvbPm = tvbOk ? t.tv_b_permille : 0;
+    const rateHz = tv ? t.ttl_edge_rate_hz : 0;
+    const rateKhz10 = Math.min(10000, Math.floor(rateHz / 100));
+
+    drawAtsBar(0, {
+      name:"Sig R", vmin:400, vmax:1400, tolLo:850, tolHi:1150, warnLo:700, warnHi:1300,
+      hasWarn:true, val:rMv, valid:tv, majorStep:200,
+      labels:["0.4","0.6","0.8","1.0","1.2","1.4"],
+      text: tv ? `${(rMv/1000).toFixed(3)} V` : "-.--- V",
+      outOfRange: tv && (rMv < 700 || rMv > 1300),
+    });
+    drawAtsBar(1, {
+      name:"Pha", vmin:-150, vmax:150, tolLo:-50, tolHi:50, centerOrigin:true,
+      val:phDdeg, valid:phOk, majorStep:50,
+      labels:["-15","-10","-5","0","5","10","15"],
+      text: fmtPhase(phOk, phDdeg),
+      outOfRange: phOk && (phDdeg < -50 || phDdeg > 50),
+    });
+    drawAtsBar(2, {
+      name:"TV A", vmin:300, vmax:700, tolLo:450, tolHi:550, centerOrigin:true,
+      val:tvaPm, valid:tvaOk, majorStep:100,
+      labels:["30","40","50","60","70%"],
+      text: tvaOk ? `${(tvaPm/10).toFixed(1)} %` : "--.- %",
+      outOfRange: tvaOk && (tvaPm < 450 || tvaPm > 550),
+    });
+    drawAtsBar(3, {
+      name:"TV B", vmin:300, vmax:700, tolLo:450, tolHi:550, centerOrigin:true,
+      val:tvbPm, valid:tvbOk, majorStep:100,
+      labels:["30","40","50","60","70%"],
+      text: tvbOk ? `${(tvbPm/10).toFixed(1)} %` : "--.- %",
+      outOfRange: tvbOk && (tvbPm < 450 || tvbPm > 550),
+    });
+    drawAtsBar(4, {
+      name:"Rate", vmin:0, vmax:5000, tolLo:0, tolHi:4000,
+      val:rateKhz10, valid:tv, majorStep:1000,
+      labels:["0","100","200","300","400","500"],
+      text: tv ? (rateHz >= 1000 ? `${(rateHz/1000).toFixed(1)}kHz` : `${rateHz} Hz`) : "--- Hz",
+      outOfRange: tv && rateKhz10 > 4000,
+    });
+
+    const sumL = document.getElementById("ampSumLeft");
+    const tw = snap ? snap.ttl_wave : null;
+    const aAct = tw && ((tw.flags & TTL_WAVE_A_ACTIVE) !== 0);
+    const bAct = tw && ((tw.flags & TTL_WAVE_B_ACTIVE) !== 0);
+    const singleFault = !!tw && (aAct !== bAct);
+    if(singleFault){
+      sumL.style.color = "#D92B2B";
+      sumL.textContent = `1-CH FAULT: ${aAct ? "B" : "A"} LOST (No Vel / Plot)`;
+    } else if(tw && (tw.flags & TTL_WAVE_PHASE_VALID)){
+      sumL.style.color = "";
+      const dph = fmtPhase(true, tw.phase_diff_ddeg);
+      const da = tvaOk ? `${(tvaPm/10).toFixed(1)}%` : "--.-%";
+      const db = tvbOk ? `${(tvbPm/10).toFixed(1)}%` : "--.-%";
+      sumL.textContent = `dPh: ${dph} · DA: ${da} · DB: ${db}`;
+    } else {
+      sumL.style.color = "";
+      sumL.textContent = "dPh: ---.-° · DA: --.-% · DB: --.-%";
+    }
+    const pitchNm = snap ? snap.pitch_nm : state.pitchNm;
+    const nTtl = snap ? snap.interp_ttl : state.interpTtl;
+    const velMmS = (tw && nTtl > 0) ? ((tw.vel_edges_s * pitchNm) / (nTtl * 4) / 1e6) : 0;
+    document.getElementById("ampSumRight").textContent = tv
+      ? `Vel: ${velMmS>=0?"+":""}${velMmS.toFixed(2)} mm/s · R: ${Math.round((t.radius_min_mv+1)/2)}..${Math.round((t.radius_max_mv+1)/2)} mV`
+      : "Vel: --.-- mm/s · R: --..-- mV";
+  }
 }
 
 function updateTelemetry(snap){
   const t = snap.telem, enc = snap.encoder, tw = snap.ttl_wave;
   const isTtl = snap.is_ttl;
-  document.getElementById("encModeBadge").textContent = isTtl ? "TTL (KS20-N)" : "1Vpp (A000)";
+  document.getElementById("encTitle").textContent = isTtl ? "Position  [TTL]" : "Position  [1Vpp]";
+  document.getElementById("ampTitle").textContent = isTtl ? "Signal  (TTL)" : "Signal  (1Vpp)";
+  document.getElementById("encModeBadge").textContent = isTtl ? "TTL" : "1 Vpp";
   document.getElementById("plotPersist").textContent = isTtl ? "余辉 250 ms" : "余辉 500 ms";
-  document.getElementById("plotHdr").textContent = isTtl ? "TTL Lissajous 1:1 (±1.5 V)" : "1Vpp Lissajous 1:1 (±1.5 V)";
+  document.getElementById("plotHdr").textContent = isTtl ? "X/Y-Display   TTL" : "X/Y-Display   1Vpp";
 
   const nm = t.pos_nm;
   let posTxt;
@@ -565,14 +785,27 @@ function updateTelemetry(snap){
   else if(Math.abs(nm) >= 1000) posTxt = (nm>=0?"+":"") + (nm/1e3).toFixed(3) + " um";
   else posTxt = (nm>=0?"+":"") + nm + " nm";
   document.getElementById("posVal").textContent = posTxt;
-  document.getElementById("posSub").textContent = isTtl
-    ? `cnt=${t.pos_ttl} · vel=${tw.vel_edges_s} Hz`
-    : `cnt=${t.pos_1vpp} · cyc=${t.cycles_1vpp}`;
 
-  const dir = isTtl ? t.dir_ttl : t.dir_1vpp;
+  if(isTtl){
+    const effDiv = (snap.interp_ttl || 1) * 4;
+    const spdMmS = (t.ttl_edge_rate_hz * snap.pitch_nm) / (effDiv * 1e6);
+    document.getElementById("posSub").textContent = `Cnt: ${t.pos_ttl>=0?"+":""}${t.pos_ttl} · ${t.ttl_edge_rate_hz} Hz · ${spdMmS.toFixed(2)} mm/s`;
+  } else {
+    document.getElementById("posSub").textContent = `Cnt: ${t.pos_1vpp>=0?"+":""}${t.pos_1vpp} · Cyc: ${t.cycles_1vpp>=0?"+":""}${t.cycles_1vpp} · N = ${snap.interp_1vpp}`;
+  }
+
+  const aAct = (tw.flags & TTL_WAVE_A_ACTIVE) !== 0;
+  const bAct = (tw.flags & TTL_WAVE_B_ACTIVE) !== 0;
+  const singleFault = isTtl && (aAct !== bAct);
   const db = document.getElementById("dirBadge");
-  db.textContent = dir > 0 ? "FWD →" : (dir < 0 ? "← REV" : "STOP");
-  db.className = "dir-badge" + (dir>0?" fwd":(dir<0?" rev":""));
+  if(singleFault){
+    db.textContent = "1-CH";
+    db.className = "dir-badge fault";
+  } else {
+    const dir = isTtl ? t.dir_ttl : t.dir_1vpp;
+    db.textContent = dir > 0 ? "FWD (+)" : (dir < 0 ? "REV (-)" : "STOP");
+    db.className = "dir-badge" + (dir>0?" fwd":(dir<0?" rev":""));
+  }
 
   const j1z = enc.j1_z_count, j2z = enc.j2_index_count;
   const latch = isTtl ? ((enc.flags & ENC_FLAG_J2_Z_LATCH)!==0) : ((enc.flags & ENC_FLAG_J1_Z_LATCH)!==0);
@@ -583,119 +816,131 @@ function updateTelemetry(snap){
   }
   state.zPrimed = true; state.prevJ1Z = j1z; state.prevJ2Z = j2z;
   const lit = performance.now() < state.zFlashUntil;
-  const zb = document.getElementById("zBadge");
-  zb.classList.toggle("lit", lit);
-  document.getElementById("zText").textContent = isTtl ? `Z #${j2z}` : `Z #${j1z}`;
-  document.getElementById("zInfo").textContent = isTtl
-    ? `TTL 零位：计数=${j2z} · 位置=${enc.j2_index_pos} · 电平=${(enc.flags&ENC_FLAG_J2_Z_LVL)?1:0}`
-    : `1Vpp 零位：计数=${j1z} · R=${(enc.j1_z_seq>>>16)} mV · 电平=${(enc.flags&ENC_FLAG_J1_Z_LVL)?1:0}`;
+  const zLvl = isTtl ? ((enc.flags & ENC_FLAG_J2_Z_LVL)?1:0) : ((enc.flags & ENC_FLAG_J1_Z_LVL)?1:0);
+  const zCnt = isTtl ? j2z : j1z;
+  document.getElementById("zBadge").classList.toggle("lit", lit);
+  document.getElementById("zText").textContent = "ZERO";
+  document.getElementById("zBadgeSub").textContent = `L=${zLvl} #${zCnt}`;
+
+  const rDisp = isTtl ? Math.round((t.vpp_avg_mv+1)/2) : t.vpp_avg_mv;
+  const phValid = (t.signal_quality & SIG_PHASE_VALID) !== 0;
+  const phStr = fmtPhase(phValid, t.phase_err_ddeg);
+  const zSummary = (isTtl && (enc.flags & ENC_FLAG_J2_Z_VALID)) ? `Z@${enc.j2_index_pos}` : `Z: #${zCnt}`;
+  document.getElementById("zInfo").textContent = `R: ${rDisp} mV   Ph: ${phStr}   ${zSummary}`;
 
   const q = t.signal_quality;
   const qb = document.getElementById("qualBadge");
-  let qName="LOST", qCls="qual-LOST";
-  if(q & 4){ qName="CLIP"; qCls="qual-CLIP"; }
-  else if(q & 1){ qName="OK"; qCls="qual-OK"; }
-  else if(q & 64){ qName="USABLE"; qCls="qual-USABLE"; }
-  else if(q & 2){ qName="WEAK"; qCls="qual-WEAK"; }
+  let qName="OK", qCls="qual-OK";
+  if(q & SIG_LOST){ qName="LOST"; qCls="qual-LOST"; }
+  else if(q & SIG_CLIP){ qName="CLIP"; qCls="qual-CLIP"; }
+  else if(q & SIG_WEAK){ qName="WEAK"; qCls="qual-WEAK"; }
+  else if(q & SIG_USABLE){ qName="USE"; qCls="qual-USE"; }
   qb.textContent = qName; qb.className = "qual-badge " + qCls;
 
-  if(t.tv_a_permille <= 1000) state.heldTva = t.tv_a_permille;
-  if(t.tv_b_permille <= 1000) state.heldTvb = t.tv_b_permille;
-
-  const rDisp = isTtl ? Math.round((t.vpp_avg_mv+1)/2) : t.vpp_avg_mv;
-  const rCol = (q&4)?"#D92B2B":(q&1)?"#22B048":(q&64)?"#2074D4":(q&2)?"#EAB308":"#9BA398";
-  setBar(0, rDisp/1500, rCol, `${(rDisp/1000).toFixed(3)} V`);
-
-  if(isTtl){
-    document.getElementById("bn1").textContent = "Vel";
-    document.getElementById("bn2").textContent = "Rate";
-    setBar(1, Math.min(1, Math.abs(tw.vel_edges_s)/200000), "#2074D4", `${tw.vel_edges_s} Hz`);
-    setBar(2, Math.min(1, t.ttl_edge_rate_hz/200000), "#168A4E", `${t.ttl_edge_rate_hz} Hz`);
-    document.getElementById("ampSumLeft").textContent = `R=${rDisp} mV · Rmin/max: ${Math.round(t.radius_min_mv/2)}/${Math.round(t.radius_max_mv/2)} mV`;
-    document.getElementById("ampSumRight").textContent = `Res=${fmtResNm(snap.pitch_nm/4/snap.interp_ttl)}`;
-  } else {
-    document.getElementById("bn1").textContent = "Sin";
-    document.getElementById("bn2").textContent = "Cos";
-    setBar(1, t.sin_vpp_mv/1500, "#22B048", `${(t.sin_vpp_mv/1000).toFixed(3)} V`);
-    setBar(2, t.cos_vpp_mv/1500, "#2074D4", `${(t.cos_vpp_mv/1000).toFixed(3)} V`);
-    document.getElementById("ampSumLeft").textContent = `Rmin/Rmax: ${t.radius_min_mv} / ${t.radius_max_mv} mV`;
-    document.getElementById("ampSumRight").textContent = `N=${snap.interp_1vpp} · Res=${fmtResNm(snap.pitch_nm/snap.interp_1vpp)}`;
-  }
-
-  const phValid = (q & 0x80) !== 0;
-  if(phValid){
-    const deg = t.phase_err_ddeg / 10;
-    const pc = Math.abs(deg)<=2?"#22B048":Math.abs(deg)<=6?"#2074D4":"#D92B2B";
-    setBar(3, 0.5 + (deg/60), pc, `${deg>=0?"+":""}${deg.toFixed(1)}°`, true);
-  } else {
-    setBar(3, 0.5, "#B0B6AA", "N/A", true);
-  }
-
-  const tva = state.heldTva <= 1000 ? state.heldTva/10 : null;
-  const tvb = state.heldTvb <= 1000 ? state.heldTvb/10 : null;
-  if(tva!==null) setBar(4, 0.5 + (tva-50)/40, Math.abs(tva-50)<=5?"#22B048":"#D97706", `${tva.toFixed(1)}%`, true);
-  else setBar(4, 0.5, "#B0B6AA", "--.-%", true);
-  if(tvb!==null) setBar(5, 0.5 + (tvb-50)/40, Math.abs(tvb-50)<=5?"#22B048":"#D97706", `${tvb.toFixed(1)}%`, true);
-  else setBar(5, 0.5, "#B0B6AA", "--.-%", true);
-
-  if(!isTtl){
-    const ang = t.phase_u16 * Math.PI * 2 / 65536;
-    state.sinHist.push(rDisp * Math.sin(ang));
-    state.cosHist.push(rDisp * Math.cos(ang));
-    if(state.sinHist.length > 180){ state.sinHist.shift(); state.cosHist.shift(); }
-  }
+  renderAtsBars(snap);
 }
 
 function drawLissajous(){
   const c = document.getElementById("lissCanvas");
   const body = document.getElementById("plotBody");
-  const side = Math.max(240, Math.min(body.clientWidth - 16, body.clientHeight - 16, 480));
-  if(c.width !== side || c.height !== side){ c.width = side; c.height = side; }
+  const bw = body.clientWidth - 16, bh = body.clientHeight - 16;
+  if(bw < 160 || bh < 160) return;
+  const padL = 40, padR = 40, padT = 8, padB = 8;
+  const side = Math.max(180, Math.min(bw - padL - padR, bh - padT - padB, 420));
+  const cssW = side + padL + padR, cssH = side + padT + padB;
+  const dpr = window.devicePixelRatio || 1;
+  const pw = Math.round(cssW * dpr), ph = Math.round(cssH * dpr);
+  if(c.width !== pw || c.height !== ph){ c.width = pw; c.height = ph; c.style.width = cssW+"px"; c.style.height = cssH+"px"; }
   const ctx = c.getContext("2d");
-  const W = c.width, H = c.height, cx = W/2, cy = H/2, R = (W/2) - 14;
-  ctx.fillStyle = "#FFFFFF"; ctx.fillRect(0,0,W,H);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-  ctx.strokeStyle = "#DDE6AC"; ctx.lineWidth = 1;
-  for(let i=-3;i<=3;i++){
-    const p = (i/3)*R;
-    ctx.beginPath(); ctx.moveTo(cx+p, cy-R); ctx.lineTo(cx+p, cy+R); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(cx-R, cy+p); ctx.lineTo(cx+R, cy+p); ctx.stroke();
-  }
-  ctx.strokeStyle = "#5C6638"; ctx.beginPath();
-  ctx.moveTo(cx-R,cy); ctx.lineTo(cx+R,cy); ctx.moveTo(cx,cy-R); ctx.lineTo(cx,cy+R); ctx.stroke();
+  ctx.fillStyle = "#F4F9D8";
+  ctx.fillRect(0, 0, cssW, cssH);
 
-  const drawRing = (mv, col, lw, dash=[])=>{
-    ctx.save(); ctx.strokeStyle=col; ctx.lineWidth=lw; ctx.setLineDash(dash);
+  const ox = padL, oy = padT;
+  const cx = ox + side/2, cy = oy + side/2;
+  const R = (side/2) - 8;
+
+  ctx.fillStyle = "#F8FBE2";
+  ctx.fillRect(ox, oy, side, side);
+
+  ctx.strokeStyle = "#D4DE9A"; ctx.lineWidth = 1;
+  [-1200,-800,-400,400,800,1200].forEach(mv=>{
+    const d = (mv / 1500) * R;
+    ctx.beginPath(); ctx.moveTo(cx+d, oy+1); ctx.lineTo(cx+d, oy+side-1); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(ox+1, cy-d); ctx.lineTo(ox+side-1, cy-d); ctx.stroke();
+  });
+
+  ctx.strokeStyle = "#5C6638"; ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(ox+1, cy); ctx.lineTo(ox+side-1, cy);
+  ctx.moveTo(cx, oy+1); ctx.lineTo(cx, oy+side-1);
+  ctx.stroke();
+
+  const drawRing = (mv, col, lw=1.2)=>{
+    ctx.save(); ctx.strokeStyle=col; ctx.lineWidth=lw;
     ctx.beginPath(); ctx.arc(cx, cy, (mv/1500)*R, 0, Math.PI*2); ctx.stroke(); ctx.restore();
   };
-  drawRing(1300, "#D92B2B", 1, [4,4]);
-  drawRing(1150, "#2A78D4", 1.2);
-  drawRing(1000, "#168A4E", 1.6);
-  drawRing(850,  "#2A78D4", 1.2);
-  drawRing(700,  "#D97706", 1, [4,4]);
+  drawRing(700,  "#2A78D4", 1.1);
+  drawRing(1300, "#2A78D4", 1.1);
+  drawRing(850,  "#289958", 1.2);
+  drawRing(1150, "#289958", 1.2);
+  drawRing(1000, "#168A4E", 1.4);
+
+  /* Crisp 1px olive frame */
+  ctx.strokeStyle = "#5C6638"; ctx.lineWidth = 1;
+  ctx.strokeRect(ox+0.5, oy+0.5, side-1, side-1);
+
+  /* Left Y-axis voltage scale labels */
+  ctx.fillStyle = "#4B5536";
+  ctx.font = "11px Consolas, monospace";
+  ctx.textAlign = "right";
+  ctx.textBaseline = "middle";
+  [[1200,"+1.2"],[800,"+0.8"],[400,"+0.4"],[0,"0.0"],[-400,"-0.4"],[-800,"-0.8"],[-1200,"-1.2"]].forEach(([mv,txt])=>{
+    ctx.fillText(txt, ox - 6, cy - (mv/1500)*R);
+  });
+
+  /* Right tolerance ring key */
+  ctx.textAlign = "left";
+  const ringKeys = [["1.30","#2A78D4"],["1.15","#289958"],["1.00","#168A4E"],["0.85","#289958"],["0.70","#2A78D4"]];
+  const kyStart = cy - 48;
+  ringKeys.forEach(([txt,col], i)=>{
+    ctx.fillStyle = col;
+    ctx.fillText(txt, ox + side + 6, kyStart + i * 24);
+  });
 
   if(state.capturedDots.length){
     ctx.fillStyle = "#D97706";
     for(const d of state.capturedDots){
-      const x = cx + (d.x/1500)*R, y = cy - (d.y/1500)*R;
+      const x = cx + Math.max(-1, Math.min(1, d.x/1500))*R;
+      const y = cy - Math.max(-1, Math.min(1, d.y/1500))*R;
       ctx.fillRect(x-1.2, y-1.2, 2.4, 2.4);
     }
   }
 
   const now = performance.now();
-  const isTtl = (state.workMode & MODE_TTL) !== 0;
+  const isTtl = state.lastSnap ? state.lastSnap.is_ttl : ((state.workMode & MODE_TTL) !== 0);
   const maxAge = isTtl ? 250 : 500;
+  const midAge = isTtl ? 85 : 175;
+  const oldAge = isTtl ? 180 : 375;
   state.dots = state.dots.filter(d => (now - d.ts) <= maxAge);
   for(const d of state.dots){
     const age = now - d.ts;
-    ctx.fillStyle = age < maxAge*0.35 ? "#0033CC" : (age < maxAge*0.7 ? "#4A7AE0" : "#A6C0E8");
-    const x = cx + (d.x/1500)*R, y = cy - (d.y/1500)*R;
+    ctx.fillStyle = age < midAge ? "#0033CC" : (age < oldAge ? "#4A7AE0" : "#A6C0E8");
+    const x = cx + Math.max(-1, Math.min(1, d.x/1500))*R;
+    const y = cy - Math.max(-1, Math.min(1, d.y/1500))*R;
     ctx.fillRect(x-1.5, y-1.5, 3, 3);
   }
-  if(state.dots.length){
+
+  /* Live cursor (white core + orange rim; expires after 250ms in TTL mode) */
+  if(state.dots.length && (!isTtl || (now - state.lastDotTs) < maxAge)){
     const last = state.dots[state.dots.length-1];
-    ctx.fillStyle = "#CC1818";
-    ctx.beginPath(); ctx.arc(cx + (last.x/1500)*R, cy - (last.y/1500)*R, 4, 0, Math.PI*2); ctx.fill();
+    const lx = cx + Math.max(-1, Math.min(1, last.x/1500))*R;
+    const ly = cy - Math.max(-1, Math.min(1, last.y/1500))*R;
+    ctx.fillStyle = "#E65100";
+    ctx.beginPath(); ctx.arc(lx, ly, 4, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = "#FFFFFF";
+    ctx.beginPath(); ctx.arc(lx, ly, 2.2, 0, Math.PI*2); ctx.fill();
   }
 
   if(state.captureActive){
@@ -707,48 +952,177 @@ function drawLissajous(){
 
 function drawStrip(){
   const c = document.getElementById("stripCanvas");
-  const w = c.clientWidth, h = c.clientHeight;
-  if(w<20 || h<20) return;
-  if(c.width !== w || c.height !== h){ c.width = w; c.height = h; }
+  const cssW = c.clientWidth, cssH = c.clientHeight;
+  if(cssW < 40 || cssH < 40) return;
+  const dpr = window.devicePixelRatio || 1;
+  const pw = Math.round(cssW * dpr), ph = Math.round(cssH * dpr);
+  if(c.width !== pw || c.height !== ph){ c.width = pw; c.height = ph; }
   const ctx = c.getContext("2d");
-  ctx.fillStyle = "#FFFFFF"; ctx.fillRect(0,0,w,h);
-  const snap = state.lastSnap;
-  if(!snap) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-  if(snap.is_ttl){
-    const tw = snap.ttl_wave;
-    document.getElementById("stripHdr").textContent = "TTL Raw Digital Waveforms (A / B / Z)";
-    const dph = (tw.phase_diff_ddeg/10).toFixed(1);
-    document.getElementById("stripInfo").textContent = `dPh=${dph}°  Fs=${tw.sample_rate_hz} Hz  N=${tw.sample_count}`;
-    const drawDig = (bits, yTop, yH, col)=>{
-      if(!bits || !bits.length) return;
-      ctx.strokeStyle = col; ctx.lineWidth = 1.6; ctx.beginPath();
-      const dx = w / Math.max(1, bits.length - 1);
-      for(let i=0;i<bits.length;i++){
-        const x = i*dx, y = yTop + (bits[i]?0:yH);
-        if(i===0) ctx.moveTo(x,y);
-        else{ ctx.lineTo(x, yTop + (bits[i-1]?0:yH)); ctx.lineTo(x,y); }
+  const snap = state.lastSnap;
+  const isTtl = snap ? snap.is_ttl : ((state.workMode & MODE_TTL) !== 0);
+  const zLit = performance.now() < state.zFlashUntil;
+  const hdrEl = document.getElementById("stripHdr");
+  const infoEl = document.getElementById("stripInfo");
+
+  ctx.fillStyle = "#F4F9D8";
+  ctx.fillRect(0, 0, cssW, cssH);
+
+  if(!isTtl){
+    /* Classic HEIDENHAIN PWT 5-zone amplitude bar + bottom Z pulse strip */
+    hdrEl.textContent = "PWT Amp";
+    infoEl.style.color = "#161A10";
+    if(snap){
+      const t = snap.telem, enc = snap.encoder;
+      const rMv = t.vpp_avg_mv;
+      const phStr = fmtPhase((t.signal_quality & SIG_PHASE_VALID) !== 0, t.phase_err_ddeg);
+      const zLvl = (enc.flags & ENC_FLAG_J1_Z_LVL) ? 1 : 0;
+      infoEl.textContent = `R:${rMv} mV  Ph:${phStr}  Z:${zLvl}(#${enc.j1_z_count})`;
+    }else{
+      infoEl.textContent = "R: ---- mV  Z:0(#0)";
+    }
+
+    const bx0 = 10, bw = cssW - 20, by = 8;
+    const bh = Math.max(26, Math.floor(cssH * 0.42));
+    const mapX = (mv)=> bx0 + (Math.max(0, Math.min(1500, mv)) / 1500) * bw;
+
+    const x700 = mapX(700), x850 = mapX(850), x1000 = mapX(1000), x1150 = mapX(1150), x1300 = mapX(1300);
+    ctx.fillStyle = "#C8CEC0";
+    ctx.fillRect(bx0, by, x700 - bx0, bh);
+    ctx.fillRect(x1300, by, bx0 + bw - x1300, bh);
+    ctx.fillStyle = "#F0DC18";
+    ctx.fillRect(x700, by, x850 - x700, bh);
+    ctx.fillRect(x1150, by, x1300 - x1150, bh);
+    ctx.fillStyle = "#6EC430";
+    ctx.fillRect(x850, by, x1150 - x850, bh);
+
+    /* Nominal 1.00 V center tick */
+    ctx.strokeStyle = "#285A18"; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(x1000, by); ctx.lineTo(x1000, by + bh); ctx.stroke();
+
+    /* Crisp olive frame */
+    ctx.strokeStyle = "#5C6638"; ctx.lineWidth = 1.5;
+    ctx.strokeRect(bx0 + 0.5, by + 0.5, bw - 1, bh - 1);
+
+    /* Black current indicator + min/max markers */
+    if(snap){
+      const rMv = snap.telem.vpp_avg_mv;
+      const rMin = snap.telem.radius_min_mv;
+      const rMax = snap.telem.radius_max_mv;
+      const xv = Math.max(bx0, Math.min(bx0 + bw - 5, mapX(rMv) - 2.5));
+      ctx.fillStyle = "#161A10";
+      ctx.fillRect(xv, by - 2, 5, bh + 4);
+      if(rMax >= rMin && rMax > 0){
+        ctx.fillRect(mapX(rMin) - 1.5, by + bh - 6, 3, 6);
+        ctx.fillRect(mapX(rMax) - 1.5, by + bh - 6, 3, 6);
       }
-      ctx.stroke();
-    };
-    drawDig(tw.a, 8,  18, "#CC1818");
-    drawDig(tw.b, 34, 18, "#0038CC");
-    drawDig(tw.z, 60, 18, "#008822");
-  }else{
-    document.getElementById("stripHdr").textContent = "1Vpp Analog Signals (SIN / COS)";
-    document.getElementById("stripInfo").textContent = `R=${snap.telem.vpp_avg_mv} mV`;
-    const drawAna = (arr, col)=>{
-      if(arr.length<2) return;
-      ctx.strokeStyle = col; ctx.lineWidth = 1.5; ctx.beginPath();
-      const dx = w / 179;
-      for(let i=0;i<arr.length;i++){
-        const x = i*dx, y = h/2 - (arr[i]/1500)*(h*0.42);
-        if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+    }
+
+    /* Scale labels between track and Z strip */
+    ctx.fillStyle = "#4B5536";
+    ctx.font = "10px Consolas, monospace";
+    ctx.textBaseline = "top";
+    const scaleY = by + bh + 4;
+    [[0,"0.0","left"],[700,"0.70","center"],[850,"0.85","center"],[1000,"1.00","center"],
+     [1150,"1.15","center"],[1300,"1.30","center"],[1500,"1.50 V","right"]].forEach(([mv,txt,al])=>{
+      ctx.textAlign = al;
+      ctx.fillText(txt, mapX(mv), scaleY);
+    });
+
+    /* Bottom Z pulse indicator strip */
+    const zy = cssH - 14, zh = 10;
+    ctx.fillStyle = zLit ? "#16B848" : "#9BA48C";
+    ctx.fillRect(bx0, zy, bw, zh);
+    ctx.strokeStyle = "#5C6638"; ctx.lineWidth = 1;
+    ctx.strokeRect(bx0 + 0.5, zy + 0.5, bw - 1, zh - 1);
+  } else {
+    /* ATS 3-channel TTL Level Oscilloscope (Red A / Blue B / Green Z) */
+    hdrEl.textContent = "Ua1 / Ua2 / Ua0 (TTL Level)";
+    const tw = snap ? snap.ttl_wave : null;
+    const enc = snap ? snap.encoder : null;
+    const q = snap ? snap.telem.signal_quality : 0;
+    const x0 = 22, ww = cssW - 30, yTop = 6, wh = cssH - 12;
+
+    ctx.fillStyle = "#F8FBE2";
+    ctx.fillRect(x0, yTop, ww, wh);
+    ctx.strokeStyle = "#D4DE9A"; ctx.lineWidth = 1;
+    for(let g = 1; g < 8; g++){
+      const gx = Math.round(x0 + (ww * g) / 8) + 0.5;
+      ctx.beginPath(); ctx.moveTo(gx, yTop); ctx.lineTo(gx, yTop + wh); ctx.stroke();
+    }
+    ctx.strokeStyle = "#9CA854"; ctx.lineWidth = 1;
+    ctx.strokeRect(x0 + 0.5, yTop + 0.5, ww - 1, wh - 1);
+
+    let colA = "#CC1818", colB = "#0038CC";
+    const colZ = "#008822";
+    const aAct = tw && ((tw.flags & TTL_WAVE_A_ACTIVE) !== 0);
+    const bAct = tw && ((tw.flags & TTL_WAVE_B_ACTIVE) !== 0);
+    const singleFault = !!tw && (aAct !== bAct);
+    if(q & SIG_LOST){ colA = "#888E80"; colB = "#888E80"; }
+    if(singleFault){ if(!aAct) colA = "#9BA48C"; if(!bAct) colB = "#9BA48C"; }
+
+    const rowH = Math.floor((wh - 12) / 3);
+    const yA = yTop + 4, yB = yA + rowH + 3, yZ = yB + rowH + 3;
+    const sigH = Math.max(10, rowH - 4);
+
+    /* Left color swatches */
+    [[yA, colA],[yB, colB],[yZ, colZ]].forEach(([yr, col])=>{
+      ctx.fillStyle = col;
+      ctx.fillRect(6, yr + Math.floor((sigH - 10)/2), 10, 10);
+    });
+
+    if(tw && tw.sample_count > 1){
+      const n = tw.sample_count;
+      let firstARise = -1, firstBRise = -1;
+      for(let i = 1; i < n; i++){
+        const rx = x0 + (i * ww) / (n - 1);
+        if(!tw.a[i-1] && tw.a[i] && firstARise < 0) firstARise = rx;
+        if(!tw.b[i-1] && tw.b[i] && firstARise >= 0 && firstBRise < 0) firstBRise = rx;
       }
-      ctx.stroke();
-    };
-    drawAna(state.sinHist, "#CC1818");
-    drawAna(state.cosHist, "#0038CC");
+      if(!singleFault && (tw.flags & TTL_WAVE_PHASE_VALID) && firstARise >= 0 && firstBRise > firstARise){
+        ctx.fillStyle = "#E89B00";
+        ctx.fillRect(firstARise, yA + sigH + 1, firstBRise - firstARise, 2.5);
+      }
+
+      const drawDig = (bits, yr, col)=>{
+        if(!bits || !bits.length) return;
+        ctx.strokeStyle = col; ctx.lineWidth = 1.6; ctx.beginPath();
+        const dx = ww / Math.max(1, bits.length - 1);
+        for(let i = 0; i < bits.length; i++){
+          const x = x0 + i * dx, y = yr + (bits[i] ? 0 : sigH);
+          if(i === 0) ctx.moveTo(x, y);
+          else{ ctx.lineTo(x, yr + (bits[i-1] ? 0 : sigH)); ctx.lineTo(x, y); }
+        }
+        ctx.stroke();
+      };
+      drawDig(tw.a, yA, colA);
+      drawDig(tw.b, yB, colB);
+      drawDig(tw.z, yZ, colZ);
+
+      const la = (tw.flags & TTL_WAVE_A_LVL) ? 1 : 0;
+      const lb = (tw.flags & TTL_WAVE_B_LVL) ? 1 : 0;
+      const zLvl = enc ? ((enc.flags & ENC_FLAG_J2_Z_LVL) ? 1 : 0) : ((tw.flags & TTL_WAVE_Z_LVL) ? 1 : 0);
+      const zCnt = enc ? enc.j2_index_count : 0;
+
+      if(singleFault){
+        infoEl.style.color = "#D92B2B";
+        infoEl.textContent = `1-CH FAULT: ${aAct ? "B" : "A"} LOST!  A:${la} B:${lb} Z:${zLvl}`;
+      } else if(tw.flags & TTL_WAVE_PHASE_VALID){
+        const rateHz = snap.telem.ttl_edge_rate_hz;
+        const rateStr = rateHz >= 1000 ? `${(rateHz/1000).toFixed(1)}k` : `${rateHz}Hz`;
+        const da = snap.telem.tv_a_permille <= 1000 ? `${Math.floor(snap.telem.tv_a_permille/10)}%` : "--%";
+        const db = snap.telem.tv_b_permille <= 1000 ? `${Math.floor(snap.telem.tv_b_permille/10)}%` : "--%";
+        infoEl.style.color = "#161A10";
+        infoEl.textContent = `dPh:${fmtPhase(true, tw.phase_diff_ddeg)}  DA:${da} DB:${db}  ${rateStr}`;
+      } else {
+        infoEl.style.color = "#161A10";
+        infoEl.textContent = `TTL STATIC  A:${la} B:${lb} Z:${zLvl}(#${zCnt})  Vel:0`;
+      }
+    } else {
+      infoEl.style.color = "#4B5536";
+      infoEl.textContent = "TTL Level Scope: waiting capture...";
+    }
   }
 }
 
@@ -846,6 +1220,7 @@ async function pollLoop(){
 
     if(d.points && d.points.length){
       const now = performance.now();
+      state.lastDotTs = now;
       for(const p of d.points){
         const [seq, rMv, phU16] = p;
         if(seq > state.pointSeq) state.pointSeq = seq;
@@ -865,7 +1240,11 @@ async function pollLoop(){
 }
 
 function animLoop(){
-  if(state.debugEntered){ drawLissajous(); drawStrip(); }
+  if(state.debugEntered){
+    drawLissajous();
+    drawStrip();
+    if(!state.lastSnap) renderAtsBars(null);
+  }
   requestAnimationFrame(animLoop);
 }
 
