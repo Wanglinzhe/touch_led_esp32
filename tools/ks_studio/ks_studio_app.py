@@ -172,6 +172,22 @@ I18N = {
         "tb_rst": "重置幅值",
         "tb_cap": "截取 5s",
         "tb_clr": "清除",
+        "dbg_plot_1vpp": "李萨如圆   1Vpp",
+        "dbg_plot_ttl": "李萨如圆   TTL",
+        "dbg_pos_1vpp": "位置测量  [1Vpp]",
+        "dbg_pos_ttl": "位置测量  [TTL]",
+        "dbg_sig_1vpp": "信号质量  (1Vpp)",
+        "dbg_sig_ttl": "信号质量  (TTL)",
+        "dir_fwd": "正相 (+)",
+        "dir_rev": "反相 (-)",
+        "dir_stop": "静止",
+        "dir_1ch": "单路异常",
+        "q_ok": "正常",
+        "q_use": "可用",
+        "q_weak": "偏弱",
+        "q_clip": "削顶",
+        "q_lost": "无信号",
+        "lbl_zero": "零位",
     },
     "en": {
         "title": "KS Photonics Studio",
@@ -262,6 +278,22 @@ I18N = {
         "tb_rst": "Rst Amp",
         "tb_cap": "Capture 5s",
         "tb_clr": "Clear",
+        "dbg_plot_1vpp": "X/Y-Display   1Vpp",
+        "dbg_plot_ttl": "X/Y-Display   TTL",
+        "dbg_pos_1vpp": "Position  [1Vpp]",
+        "dbg_pos_ttl": "Position  [TTL]",
+        "dbg_sig_1vpp": "Signal  (1Vpp)",
+        "dbg_sig_ttl": "Signal  (TTL)",
+        "dir_fwd": "FWD (+)",
+        "dir_rev": "REV (-)",
+        "dir_stop": "STOP",
+        "dir_1ch": "1-CH",
+        "q_ok": "OK",
+        "q_use": "USE",
+        "q_weak": "WEAK",
+        "q_clip": "CLIP",
+        "q_lost": "LOST",
+        "lbl_zero": "ZERO",
     },
 }
 
@@ -785,10 +817,13 @@ class KsStudioApp:
         if not self.capture_active:
             self.tb_cap.configure(text=self.tr("tb_cap"))
         self.tb_clr.configure(text=self.tr("tb_clr"))
+        self.lbl_z_txt.configure(text=self.tr("lbl_zero"))
 
         self.render_hw_table()
         self.render_presets()
         self.update_conn_chrome()
+        if self.last_snap is not None:
+            self._update_telem_widgets(self.last_snap)
 
     def set_lang(self, lang: str):
         self.lang = "en" if lang == "en" else "zh"
@@ -1007,6 +1042,7 @@ class KsStudioApp:
         self.capture_active = False
         self.auto_routed = False
         self.lang_synced_on_connect = False
+        self.last_sync_seq = -1
         self.last_stm_fw = 0
         self.devices = [{**d, "connected": False} for d in self.devices]
         self.update_conn_chrome()
@@ -1160,7 +1196,8 @@ class KsStudioApp:
                 self.lbl_pill_pwr.configure(bg=p_bg, fg=p_fg, text=f"5V: {vbat} mV")
                 self.lbl_setup_pwr.configure(text=self.tr("pwr_on") if snap["head_pwr"] else self.tr("pwr_off"))
 
-                if not self.lang_synced_on_connect:
+                first_snap = not self.lang_synced_on_connect
+                if first_snap:
                     self.lang_synced_on_connect = True
                     want_zh = (self.lang == "zh")
                     if self.last_stm_fw >= 0x2D and bool(snap.get("lang_zh", True)) != want_zh:
@@ -1181,7 +1218,7 @@ class KsStudioApp:
                     self.work_mode = snap["work_mode"]
                     self.interp_ttl = snap["interp_ttl"]
                     self.pitch_nm = snap["pitch_nm"]
-                    if snap.get("origin") == 1 and self.last_stm_fw >= 0x2D:
+                    if (not first_snap) and snap.get("origin") == 1 and self.last_stm_fw >= 0x2D:
                         remote_lang = "zh" if snap.get("lang_zh", True) else "en"
                         if remote_lang != self.lang:
                             self.lang = remote_lang
@@ -1206,6 +1243,7 @@ class KsStudioApp:
             self.last_snap = None
             self.auto_routed = False
             self.lang_synced_on_connect = False
+            self.last_sync_seq = -1
             self.last_stm_fw = 0
             if was_conn:
                 self.debug_entered = False
@@ -1258,10 +1296,10 @@ class KsStudioApp:
         enc = snap["encoder"]
         tw = snap["ttl_wave"]
         is_ttl = snap["is_ttl"]
-        self.lbl_enc_hdr.configure(text="Position  [TTL]" if is_ttl else "Position  [1Vpp]")
-        self.lbl_amp_hdr.configure(text="Signal  (TTL)" if is_ttl else "Signal  (1Vpp)")
+        self.lbl_enc_hdr.configure(text=self.tr("dbg_pos_ttl") if is_ttl else self.tr("dbg_pos_1vpp"))
+        self.lbl_amp_hdr.configure(text=self.tr("dbg_sig_ttl") if is_ttl else self.tr("dbg_sig_1vpp"))
         self.lbl_enc_mode.configure(text="TTL" if is_ttl else "1 Vpp")
-        self.lbl_plot_hdr.configure(text="X/Y-Display   TTL" if is_ttl else "X/Y-Display   1Vpp")
+        self.lbl_plot_hdr.configure(text=self.tr("dbg_plot_ttl") if is_ttl else self.tr("dbg_plot_1vpp"))
         self.lbl_plot_persist.configure(text=self.tr("persist_ttl") if is_ttl else self.tr("persist_1vpp"))
 
         nm = t["pos_nm"]
@@ -1285,15 +1323,15 @@ class KsStudioApp:
         b_act = bool(tw["flags"] & TTL_WAVE_B_ACTIVE)
         single_fault = is_ttl and (a_act != b_act)
         if single_fault:
-            self.lbl_dir_badge.configure(text="1-CH", bg="#FEE2E2", fg="#B91C1C", highlightbackground="#DC2626")
+            self.lbl_dir_badge.configure(text=self.tr("dir_1ch"), bg="#FEE2E2", fg="#B91C1C", highlightbackground="#DC2626")
         else:
             d = t["dir_ttl"] if is_ttl else t["dir_1vpp"]
             if d > 0:
-                self.lbl_dir_badge.configure(text="FWD (+)", bg="#D7F5DF", fg="#006E12", highlightbackground="#2CA84E")
+                self.lbl_dir_badge.configure(text=self.tr("dir_fwd"), bg="#D7F5DF", fg="#006E12", highlightbackground="#2CA84E")
             elif d < 0:
-                self.lbl_dir_badge.configure(text="REV (-)", bg="#E0EEFF", fg="#0B4BA3", highlightbackground="#3B82F6")
+                self.lbl_dir_badge.configure(text=self.tr("dir_rev"), bg="#E0EEFF", fg="#0B4BA3", highlightbackground="#3B82F6")
             else:
-                self.lbl_dir_badge.configure(text="STOP", bg="#DFE4CF", fg="#3E482C", highlightbackground="#9AA47A")
+                self.lbl_dir_badge.configure(text=self.tr("dir_stop"), bg="#DFE4CF", fg="#3E482C", highlightbackground="#9AA47A")
 
         j1z, j2z = enc["j1_z_count"], enc["j2_index_count"]
         latch = bool(enc["flags"] & (ENC_FLAG_J2_Z_LATCH if is_ttl else ENC_FLAG_J1_Z_LATCH))
@@ -1309,7 +1347,7 @@ class KsStudioApp:
         self.z_frm.configure(bg=z_bg, highlightbackground=z_bd)
         self.z_led.configure(bg=z_bg)
         self.z_led.itemconfigure(self.z_led_id, fill="#1AE04C" if lit else "#A6ACA0", outline="#0D7B2B" if lit else "#555D4F")
-        self.lbl_z_txt.configure(bg=z_bg, fg="#0A5C26" if lit else C_TEXT)
+        self.lbl_z_txt.configure(bg=z_bg, fg="#0A5C26" if lit else C_TEXT, text=self.tr("lbl_zero"))
         self.lbl_z_sub.configure(bg=z_bg, fg="#0A5C26" if lit else C_MUTED, text=f"L={z_lvl} #{z_cnt}")
 
         r_disp = (t["vpp_avg_mv"] + 1) // 2 if is_ttl else t["vpp_avg_mv"]
@@ -1319,15 +1357,15 @@ class KsStudioApp:
 
         q = t["signal_quality"]
         if q & SIG_LOST:
-            q_txt, q_bg = "LOST", C_GRAY_BTN
+            q_txt, q_bg = self.tr("q_lost"), C_GRAY_BTN
         elif q & SIG_CLIP:
-            q_txt, q_bg = "CLIP", "#C93636"
+            q_txt, q_bg = self.tr("q_clip"), "#C93636"
         elif q & SIG_WEAK:
-            q_txt, q_bg = "WEAK", "#B88214"
+            q_txt, q_bg = self.tr("q_weak"), "#B88214"
         elif q & SIG_USABLE:
-            q_txt, q_bg = "USE", C_BLUE
+            q_txt, q_bg = self.tr("q_use"), C_BLUE
         else:
-            q_txt, q_bg = "OK", "#1E9E46"
+            q_txt, q_bg = self.tr("q_ok"), "#1E9E46"
         self.lbl_qual_badge.configure(text=q_txt, bg=q_bg)
 
     def _draw_lissajous(self):

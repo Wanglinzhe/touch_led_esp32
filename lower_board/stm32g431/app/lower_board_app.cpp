@@ -1148,6 +1148,10 @@ void LowerBoardApp::applyPlainWriteByte(unsigned index, uint8_t value) {
         reg_ptr_ = value;
         if (value == LOWER_REG_TUNNEL_TX) {
             serial_.beginTunnelTx();
+        } else if (value == LOWER_REG_ESP_OTA_CTRL) {
+            esp_ota_ack_len_ = 0U;
+        } else if (value == LOWER_REG_UI_SYNC) {
+            ui_sync_rx_len_ = 0U;
         }
         return;
     }
@@ -1164,31 +1168,17 @@ void LowerBoardApp::applyPlainWriteByte(unsigned index, uint8_t value) {
         return;
     }
 
-    if ((reg_ptr_ >= LOWER_REG_ESP_OTA_CTRL) &&
-        (reg_ptr_ < (LOWER_REG_ESP_OTA_CTRL + LOWER_ESP_OTA_ACK_LEN))) {
-        const unsigned off = static_cast<unsigned>(reg_ptr_ - LOWER_REG_ESP_OTA_CTRL);
-        if (off == 0U) {
-            esp_ota_ack_len_ = 0U;
+    if (reg_ptr_ == LOWER_REG_ESP_OTA_CTRL) {
+        if (esp_ota_ack_len_ < LOWER_ESP_OTA_ACK_LEN) {
+            esp_ota_ack_buf_[esp_ota_ack_len_++] = value;
         }
-        esp_ota_ack_buf_[off] = value;
-        if (esp_ota_ack_len_ <= off) {
-            esp_ota_ack_len_ = static_cast<uint8_t>(off + 1U);
-        }
-        reg_ptr_++;
         return;
     }
 
-    if ((reg_ptr_ >= LOWER_REG_UI_SYNC) &&
-        (reg_ptr_ < (LOWER_REG_UI_SYNC + LOWER_UI_SYNC_WRITE_LEN))) {
-        const unsigned off = static_cast<unsigned>(reg_ptr_ - LOWER_REG_UI_SYNC);
-        if (off == 0U) {
-            ui_sync_rx_len_ = 0U;
+    if (reg_ptr_ == LOWER_REG_UI_SYNC) {
+        if (ui_sync_rx_len_ < LOWER_UI_SYNC_WRITE_LEN) {
+            ui_sync_rx_buf_[ui_sync_rx_len_++] = value;
         }
-        ui_sync_rx_buf_[off] = value;
-        if (ui_sync_rx_len_ <= off) {
-            ui_sync_rx_len_ = static_cast<uint8_t>(off + 1U);
-        }
-        reg_ptr_++;
         return;
     }
 
