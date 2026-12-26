@@ -36,7 +36,7 @@ namespace grating::lower {
  */
 class LowerBoardApp {
 public:
-    static constexpr uint8_t  kFwVersion       = 0x2DU; /* v2.13: bidirectional ZH/EN language sync flag */
+    static constexpr uint8_t  kFwVersion       = 0x2EU; /* v2.14: gate TTL count/pos/wave/zero strictly on RUN */
     static constexpr size_t   kHilbert1VppLen  = HilbertPhaseEstimator::k1VppN;
     static constexpr size_t   kStcWinMs        = 20U;
     static constexpr size_t   kTtlVelWinMs     = 20U;

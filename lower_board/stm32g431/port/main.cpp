@@ -824,6 +824,7 @@ int main() {
         StcSerialHost::TxFrame tx_frame{};
         bool has_tx = false;
         bool ttl_active = false;
+        bool ttl_running = false;
         uint32_t ttl_rate_hz = 0U;
         int32_t ttl_vel = 0;
 
@@ -835,6 +836,7 @@ int main() {
             app.onMillisTick(now, j2_cnt_tick);
             has_tx = app.prepareStcTx(now, tx_frame);
             ttl_active = (app.workMode() & LOWER_MODE_TTL) != 0U;
+            ttl_running = ttl_active && ((app.status() & LOWER_STATUS_RUNNING) != 0U);
             ttl_rate_hz = app.ttlEdgeRateHz();
             ttl_vel = app.ttlVelocityEdgesS();
         }
@@ -847,7 +849,7 @@ int main() {
         /* Zero-CPU TIM3+DMA raw TTL A/B/Z waveform capture & Hilbert phase measurement */
         static lower_ttl_wave_t ttl_wave{};
         static char usb_line[192];
-        if (hal.pollTtlWaveCapture(now, ttl_active, ttl_rate_hz, ttl_vel,
+        if (hal.pollTtlWaveCapture(now, ttl_running, ttl_rate_hz, ttl_vel,
                                    app.hilbertEstimator(), ttl_wave)) {
             IrqGuard lock;
             app.updateTtlWave(now, ttl_wave);
