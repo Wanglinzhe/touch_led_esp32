@@ -27,19 +27,28 @@ CSC_EXE = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
 
 
 def generate_icon(out_path: Path):
+    master_path = HERE / "ks_company_logo.png"
+    logo = Image.open(master_path).convert("RGBA")
+
+    # White rounded-square tile with subtle cool border so blue KS logo pops on any wallpaper/taskbar
     size = 256
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    # Navy rounded square emblem (#0B3B82)
-    d.rounded_rectangle([8, 8, size - 8, size - 8], radius=48, fill=(11, 59, 130, 255))
-    # White geometric 'K'
-    d.rectangle([62, 54, 96, 202], fill=(255, 255, 255, 255))
-    d.polygon([(96, 122), (168, 54), (210, 54), (128, 130)], fill=(255, 255, 255, 255))
-    d.polygon([(96, 134), (128, 126), (212, 202), (168, 202)], fill=(255, 255, 255, 255))
-    # Bright green status dot (#32D74B)
-    d.ellipse([174, 42, 218, 86], fill=(50, 215, 75, 255))
-    img.save(out_path, format="ICO", sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
-    print(f"[1/4] Generated icon: {out_path}")
+    tile = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    d = ImageDraw.Draw(tile)
+    d.rounded_rectangle([6, 6, size - 6, size - 6], radius=44, fill=(255, 255, 255, 255), outline=(200, 212, 228, 255), width=4)
+
+    max_w, max_h = int(size * 0.80), int(size * 0.80)
+    scale = min(max_w / logo.width, max_h / logo.height)
+    lw, lh = max(1, round(logo.width * scale)), max(1, round(logo.height * scale))
+    logo_rs = logo.resize((lw, lh), Image.Resampling.LANCZOS)
+    tile.alpha_composite(logo_rs, ((size - lw) // 2, (size - lh) // 2))
+
+    tile.save(out_path, format="ICO", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+    print(f"[1/4] Generated company logo icon: {out_path}")
+
+    # Refresh crisp topbar PNG (height 30 px) for tk.PhotoImage
+    th = 30
+    tw = max(1, round(logo.width * th / logo.height))
+    logo.resize((tw, th), Image.Resampling.LANCZOS).save(HERE / "ks_logo_topbar.png")
 
 
 def run_pyinstaller():
@@ -53,6 +62,7 @@ def run_pyinstaller():
         "--icon", str(ICO_PATH),
         "--paths", str(TOOLS_DIR),
         "--add-data", f"{ICO_PATH};.",
+        "--add-data", f"{HERE / 'ks_logo_topbar.png'};.",
         "--hidden-import", "ks_updater",
         "--hidden-import", "ks_studio_server",
         "--distpath", str(DIST_DIR),

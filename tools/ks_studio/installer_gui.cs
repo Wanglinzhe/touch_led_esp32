@@ -256,7 +256,7 @@ namespace KsStudioInstaller
             };
             Label lblSub = new Label
             {
-                Text = "KS Photonics · 实时李萨如调试 · 双向同步 · ChaCha20-Poly1305 加密升级",
+                Text = "凯上光电 · 光栅读数头实时调试与在线更新",
                 ForeColor = Color.FromArgb(204, 224, 255),
                 Font = new Font("Microsoft YaHei UI", 9f),
                 AutoSize = true,

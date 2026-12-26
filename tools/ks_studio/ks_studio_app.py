@@ -425,11 +425,16 @@ class KsStudioApp:
         tb.pack(fill="x", side="top")
         tb.pack_propagate(False)
 
-        emblem = tk.Canvas(tb, width=30, height=30, bg="#F2F3EC", highlightthickness=0)
-        emblem.pack(side="left", padx=(12, 8), pady=10)
-        emblem.create_rectangle(2, 2, 28, 28, fill="#0B3B82", outline="#0B3B82")
-        emblem.create_polygon(7, 6, 11, 6, 11, 13, 18, 6, 23, 6, 15, 14, 23, 24, 18, 24, 11, 16, 11, 24, 7, 24, fill="#FFFFFF")
-        emblem.create_oval(20, 5, 25, 10, fill="#32D74B", outline="")
+        logo_png = BASE_DIR / "ks_logo_topbar.png"
+        self._topbar_logo_img = None
+        if logo_png.is_file():
+            try:
+                self._topbar_logo_img = tk.PhotoImage(file=str(logo_png))
+                tk.Label(tb, image=self._topbar_logo_img, bg="#F2F3EC", bd=0).pack(side="left", padx=(12, 8), pady=8)
+            except Exception:
+                pass
+        if self._topbar_logo_img is None:
+            tk.Label(tb, text="KS", bg="#F2F3EC", fg="#0B3B82", font=(FONT_UI, 13, "bold")).pack(side="left", padx=(12, 8))
 
         self.lbl_brand = tk.Label(tb, text="", bg="#F2F3EC", fg="#11366C", font=(FONT_UI, 13, "bold"))
         self.lbl_brand.pack(side="left", padx=(0, 12))
