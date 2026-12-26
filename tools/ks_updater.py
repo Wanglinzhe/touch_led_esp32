@@ -34,7 +34,7 @@ from pathlib import Path
 
 KS_BL_SIZE = 0x4000
 KS_APP_BASE = 0x08004000
-KS_APP_MAX_SIZE = 0x1B800
+KS_APP_MAX_SIZE = 0x1B000
 KS_META_OFFSET = 0x1F800
 KS_FULL_SIZE = 0x20000
 KS_META_MAGIC = 0x4B534150
@@ -46,6 +46,7 @@ KS_MAX_CHUNK = 512
 
 KS_CMD_PING = 0x01
 KS_CMD_SEC_HELLO = 0x02
+KS_CMD_SEC_UNLOCK = 0x03
 
 KS_CMD_STM_ENTER_BL = 0x10
 KS_CMD_STM_BEGIN = 0x11
@@ -59,10 +60,14 @@ KS_CMD_ESP_COMMIT = 0x22
 KS_CMD_ESP_ABORT = 0x23
 KS_CMD_ESP_STATUS = 0x24
 
+KS_CMD_PROV_I2C_KEY = 0x34
+
 KS_CMD_SEC_ENVELOPE = 0x7F
 
 KS_USB_SEC_VER = 1
-KS_USB_HELLO_RESP_LEN = 24
+KS_USB_SEC_VER_ECDH = 2
+KS_USB_HELLO_V2_RESP_LEN = 84
+KS_USB_PING_V2_RESP_LEN = 23
 KS_USB_ENV_OVERHEAD = 20
 
 # Domain separators (matching ks_ota_protocol.h & lower_link_crypto.h)
@@ -71,12 +76,17 @@ KS_USB_DIR_PC_TO_DEV = 0x50324431  # "P2D1"
 KS_USB_DIR_DEV_TO_PC = 0x44325031  # "D2P1"
 KS_USB_DIR_HELLO = 0x5548454C      # "UHEL"
 
-KS_USB_MASTER_KEY = bytes([
-    0x4B, 0x53, 0xA9, 0x17, 0xD2, 0x6E, 0x04, 0x8C,
-    0xF1, 0x3A, 0x75, 0xC8, 0x29, 0xB4, 0x60, 0xE3,
-    0x12, 0x9D, 0x57, 0xAA, 0x38, 0xC1, 0x4F, 0x86,
-    0xE9, 0x0B, 0x73, 0xD6, 0x52, 0xA4, 0x1E, 0x99,
-])
+KS_LIC_MAGIC = 0x314C534B  # "KSL1" LE
+KS_LIC_VERSION = 1
+KS_LIC_LEN = 100
+KS_LIC_SIGNED_LEN = 36
+
+KS_PERM_DEBUG = 0x01
+KS_PERM_FACTORY = 0x02
+KS_PERM_OTA = 0x04
+KS_PERM_PROVISION = 0x08
+
+LICENSE_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KS_Photonics_Studio" / "licenses"
 
 # Dedicated 256-bit key for remote encrypted firmware update packages (.ksenc)
 KS_PKG_MASTER_KEY = bytes([
@@ -121,7 +131,9 @@ def decrypt_ksenc_package(enc_bytes: bytes, master_key: bytes = KS_PKG_MASTER_KE
 KS_ST_OK = 0
 KS_ST_ERR_AUTH = 9
 KS_ESP_OTA_FLAG_SIGNED = 0x01
+KS_ESP_OTA_FLAG_SIGNED_V2 = 0x02
 KS_KSSG_TRAILER_LEN = 112
+KS_KSSG_TRAILER_LEN_V2 = 128
 KS_KSSG_MAGIC = 0x4753534B
 KS_ST_NAMES = {
     0: "OK",
@@ -446,42 +458,216 @@ def xfer_raw(ser: WinSerial, cmd: int, seq: int, payload: bytes = b"", timeout_s
     raise TimeoutError(f"Timeout waiting for resp cmd=0x{expected_cmd:02X} seq={seq}")
 
 
+def _get_guard_dll():
+    return getattr(sys, "_ks_guard_dll", None)
+
+
+def _ecdh_generate_keypair():
+    guard = _get_guard_dll()
+    if guard is not None:
+        while True:
+            priv = os.urandom(32)
+            pub = ctypes.create_string_buffer(64)
+            if guard.ks_guard_ecdh_public(priv, pub) == 1:
+                return priv, pub.raw
+    from cryptography.hazmat.primitives.asymmetric import ec
+    sk = ec.generate_private_key(ec.SECP256R1())
+    priv = sk.private_numbers().private_value.to_bytes(32, "big")
+    pn = sk.public_key().public_numbers()
+    pub = pn.x.to_bytes(32, "big") + pn.y.to_bytes(32, "big")
+    return priv, pub
+
+
+def _ecdh_compute_shared(priv_be: bytes, peer_pub_xy: bytes) -> bytes:
+    guard = _get_guard_dll()
+    if guard is not None:
+        out = ctypes.create_string_buffer(32)
+        if guard.ks_guard_ecdh_shared(priv_be, peer_pub_xy, out) != 1:
+            raise RuntimeError("Invalid peer key during secure handshake")
+        return out.raw
+    from cryptography.hazmat.primitives.asymmetric import ec
+    sk = ec.derive_private_key(int.from_bytes(priv_be, "big"), ec.SECP256R1())
+    pk = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), b"\x04" + peer_pub_xy)
+    return sk.exchange(ec.ECDH(), pk)
+
+
+def derive_ecdh_session_key(shared_x: bytes, uid12: bytes, salt: int,
+                            q_pc: bytes, q_dev: bytes) -> bytes:
+    h = hashlib.sha256()
+    h.update(b"KSDH2")
+    h.update(shared_x)
+    h.update(uid12)
+    h.update(struct.pack("<I", salt & 0xFFFFFFFF))
+    h.update(q_pc)
+    h.update(q_dev)
+    return h.digest()
+
+
+def parse_license_meta(lic_bytes: bytes) -> dict:
+    if len(lic_bytes) != KS_LIC_LEN:
+        raise ValueError("授权文件长度无效")
+    magic, ver, flags = struct.unpack_from("<IHH", lic_bytes, 0)
+    if magic != KS_LIC_MAGIC or ver != KS_LIC_VERSION:
+        raise ValueError("授权文件格式无效")
+    uid = lic_bytes[8:20]
+    perms, issued_at = struct.unpack_from("<II", lic_bytes, 20)
+    lic_id = lic_bytes[28:36]
+    return {
+        "uid_bytes": uid,
+        "uid": uid.hex().upper(),
+        "perms": perms,
+        "flags": flags,
+        "issued_at": issued_at,
+        "license_id": lic_id.hex().upper(),
+    }
+
+
+def verify_license_bytes(lic_bytes: bytes, expected_uid_bytes: bytes = None) -> dict:
+    meta = parse_license_meta(lic_bytes)
+    uid_chk = expected_uid_bytes if expected_uid_bytes is not None else meta["uid_bytes"]
+    if meta["uid_bytes"] != uid_chk:
+        raise ValueError("授权文件与当前设备不匹配")
+    guard = _get_guard_dll()
+    if guard is not None:
+        perms_out = ctypes.c_uint32(0)
+        if guard.ks_guard_verify_license(lic_bytes, len(lic_bytes), uid_chk, ctypes.byref(perms_out)) != 1:
+            raise ValueError("授权文件签名校验失败")
+        meta["perms"] = perms_out.value
+        return meta
+    tools_dir = str(Path(__file__).resolve().parent)
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import ks_sign_pubkey as kp
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec, utils
+    pub = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), kp.KS_SIGN_PUBKEY_UNCOMPRESSED)
+    r = int.from_bytes(lic_bytes[36:68], "big")
+    s = int.from_bytes(lic_bytes[68:100], "big")
+    try:
+        pub.verify(utils.encode_dss_signature(r, s), lic_bytes[:KS_LIC_SIGNED_LEN], ec.ECDSA(hashes.SHA256()))
+    except Exception:
+        raise ValueError("授权文件签名校验失败")
+    return meta
+
+
+def find_license_for_uid(uid_hex: str):
+    if not uid_hex:
+        return None
+    p = LICENSE_DIR / f"{uid_hex.upper()}.kslic"
+    if p.is_file():
+        return p
+    if LICENSE_DIR.is_dir():
+        for cand in LICENSE_DIR.glob("*.kslic"):
+            try:
+                m = parse_license_meta(cand.read_bytes())
+                if m["uid"] == uid_hex.upper():
+                    return cand
+            except Exception:
+                pass
+    return None
+
+
+def install_license_file(src_path: str, expected_uid_hex: str = "") -> dict:
+    raw = Path(src_path).read_bytes()
+    exp_uid = bytes.fromhex(expected_uid_hex) if expected_uid_hex else None
+    meta = verify_license_bytes(raw, expected_uid_bytes=exp_uid)
+    LICENSE_DIR.mkdir(parents=True, exist_ok=True)
+    dst = LICENSE_DIR / f"{meta['uid']}.kslic"
+    dst.write_bytes(raw)
+    meta["path"] = str(dst)
+    return meta
+
+
+def list_installed_licenses() -> list:
+    out = []
+    if not LICENSE_DIR.is_dir():
+        return out
+    for p in sorted(LICENSE_DIR.glob("*.kslic")):
+        try:
+            m = verify_license_bytes(p.read_bytes())
+            m["path"] = str(p)
+            out.append(m)
+        except Exception:
+            pass
+    return out
+
+
 class KsSecureSession:
-    def __init__(self, ser: WinSerial, master_key: bytes = KS_USB_MASTER_KEY):
+    def __init__(self, ser: WinSerial):
         self.ser = ser
-        self.master_key = master_key
         self.session_key = None
         self.salt = 0
         self.sec_seq = 0
         self.frame_seq = 0
+        self.uid_bytes = b""
+        self.uid_hex = ""
+        self.unlocked = False
+        self.perms = 0
         self.hello_info = None
 
-    def handshake(self, timeout_s: float = 1.5) -> dict:
+    def handshake(self, timeout_s: float = 2.0) -> dict:
         self.frame_seq = (self.frame_seq + 1) & 0xFFFF
-        pl = xfer_raw(self.ser, KS_CMD_SEC_HELLO, self.frame_seq, b"", timeout_s=timeout_s)
-        if len(pl) != KS_USB_HELLO_RESP_LEN or pl[0] != KS_ST_OK:
-            raise RuntimeError(f"SEC_HELLO failed: len={len(pl)} hex={pl.hex()}")
+        d_pc, q_pc = _ecdh_generate_keypair()
+        pl = xfer_raw(self.ser, KS_CMD_SEC_HELLO, self.frame_seq, q_pc, timeout_s=timeout_s)
+        if len(pl) != KS_USB_HELLO_V2_RESP_LEN or pl[0] != KS_ST_OK:
+            raise RuntimeError(f"SEC_HELLO v2 failed: len={len(pl)} hex={pl.hex()[:32]}")
         mode, fw_ver, sec_ver, salt = struct.unpack_from("<BBBI", pl, 1)
-        tag = pl[8:24]
-        nonce = struct.pack("<III", KS_USB_DIR_HELLO, salt, (mode << 8) | fw_ver)
-        if chacha20_poly1305_decrypt(self.master_key, nonce, pl[:8], b"", tag) is None:
-            raise RuntimeError("SEC_HELLO authentication tag mismatch!")
-        if sec_ver != KS_USB_SEC_VER:
-            raise RuntimeError(f"Unsupported USB sec_ver={sec_ver}")
-
-        # Derive session key identically to lower_sec_derive_session()
-        kdf_nonce = struct.pack("<III", LOWER_SEC_DIR_KDF, salt, 0)
-        self.session_key = chacha20_block(self.master_key, 1, kdf_nonce)[:32]
+        if sec_ver != KS_USB_SEC_VER_ECDH:
+            raise RuntimeError(f"Unsupported USB sec_ver={sec_ver} (expected {KS_USB_SEC_VER_ECDH})")
+        uid = bytes(pl[8:20])
+        q_dev = bytes(pl[20:84])
+        shared_x = _ecdh_compute_shared(d_pc, q_dev)
+        self.session_key = derive_ecdh_session_key(shared_x, uid, salt, q_pc, q_dev)
         self.salt = salt
         self.sec_seq = 0
+        self.uid_bytes = uid
+        self.uid_hex = uid.hex().upper()
+        self.unlocked = False
+        self.perms = 0
         self.hello_info = {
             "mode": mode,
             "mode_name": "APP" if mode == 1 else "BOOTLOADER",
             "stm_fw": fw_ver,
             "sec_ver": sec_ver,
             "salt": salt,
+            "uid": self.uid_hex,
         }
         return self.hello_info
+
+    def unlock(self, lic_bytes: bytes, timeout_s: float = 2.0) -> int:
+        if len(lic_bytes) != KS_LIC_LEN:
+            raise ValueError("Invalid .kslic license length")
+        pl = self.xfer_enc(KS_CMD_SEC_UNLOCK, lic_bytes, timeout_s=timeout_s)
+        if not pl or pl[0] != KS_ST_OK or len(pl) < 5:
+            st = pl[0] if pl else -1
+            raise RuntimeError(f"License unlock rejected: {KS_ST_NAMES.get(st, st)}")
+        perms, = struct.unpack_from("<I", pl, 1)
+        self.unlocked = True
+        self.perms = perms
+        return perms
+
+    def try_auto_unlock(self, lic_path: str = "") -> bool:
+        p = Path(lic_path) if lic_path else find_license_for_uid(self.uid_hex)
+        if p is None or not p.is_file():
+            return False
+        lic = p.read_bytes()
+        try:
+            self.unlock(lic)
+            return True
+        except Exception:
+            return False
+
+    def provision_i2c(self, new_key: bytes = None, timeout_s: float = 6.0) -> bytes:
+        if new_key is None:
+            new_key = os.urandom(32)
+        if len(new_key) != 32:
+            raise ValueError("I2C key must be 32 bytes")
+        pl = self.xfer_enc(KS_CMD_PROV_I2C_KEY, new_key, timeout_s=timeout_s)
+        if not pl or pl[0] != KS_ST_OK:
+            st = pl[0] if pl else -1
+            sub = pl[1] if len(pl) > 1 else 0
+            raise RuntimeError(f"PROV_I2C_KEY failed: {KS_ST_NAMES.get(st, st)} (sub={sub})")
+        return new_key
 
     def xfer_enc(self, inner_cmd: int, inner_payload: bytes = b"", timeout_s: float = 2.0) -> bytes:
         if self.session_key is None:
@@ -500,7 +686,7 @@ class KsSecureSession:
 
         resp_pl = xfer_raw(self.ser, KS_CMD_SEC_ENVELOPE, fseq, outer_pl, timeout_s=timeout_s)
         if len(resp_pl) == 1 and resp_pl[0] == KS_ST_ERR_AUTH:
-            raise RuntimeError("Device rejected encrypted frame: ERR_AUTH")
+            raise RuntimeError("Device rejected frame: ERR_AUTH")
         if len(resp_pl) < KS_USB_ENV_OVERHEAD + 1:
             raise RuntimeError(f"Malformed encrypted response len={len(resp_pl)}: {resp_pl.hex()}")
 
@@ -514,7 +700,7 @@ class KsSecureSession:
         r_nonce = struct.pack("<III", KS_USB_DIR_DEV_TO_PC, self.salt, r_sseq)
         plain = chacha20_poly1305_decrypt(self.session_key, r_nonce, r_aad, r_cipher, r_tag)
         if plain is None:
-            raise RuntimeError("Response Poly1305 tag verification failed!")
+            raise RuntimeError("Response authentication tag mismatch!")
         if plain[0] != (inner_cmd | KS_RESP_FLAG):
             raise RuntimeError(f"Inner resp cmd mismatch: 0x{plain[0]:02X} != 0x{inner_cmd | KS_RESP_FLAG:02X}")
         return plain[1:]
@@ -523,6 +709,9 @@ class KsSecureSession:
         pl = self.xfer_enc(KS_CMD_PING, b"", timeout_s=timeout_s)
         if len(pl) < 9 or pl[0] != KS_ST_OK:
             raise RuntimeError(f"PING failed: {pl.hex()}")
+        unlocked = pl[9] if len(pl) >= 11 else 0
+        i2c_prov = pl[10] if len(pl) >= 11 else 0
+        uid = bytes(pl[11:23]) if len(pl) >= KS_USB_PING_V2_RESP_LEN else self.uid_bytes
         return {
             "status": pl[0],
             "mode": pl[1],
@@ -532,6 +721,9 @@ class KsSecureSession:
             "esp_fw": pl[4],
             "max_chunk": struct.unpack_from("<H", pl, 5)[0],
             "app_max_kb": struct.unpack_from("<H", pl, 7)[0],
+            "unlocked": unlocked,
+            "i2c_prov": i2c_prov,
+            "uid": uid.hex().upper(),
             "salt": self.salt,
         }
 
@@ -640,7 +832,7 @@ def get_com_port_serial_map() -> dict:
 
 
 def wait_for_port_mode(port: str, want_mode: int, timeout_s: float = 12.0,
-                       need_esp_online: bool = False):
+                       need_esp_online: bool = False, lic_path: str = ""):
     deadline = time.time() + timeout_s
     last_err = None
     while time.time() < deadline:
@@ -661,11 +853,12 @@ def wait_for_port_mode(port: str, want_mode: int, timeout_s: float = 12.0,
             try:
                 with WinSerial(cand) as ser:
                     sess = KsSecureSession(ser)
-                    sess.handshake(timeout_s=0.45)
-                    info = sess.ping(timeout_s=0.45)
+                    sess.handshake(timeout_s=0.6)
+                    sess.try_auto_unlock(lic_path)
+                    info = sess.ping(timeout_s=0.6)
                     if info["mode"] == want_mode:
                         if not need_esp_online or info["esp_online"] == 1:
-                            if want_mode == 1:
+                            if want_mode == 1 and info.get("unlocked"):
                                 try:
                                     info["esp_status"] = sess.esp_status(timeout_s=0.8)
                                 except Exception:
@@ -681,16 +874,48 @@ def wait_for_port_mode(port: str, want_mode: int, timeout_s: float = 12.0,
 # ---------------------------------------------------------------------------
 # High-level update routines
 # ---------------------------------------------------------------------------
+def _kssg_version(data: bytes) -> int:
+    if len(data) > KS_KSSG_TRAILER_LEN_V2:
+        magic, ver = struct.unpack_from("<IH", data, len(data) - KS_KSSG_TRAILER_LEN_V2)
+        if magic == KS_KSSG_MAGIC and ver == 2:
+            return 2
+    if len(data) > KS_KSSG_TRAILER_LEN:
+        magic, ver = struct.unpack_from("<IH", data, len(data) - KS_KSSG_TRAILER_LEN)
+        if magic == KS_KSSG_MAGIC and ver == 1:
+            return 1
+    return 0
+
+
 def _has_kssg_trailer(data: bytes) -> bool:
-    if len(data) <= KS_KSSG_TRAILER_LEN:
-        return False
-    magic, = struct.unpack_from("<I", data, len(data) - KS_KSSG_TRAILER_LEN)
-    return magic == KS_KSSG_MAGIC
+    return _kssg_version(data) in (1, 2)
 
 
-def _verify_kssg_optional(data: bytes, expected_target: int):
-    if not _has_kssg_trailer(data):
-        return False
+def _verify_kssg_optional(data: bytes, expected_target: int, device_uid: bytes = None):
+    ver = _kssg_version(data)
+    if ver == 0:
+        return 0
+    guard = _get_guard_dll()
+    if guard is not None:
+        # Lightweight header check when guard DLL is loaded (full ECDSA done by device too)
+        tlen = KS_KSSG_TRAILER_LEN_V2 if ver == 2 else KS_KSSG_TRAILER_LEN
+        payload = data[:-tlen]
+        tr = data[-tlen:]
+        _magic, _v, tgt, _fw_ver, plen = struct.unpack_from("<IHHII", tr, 0)
+        if tgt != expected_target or plen != len(payload):
+            raise ValueError(f"Invalid KSSG trailer metadata (tgt={tgt}, plen={plen})")
+        sha_off = 32 if ver == 2 else 16
+        if hashlib.sha256(payload).digest() != tr[sha_off:sha_off + 32]:
+            raise ValueError("KSSG payload SHA-256 mismatch")
+        if ver == 2:
+            tuid = tr[16:28]
+            if any(tuid) and device_uid is not None and tuid != device_uid:
+                raise ValueError("Firmware image is bound to a different device")
+        sig_hdr = tr[:64] if ver == 2 else tr[:48]
+        sig_rs = tr[64:128] if ver == 2 else tr[48:112]
+        if guard.ks_guard_verify_sig(sig_hdr, len(sig_hdr), sig_rs) != 1:
+            raise ValueError("KSSG signature invalid")
+        return ver
+
     tools_dir = str(Path(__file__).resolve().parent)
     if tools_dir not in sys.path:
         sys.path.insert(0, tools_dir)
@@ -698,26 +923,36 @@ def _verify_kssg_optional(data: bytes, expected_target: int):
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import ec, utils
 
-    payload = data[:-KS_KSSG_TRAILER_LEN]
-    tr = data[-KS_KSSG_TRAILER_LEN:]
-    magic, ver, tgt, _fw_ver, plen = struct.unpack_from("<IHHII", tr, 0)
-    if magic != KS_KSSG_MAGIC or ver != 1 or tgt != expected_target or plen != len(payload):
+    tlen = KS_KSSG_TRAILER_LEN_V2 if ver == 2 else KS_KSSG_TRAILER_LEN
+    payload = data[:-tlen]
+    tr = data[-tlen:]
+    magic, _v, tgt, _fw_ver, plen = struct.unpack_from("<IHHII", tr, 0)
+    if magic != KS_KSSG_MAGIC or tgt != expected_target or plen != len(payload):
         raise ValueError(f"Invalid KSSG trailer metadata (tgt={tgt}, plen={plen})")
-    if hashlib.sha256(payload).digest() != tr[16:48]:
+    if ver == 2:
+        tuid = tr[16:28]
+        if any(tuid) and device_uid is not None and tuid != device_uid:
+            raise ValueError("Firmware image is bound to a different device")
+        want_sha = tr[32:64]
+        sig_hdr, sig_rs = tr[:64], tr[64:128]
+    else:
+        want_sha = tr[16:48]
+        sig_hdr, sig_rs = tr[:48], tr[48:112]
+    if hashlib.sha256(payload).digest() != want_sha:
         raise ValueError("KSSG payload SHA-256 mismatch")
     pub = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), kp.KS_SIGN_PUBKEY_UNCOMPRESSED)
-    r = int.from_bytes(tr[48:80], "big")
-    s = int.from_bytes(tr[80:112], "big")
-    pub.verify(utils.encode_dss_signature(r, s), tr[:48], ec.ECDSA(hashes.SHA256()))
-    return True
+    r = int.from_bytes(sig_rs[:32], "big")
+    s = int.from_bytes(sig_rs[32:], "big")
+    pub.verify(utils.encode_dss_signature(r, s), sig_hdr, ec.ECDSA(hashes.SHA256()))
+    return ver
 
 
-def do_flash_stm32(port: str, app_bytes: bytes, fw_ver: int):
+def do_flash_stm32(port: str, app_bytes: bytes, fw_ver: int, lic_path: str = ""):
     if len(app_bytes) == 0 or len(app_bytes) > KS_APP_MAX_SIZE:
         raise ValueError(f"Invalid app binary size: {len(app_bytes)} (max {KS_APP_MAX_SIZE})")
     if _has_kssg_trailer(app_bytes):
-        _verify_kssg_optional(app_bytes, 1)
-        print("[STM32] KSSG ECDSA-P256 trailer pre-verified.")
+        ver = _verify_kssg_optional(app_bytes, 1)
+        print(f"[STM32] KSSG v{ver} ECDSA-P256 trailer pre-verified.")
     app_crc = crc32_ieee(app_bytes)
     t_start = time.time()
 
@@ -726,8 +961,10 @@ def do_flash_stm32(port: str, app_bytes: bytes, fw_ver: int):
     with WinSerial(port) as ser:
         sess = KsSecureSession(ser)
         hi = sess.handshake()
+        if not sess.try_auto_unlock(lic_path):
+            raise RuntimeError(f"Device {sess.uid_hex} is locked; import matching .kslic license first")
         info = sess.ping()
-        print(f"[STM32] Connected (encrypted, salt=0x{hi['salt']:08X}): mode={info['mode_name']} fw=0x{info['stm_fw']:02X}")
+        print(f"[STM32] Connected (UID={sess.uid_hex}, salt=0x{hi['salt']:08X}): mode={info['mode_name']} fw=0x{info['stm_fw']:02X}")
         if info["mode"] != 0:
             print("[STM32] Requesting encrypted ENTER_BL...")
             pl = sess.xfer_enc(KS_CMD_STM_ENTER_BL, b"", timeout_s=1.2)
@@ -735,15 +972,17 @@ def do_flash_stm32(port: str, app_bytes: bytes, fw_ver: int):
                 raise RuntimeError(f"ENTER_BL failed: {pl.hex()}")
 
     time.sleep(0.9)
-    bl_info = wait_for_port_mode(port, want_mode=0, timeout_s=12.0)
+    bl_info = wait_for_port_mode(port, want_mode=0, timeout_s=12.0, lic_path=lic_path)
     bl_port = bl_info.get("port", port)
-    print(f"[STM32] Bootloader ready on {bl_port} (encrypted): fw=0x{bl_info['stm_fw']:02X} max_chunk={bl_info['max_chunk']}B")
+    print(f"[STM32] Bootloader ready on {bl_port}: fw=0x{bl_info['stm_fw']:02X} max_chunk={bl_info['max_chunk']}B")
     chunk_sz = min(KS_MAX_CHUNK, bl_info["max_chunk"]) & ~7
 
     with WinSerial(bl_port) as ser:
         sess = KsSecureSession(ser)
         hi = sess.handshake()
-        print(f"[STM32] BL session established (salt=0x{hi['salt']:08X}). Erasing metadata & app pages...")
+        if not sess.try_auto_unlock(lic_path):
+            raise RuntimeError(f"Bootloader {sess.uid_hex} is locked; missing matching .kslic")
+        print(f"[STM32] BL session unlocked (salt=0x{hi['salt']:08X}). Erasing metadata & app pages...")
         pl = sess.xfer_enc(KS_CMD_STM_BEGIN, struct.pack("<III", len(app_bytes), app_crc, fw_ver), timeout_s=6.0)
         if not pl or pl[0] != KS_ST_OK:
             st = pl[0] if pl else -1
@@ -774,22 +1013,24 @@ def do_flash_stm32(port: str, app_bytes: bytes, fw_ver: int):
         print(f"[STM32] COMMIT OK (device CRC32=0x{calc_crc:08X}), rebooting into APP...")
 
     time.sleep(0.9)
-    app_info = wait_for_port_mode(bl_port, want_mode=1, timeout_s=12.0)
+    app_info = wait_for_port_mode(bl_port, want_mode=1, timeout_s=12.0, lic_path=lic_path)
     elapsed = time.time() - t_start
     print(f"[STM32] SUCCESS on {app_info.get('port', bl_port)} in {elapsed:.2f}s! mode={app_info['mode_name']} fw=0x{app_info['stm_fw']:02X} "
           f"esp_online={app_info['esp_online']}")
     return app_info
 
 
-def do_flash_esp32(port: str, esp_bytes: bytes, force_raw: bool = False):
+def do_flash_esp32(port: str, esp_bytes: bytes, force_raw: bool = False, lic_path: str = ""):
     if len(esp_bytes) < 4096 or len(esp_bytes) > 0x200000:
         raise ValueError(f"Invalid ESP32 binary size: {len(esp_bytes)}")
-    has_sig = _has_kssg_trailer(esp_bytes)
+    kver = _kssg_version(esp_bytes)
     t_start = time.time()
 
     with WinSerial(port) as ser:
         sess = KsSecureSession(ser)
         hi = sess.handshake()
+        if not sess.try_auto_unlock(lic_path):
+            raise RuntimeError(f"Device {sess.uid_hex} is locked; import matching .kslic license first")
         info = sess.ping()
         if info["mode"] != 1:
             raise RuntimeError("STM32 must be in APP mode to update ESP32")
@@ -801,19 +1042,27 @@ def do_flash_esp32(port: str, esp_bytes: bytes, force_raw: bool = False):
         ota_flags = 0
         tx_bytes = esp_bytes
         if force_raw:
-            ota_flags = KS_ESP_OTA_FLAG_SIGNED if has_sig else 0
-            print(f"[ESP32] RAW mode: flags={ota_flags}, size={len(tx_bytes)} B")
+            ota_flags = KS_ESP_OTA_FLAG_SIGNED_V2 if kver == 2 else (KS_ESP_OTA_FLAG_SIGNED if kver == 1 else 0)
+            print(f"[ESP32] RAW mode: kver={kver}, flags={ota_flags}, size={len(tx_bytes)} B")
+        elif esp_fw_cur >= 0x15:
+            if kver not in (1, 2):
+                raise ValueError("ESP32 fw >= 0x15 requires a KSSG-signed binary")
+            _verify_kssg_optional(esp_bytes, 2, device_uid=sess.uid_bytes)
+            ota_flags = KS_ESP_OTA_FLAG_SIGNED_V2 if kver == 2 else KS_ESP_OTA_FLAG_SIGNED
+            print(f"[ESP32] KSSG v{kver} ECDSA-P256 trailer pre-verified (flags={ota_flags}).")
         elif esp_fw_cur >= 0x14:
-            if not has_sig:
-                raise ValueError("ESP32 fw >= 0x14 requires a KSSG-signed binary")
-            _verify_kssg_optional(esp_bytes, 2)
-            ota_flags = KS_ESP_OTA_FLAG_SIGNED
-            print("[ESP32] KSSG ECDSA-P256 trailer pre-verified (flags=1).")
-        else:
-            if has_sig:
+            if kver == 1:
                 _verify_kssg_optional(esp_bytes, 2)
-                tx_bytes = esp_bytes[:-KS_KSSG_TRAILER_LEN]
-                print(f"[ESP32] Bootstrap mode (ESP_FW=0x{esp_fw_cur:02X} < 0x14): verified & stripped KSSG trailer (flags=0).")
+                ota_flags = KS_ESP_OTA_FLAG_SIGNED
+                print("[ESP32] KSSG v1 bootstrap for ESP_FW=0x14 (flags=1).")
+            else:
+                raise ValueError("ESP32 fw=0x14 bootstrap requires a KSSG v1 (--v1) signed binary")
+        else:
+            if kver in (1, 2):
+                _verify_kssg_optional(esp_bytes, 2)
+                tlen = KS_KSSG_TRAILER_LEN_V2 if kver == 2 else KS_KSSG_TRAILER_LEN
+                tx_bytes = esp_bytes[:-tlen]
+                print(f"[ESP32] Bootstrap mode (ESP_FW=0x{esp_fw_cur:02X} < 0x14): verified & stripped KSSG trailer.")
 
         sha256 = hashlib.sha256(tx_bytes).digest()
         total_sz = len(tx_bytes)
@@ -868,7 +1117,7 @@ def do_flash_esp32(port: str, esp_bytes: bytes, force_raw: bool = False):
 
     print("[ESP32] Waiting for ESP32-S3 reboot & I2C re-handshake...")
     time.sleep(2.5)
-    after_info = wait_for_port_mode(port, want_mode=1, timeout_s=18.0, need_esp_online=True)
+    after_info = wait_for_port_mode(port, want_mode=1, timeout_s=18.0, need_esp_online=True, lic_path=lic_path)
     after_st = after_info.get("esp_status", {})
     elapsed = time.time() - t_start
     print(f"[ESP32] SUCCESS in {elapsed:.2f}s! PART: {before_st['part_name']} -> {after_st.get('part_name', '?')} "
@@ -905,15 +1154,17 @@ def cmd_combine(args):
 def cmd_info(args):
     with WinSerial(args.port) as ser:
         sess = KsSecureSession(ser)
-        hi = sess.handshake(timeout_s=1.5)
+        hi = sess.handshake(timeout_s=2.0)
+        sess.try_auto_unlock(args.lic)
         info = sess.ping(timeout_s=1.5)
         extra = ""
-        if info["mode"] == 1:
+        if info["mode"] == 1 and info["unlocked"]:
             es = sess.esp_status(timeout_s=1.5)
             extra = (f" ESP_ONLINE={info['esp_online']} ESP_FW=0x{es['esp_fw']:02X} "
                      f"ESP_PART={es['part_name']} OTA_ST={LOWER_ESP_OTA_STM_NAMES.get(es['stm_state'], es['stm_state'])}/"
                      f"{LOWER_ESP_OTA_ESP_NAMES.get(es['esp_state'], es['esp_state'])}")
-    print(f"PORT={args.port} SEC=ChaCha20-Poly1305(v{hi['sec_ver']},salt=0x{hi['salt']:08X}) "
+    print(f"PORT={args.port} SEC=ECDH-P256(v{hi['sec_ver']},salt=0x{hi['salt']:08X}) "
+          f"UID={info['uid']} UNLOCKED={info['unlocked']} I2C_PROV={info['i2c_prov']} "
           f"MODE={info['mode_name']} STM_FW=0x{info['stm_fw']:02X} "
           f"MAX_CHUNK={info['max_chunk']}B APP_MAX={info['app_max_kb']}KB{extra}")
 
@@ -926,20 +1177,48 @@ def cmd_test_auth(args):
         print(f"PASS: plaintext KS_CMD_PING rejected with {KS_ST_NAMES[pl[0]]} ({pl[0]})")
 
         sess = KsSecureSession(ser)
-        hi = sess.handshake(timeout_s=1.5)
+        hi = sess.handshake(timeout_s=2.0)
+        locked_info = sess.ping(timeout_s=1.5)
+        print(f"PASS: ECDH v2 handshake ok (UID={locked_info['uid']}, unlocked={locked_info['unlocked']}, salt=0x{hi['salt']:08X})")
+        r_snap = sess.xfer_enc(0x30, b"", timeout_s=1.0)
+        if not r_snap or r_snap[0] != KS_ST_ERR_AUTH:
+            raise RuntimeError(f"SECURITY FAIL: locked LIVE_SNAPSHOT not rejected: {r_snap.hex()}")
+        print("PASS: locked LIVE_SNAPSHOT rejected with ERR_AUTH")
+        if sess.try_auto_unlock(args.lic):
+            r_ok = sess.xfer_enc(0x30, b"", timeout_s=1.0)
+            if not r_ok or r_ok[0] != 0:
+                raise RuntimeError(f"Unlocked LIVE_SNAPSHOT failed: {r_ok.hex()}")
+            print(f"PASS: .kslic unlocked (perms=0x{sess.perms:02X}), LIVE_SNAPSHOT ok len={len(r_ok)}")
+
+
+def cmd_provision_i2c(args):
+    with WinSerial(args.port) as ser:
+        sess = KsSecureSession(ser)
+        sess.handshake(timeout_s=2.0)
+        if not sess.try_auto_unlock(args.lic):
+            raise RuntimeError(f"Device {sess.uid_hex} is locked; pass --lic <file.kslic>")
         info = sess.ping(timeout_s=1.5)
-        print(f"PASS: encrypted HELLO+PING ok (salt=0x{hi['salt']:08X}, mode={info['mode_name']}, stm_fw=0x{info['stm_fw']:02X})")
+        key = bytes.fromhex(args.key) if args.key else os.urandom(32)
+        print(f"[PROV] Provisioning unique per-device I2C key for UID={info['uid']} (esp_online={info['esp_online']})...")
+        sess.provision_i2c(key, timeout_s=6.0)
+        print("[PROV] Committed to ESP32 NVS & STM32 Page 62! Rebooting STM32 to verify...")
+        sess.xfer_enc(KS_CMD_STM_REBOOT, b"", timeout_s=1.5)
+    time.sleep(1.5)
+    after = wait_for_port_mode(args.port, want_mode=1, timeout_s=12.0, need_esp_online=True, lic_path=args.lic)
+    es = after.get("esp_status", {})
+    print(f"[PROV] SUCCESS! UID={after['uid']} I2C_PROV={after['i2c_prov']} "
+          f"ESP_ONLINE={after['esp_online']} ESP_FW=0x{es.get('esp_fw', 0):02X}")
 
 
 def cmd_flash_stm32(args):
     app = Path(args.bin).read_bytes()
     fw_ver = int(args.fw_ver, 0)
-    do_flash_stm32(args.port, app, fw_ver)
+    do_flash_stm32(args.port, app, fw_ver, lic_path=args.lic)
 
 
 def cmd_flash_esp32(args):
     esp = Path(args.bin).read_bytes()
-    do_flash_esp32(args.port, esp, force_raw=args.raw)
+    do_flash_esp32(args.port, esp, force_raw=args.raw, lic_path=args.lic)
 
 
 def cmd_pack(args):
@@ -1010,21 +1289,31 @@ def main():
 
     pi = sub.add_parser("info")
     pi.add_argument("--port", default="COM22")
+    pi.add_argument("--lic", default="")
     pi.set_defaults(func=cmd_info)
 
     pt = sub.add_parser("test-auth")
     pt.add_argument("--port", default="COM22")
+    pt.add_argument("--lic", default="")
     pt.set_defaults(func=cmd_test_auth)
+
+    pp = sub.add_parser("provision-i2c")
+    pp.add_argument("--port", default="COM22")
+    pp.add_argument("--lic", default="")
+    pp.add_argument("--key", default="", help="Optional 64-hex key (random if omitted)")
+    pp.set_defaults(func=cmd_provision_i2c)
 
     pf = sub.add_parser("flash-stm32")
     pf.add_argument("--port", default="COM22")
     pf.add_argument("--bin", required=True)
-    pf.add_argument("--fw-ver", default="0x2A")
+    pf.add_argument("--fw-ver", default="0x31")
+    pf.add_argument("--lic", default="")
     pf.set_defaults(func=cmd_flash_stm32)
 
     pe = sub.add_parser("flash-esp32")
     pe.add_argument("--port", default="COM22")
     pe.add_argument("--bin", required=True)
+    pe.add_argument("--lic", default="")
     pe.add_argument("--raw", action="store_true", help="Send binary unmodified (for negative tests)")
     pe.set_defaults(func=cmd_flash_esp32)
 

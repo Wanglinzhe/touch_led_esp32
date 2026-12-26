@@ -68,6 +68,17 @@
 #define LOWER_REG_ESP_OTA_CTRL      0x80U  /* R:16B STM->ESP ctrl, W:8B ESP->STM ack */
 #define LOWER_REG_ESP_OTA_DATA      0x81U  /* R:32B sha256 (BEGIN) or 516B chunk     */
 #define LOWER_REG_UI_SYNC           0x82U  /* R:16B UI sync state, W:10B ESP->STM    */
+#define LOWER_REG_PROV_I2C_KEY      0x84U  /* R:48B [KSPR(4),uid(12),key(32)]        */
+#define LOWER_REG_PROV_I2C_ACK      0x85U  /* W/R:4B [state, err, flags, crc8]       */
+
+#define LOWER_PROV_I2C_MAGIC        0x5250534BU /* "KSPR" LE */
+#define LOWER_PROV_I2C_READ_LEN     48U
+#define LOWER_PROV_I2C_ACK_LEN      4U
+#define LOWER_PROV_STM_IDLE         0U
+#define LOWER_PROV_STM_PENDING      1U
+#define LOWER_PROV_ESP_IDLE         0U
+#define LOWER_PROV_ESP_OK           1U
+#define LOWER_PROV_ESP_ERR          2U
 
 #define LOWER_UI_SYNC_LEN           16U    /* sync_seq16, origin8, flags8, mode8, act8, act_seq16, N1_16, Nttl16, pitch16, crc16 */
 #define LOWER_UI_SYNC_WRITE_LEN     10U    /* flags8, mode8, N1_16, Nttl16, pitch16, act8, rsv8 */

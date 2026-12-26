@@ -16,7 +16,7 @@
 #include "lower_link_crypto.h"
 #include "usb_cdc.h"
 
-#if defined(__ARMCC_VERSION)
+#if defined(__ARMCC_VERSION) && !defined(__MICROLIB)
 __asm(".global __use_no_semihosting");
 void _sys_exit(int x)
 {
@@ -31,7 +31,7 @@ void _ttywrch(int ch)
 }
 #endif
 
-#define BL_FW_VERSION       0x03U
+#define BL_FW_VERSION       0x04U
 #define FLASH_KEY1_VAL      0x45670123U
 #define FLASH_KEY2_VAL      0xCDEF89ABU
 #define FLASH_SR_ERR_MASK   (FLASH_SR_OPERR | FLASH_SR_PROGERR | FLASH_SR_WRPERR | \
@@ -112,11 +112,14 @@ static bool bl_is_app_valid(void)
     if (ks_crc32((const uint8_t *)KS_APP_BASE, m->app_size) != m->app_crc32) {
         return false;
     }
-    return ks_verify_kssg_image((const uint8_t *)KS_APP_BASE,
-                                m->app_size,
-                                KS_KSSG_TARGET_STM32,
-                                k_ks_sign_pubkey_xy,
-                                NULL);
+    uint8_t uid[12];
+    ks_read_stm32_uid(uid);
+    return ks_verify_kssg_image_uid((const uint8_t *)KS_APP_BASE,
+                                    m->app_size,
+                                    KS_KSSG_TARGET_STM32,
+                                    k_ks_sign_pubkey_xy,
+                                    uid,
+                                    NULL);
 }
 
 static void bl_jump_to_app(void)
@@ -182,7 +185,9 @@ static void flash_flush_cache(void)
 
 static bool flash_erase_page(uint32_t page)
 {
-    if ((page < KS_APP_FIRST_PAGE) || (page > KS_META_PAGE)) {
+    /* Strictly protect Bootloader (0..7) and per-device Provisioning Page (62) */
+    if (!(((page >= KS_APP_FIRST_PAGE) && (page <= KS_APP_LAST_PAGE)) ||
+          (page == KS_META_PAGE))) {
         return false;
     }
     if (!flash_wait_idle()) {
@@ -201,7 +206,8 @@ static bool flash_erase_page(uint32_t page)
 
 static bool flash_program_dw(uint32_t addr, uint64_t dw)
 {
-    if ((addr < KS_APP_BASE) || (addr > (KS_FLASH_END - 8U)) || ((addr & 7U) != 0U)) {
+    if ((addr < KS_APP_BASE) || (addr > (KS_FLASH_END - 8U)) || ((addr & 7U) != 0U) ||
+        ((addr >= KS_PROV_BASE) && (addr < KS_META_BASE))) {
         return false;
     }
     if (!flash_wait_idle()) {
@@ -255,12 +261,34 @@ static void bl_reboot_usb(void)
  * Binary protocol parser & Flash update state machine
  * ------------------------------------------------------------------------ */
 static uint8_t  s_rx_payload[KS_OTA_MAX_PAYLOAD];
-static uint8_t  s_tx_buf[64];
+static uint8_t  s_tx_buf[128];
 
-static const uint8_t k_usb_master_key[LOWER_SEC_KEY_LEN] = KS_USB_MASTER_KEY_INIT;
 static lower_sec_session_t s_usb_sec;
 static uint32_t s_usb_rx_seq = 0U;
+static bool     s_usb_unlocked = false;
+static uint32_t s_usb_perms = 0U;
 static uint32_t s_rng_state = 0U;
+
+static void bl_derive_ecdh_key(uint8_t out_key[LOWER_SEC_KEY_LEN],
+                               const uint8_t shared_x[32],
+                               const uint8_t uid[12],
+                               uint32_t salt,
+                               const uint8_t q_pc[64],
+                               const uint8_t q_dev[64])
+{
+    static const uint8_t k_tag[5] = { 'K', 'S', 'D', 'H', '2' };
+    uint8_t salt_le[4];
+    ks_wr_u32_le(salt_le, salt);
+    ks_sha256_ctx_t ctx;
+    ks_sha256_init(&ctx);
+    ks_sha256_update(&ctx, k_tag, sizeof(k_tag));
+    ks_sha256_update(&ctx, shared_x, 32U);
+    ks_sha256_update(&ctx, uid, 12U);
+    ks_sha256_update(&ctx, salt_le, 4U);
+    ks_sha256_update(&ctx, q_pc, 64U);
+    ks_sha256_update(&ctx, q_dev, 64U);
+    ks_sha256_final(&ctx, out_key);
+}
 
 static bool     s_ota_active = false;
 static uint32_t s_ota_size = 0U;
@@ -397,15 +425,39 @@ static void handle_inner_cmd(uint16_t frame_seq, uint32_t sec_seq,
 {
     switch (cmd) {
     case KS_CMD_PING: {
-        uint8_t resp[9];
+        uint8_t uid[12];
+        ks_read_stm32_uid(uid);
+        uint8_t resp[KS_USB_PING_V2_RESP_LEN];
         resp[0] = KS_ST_OK;
         resp[1] = KS_MODE_BOOTLOADER;
         resp[2] = BL_FW_VERSION;
-        resp[3] = 0U; /* esp_online N/A in BL */
-        resp[4] = 0U; /* esp_fw_ver N/A in BL */
+        resp[3] = 0U;
+        resp[4] = 0U;
         ks_wr_u16_le(&resp[5], KS_OTA_MAX_CHUNK);
         ks_wr_u16_le(&resp[7], (uint16_t)(KS_APP_MAX_SIZE / 1024U));
+        resp[9]  = s_usb_unlocked ? 1U : 0U;
+        resp[10] = 0U;
+        memcpy(&resp[11], uid, 12U);
         send_enc_resp(frame_seq, sec_seq, cmd, resp, sizeof(resp));
+        break;
+    }
+
+    case KS_CMD_SEC_UNLOCK: {
+        uint8_t uid[12];
+        ks_read_stm32_uid(uid);
+        uint32_t perms = 0U;
+        if (!ks_verify_device_license(payload, len, uid, k_ks_sign_pubkey_xy, &perms)) {
+            s_usb_unlocked = false;
+            s_usb_perms = 0U;
+            send_enc_status(frame_seq, sec_seq, cmd, KS_ST_ERR_AUTH);
+        } else {
+            s_usb_unlocked = true;
+            s_usb_perms = perms;
+            uint8_t resp[5];
+            resp[0] = KS_ST_OK;
+            ks_wr_u32_le(&resp[1], perms);
+            send_enc_resp(frame_seq, sec_seq, cmd, resp, sizeof(resp));
+        }
         break;
     }
 
@@ -414,6 +466,10 @@ static void handle_inner_cmd(uint16_t frame_seq, uint32_t sec_seq,
         break;
 
     case KS_CMD_STM_BEGIN: {
+        if (!s_usb_unlocked || ((s_usb_perms & KS_PERM_OTA) == 0U)) {
+            send_enc_status(frame_seq, sec_seq, cmd, KS_ST_ERR_AUTH);
+            break;
+        }
         if (len != 12U) {
             send_enc_status(frame_seq, sec_seq, cmd, KS_ST_ERR_PARAM);
             break;
@@ -508,13 +564,16 @@ static void handle_inner_cmd(uint16_t frame_seq, uint32_t sec_seq,
             break;
         }
         flash_flush_cache();
+        uint8_t uid[12];
+        ks_read_stm32_uid(uid);
         const uint32_t calc_crc = ks_crc32((const uint8_t *)KS_APP_BASE, s_ota_size);
         if ((calc_crc != s_ota_expected_crc) ||
-            !ks_verify_kssg_image((const uint8_t *)KS_APP_BASE,
-                                  s_ota_size,
-                                  KS_KSSG_TARGET_STM32,
-                                  k_ks_sign_pubkey_xy,
-                                  NULL)) {
+            !ks_verify_kssg_image_uid((const uint8_t *)KS_APP_BASE,
+                                      s_ota_size,
+                                      KS_KSSG_TARGET_STM32,
+                                      k_ks_sign_pubkey_xy,
+                                      uid,
+                                      NULL)) {
             uint8_t resp[5];
             resp[0] = KS_ST_ERR_VERIFY;
             ks_wr_u32_le(&resp[1], calc_crc);
@@ -570,23 +629,50 @@ static void handle_inner_cmd(uint16_t frame_seq, uint32_t sec_seq,
 static void handle_frame(uint8_t cmd, uint16_t seq, uint8_t *payload, uint16_t len)
 {
     if (cmd == KS_CMD_SEC_HELLO) {
+        if (len != KS_USB_HELLO_V2_REQ_LEN) {
+            send_status(cmd, seq, KS_ST_ERR_PARAM);
+            return;
+        }
+        uint8_t uid[12];
+        uint8_t d_dev[32];
+        uint8_t q_dev[64];
+        uint8_t shared_x[32];
+        ks_read_stm32_uid(uid);
+        bool dh_ok = false;
+        for (int attempt = 0; attempt < 4; ++attempt) {
+            for (int k = 0; k < 8; ++k) {
+                ks_wr_u32_le(&d_dev[k * 4], bl_rng_next_salt());
+            }
+            if (ks_ecdh_p256_public(d_dev, q_dev) &&
+                ks_ecdh_p256_shared(d_dev, payload, shared_x)) {
+                dh_ok = true;
+                break;
+            }
+        }
+        if (!dh_ok) {
+            memset(d_dev, 0, sizeof(d_dev));
+            send_status(cmd, seq, KS_ST_ERR_AUTH);
+            return;
+        }
         const uint32_t salt = bl_rng_next_salt();
-        lower_sec_derive_session(&s_usb_sec, k_usb_master_key, salt);
+        bl_derive_ecdh_key(s_usb_sec.session_key, shared_x, uid, salt, payload, q_dev);
+        memset(d_dev, 0, sizeof(d_dev));
+        memset(shared_x, 0, sizeof(shared_x));
+        s_usb_sec.session_salt = salt;
+        s_usb_sec.seq = 0U;
+        s_usb_sec.established = true;
         s_usb_rx_seq = 0U;
+        s_usb_unlocked = false;
+        s_usb_perms = 0U;
 
-        uint8_t resp[KS_USB_HELLO_RESP_LEN];
+        uint8_t resp[KS_USB_HELLO_V2_RESP_LEN];
         resp[0] = KS_ST_OK;
         resp[1] = KS_MODE_BOOTLOADER;
         resp[2] = BL_FW_VERSION;
-        resp[3] = KS_USB_SEC_VER;
+        resp[3] = KS_USB_SEC_VER_ECDH;
         ks_wr_u32_le(&resp[4], salt);
-
-        uint8_t nonce[LOWER_SEC_NONCE_LEN];
-        ks_wr_u32_le(&nonce[0], KS_USB_DIR_HELLO);
-        ks_wr_u32_le(&nonce[4], salt);
-        ks_wr_u32_le(&nonce[8], (((uint32_t)KS_MODE_BOOTLOADER) << 8U) | BL_FW_VERSION);
-        lower_chacha20_poly1305_encrypt(k_usb_master_key, nonce,
-                                        resp, 8U, NULL, 0U, NULL, &resp[8]);
+        memcpy(&resp[8], uid, 12U);
+        memcpy(&resp[20], q_dev, 64U);
         send_resp(cmd, seq, resp, sizeof(resp));
         return;
     }

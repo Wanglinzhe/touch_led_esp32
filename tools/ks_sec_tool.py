@@ -1,31 +1,39 @@
 #!/usr/bin/env python3
 """
-KS Photonics Firmware & Package Signing Tool (ECDSA-P256 + SHA-256).
+KS Photonics Firmware & Per-Device License Signing Tool (ECDSA-P256 + SHA-256).
 
-Unified signed binary trailer ("KSSG", 112 bytes, 8-byte aligned):
-  [0..3]    magic       = 0x4753534B ("KSSG" LE)
-  [4..5]    version     = 1 (u16 LE)
-  [6..7]    target      = 1 (STM32), 2 (ESP32), 3 (PC Manifest) (u16 LE)
-  [8..11]   fw_ver      = firmware version (u32 LE)
-  [12..15]  payload_len = signed payload length in bytes (u32 LE)
-  [16..47]  sha256[32]  = SHA-256(payload[0..payload_len])
-  [48..79]  sig_r[32]   = ECDSA-P256 R (big-endian) over SHA-256(trailer[0..48])
-  [80..111] sig_s[32]   = ECDSA-P256 S (big-endian) over SHA-256(trailer[0..48])
+Unified signed binary trailer:
+  KSSG v2 (128 bytes, 8-byte aligned — default):
+    [0..3]    magic       = 0x4753534B ("KSSG" LE)
+    [4..5]    version     = 2 (u16 LE)
+    [6..7]    target      = 1 (STM32), 2 (ESP32), 3 (PC Manifest) (u16 LE)
+    [8..11]   fw_ver      = firmware version (u32 LE)
+    [12..15]  payload_len = signed payload length in bytes (u32 LE)
+    [16..27]  target_uid  = 96-bit device UID (all 0x00 = universal)
+    [28..31]  flags       = reserved (0)
+    [32..63]  sha256[32]  = SHA-256(payload[0..payload_len])
+    [64..95]  sig_r[32]   = ECDSA-P256 R (big-endian) over SHA-256(trailer[0..64])
+    [96..127] sig_s[32]   = ECDSA-P256 S (big-endian) over SHA-256(trailer[0..64])
 
-Subcommands:
-  init-keys      Generate offline ECDSA-P256 keypair and export public headers
-  export-pub     Re-export public key headers from existing signing key
-  sign-stm32     Pad payload to 8B with 0xFF and append KSSG trailer (target=1)
-  sign-esp32     Append KSSG trailer (target=2)
-  sign-file      Write raw 64B (R||S BE) ECDSA-P256 signature over SHA-256(file)
-  verify-bin     Verify KSSG trailer on a signed STM32/ESP32 binary
-  verify-file    Verify raw 64B (R||S BE) signature for a file
-  pack-ksenc     Pack signed firmwares + manifest.json + manifest.sig into .ksenc
+  KSSG v1 (112 bytes — legacy verification & ESP32 0x14->0x15 bootstrap):
+    [0..3] magic, [4..5] ver=1, [6..7] target, [8..11] fw_ver, [12..15] payload_len,
+    [16..47] sha256[32], [48..111] sig_rs[64]
+
+Per-device offline license (.kslic, KSL1, 100 bytes):
+  [0..3]   magic      = 0x314C534B ("KSL1" LE)
+  [4..5]   version    = 1 (u16 LE)
+  [6..7]   flags      = 0 (u16 LE)
+  [8..19]  uid[12]    = bound STM32 96-bit hardware UID
+  [20..23] perms      = bitmask (0x01 DEBUG, 0x02 FACTORY, 0x04 OTA, 0x08 PROV)
+  [24..27] issued_at  = Unix timestamp (u32 LE)
+  [28..35] license_id = random 64-bit ID
+  [36..99] sig_rs[64] = ECDSA-P256 (R||S BE) over SHA-256(lic[0..36])
 """
 import argparse
 import hashlib
 import io
 import json
+import os
 import struct
 import sys
 import time
@@ -44,13 +52,25 @@ KEY_DIR = TOOLS_DIR / ".keys"
 PRIV_KEY_PATH = KEY_DIR / "ks_sign_priv.pem"
 
 KSSG_MAGIC = 0x4753534B  # "KSSG" LE
-KSSG_VERSION = 1
-KSSG_TRAILER_LEN = 112
-KSSG_SIGNED_HDR_LEN = 48
+KSSG_VERSION_V1 = 1
+KSSG_VERSION_V2 = 2
+KSSG_TRAILER_LEN_V1 = 112
+KSSG_SIGNED_HDR_LEN_V1 = 48
+KSSG_TRAILER_LEN_V2 = 128
+KSSG_SIGNED_HDR_LEN_V2 = 64
+
+KSSG_VERSION = KSSG_VERSION_V1
+KSSG_TRAILER_LEN = KSSG_TRAILER_LEN_V1
+KSSG_SIGNED_HDR_LEN = KSSG_SIGNED_HDR_LEN_V1
 
 TARGET_STM32 = 1
 TARGET_ESP32 = 2
 TARGET_PC_MANIFEST = 3
+
+LIC_MAGIC = 0x314C534B  # "KSL1" LE
+LIC_VERSION = 1
+LIC_LEN = 100
+LIC_SIGNED_LEN = 36
 
 PUB_C_TARGETS = [
     REPO_ROOT / "lower_board" / "stm32g431" / "app" / "ks_sign_pubkey.h",
@@ -85,9 +105,17 @@ def _load_priv_key():
 
 def _get_pub_xy(pub_key):
     nums = pub_key.public_numbers()
-    qx = nums.x.to_bytes(32, "big")
-    qy = nums.y.to_bytes(32, "big")
-    return qx, qy
+    return nums.x.to_bytes(32, "big"), nums.y.to_bytes(32, "big")
+
+
+def parse_uid12(uid_hex: str) -> bytes:
+    clean = (uid_hex or "").strip().replace(":", "").replace("-", "").replace(" ", "")
+    if not clean:
+        return b"\x00" * 12
+    raw = bytes.fromhex(clean)
+    if len(raw) != 12:
+        raise ValueError(f"UID must be 12 bytes (24 hex chars), got {len(raw)} bytes")
+    return raw
 
 
 def export_public_headers(pub_key):
@@ -118,7 +146,6 @@ static const uint8_t k_ks_sign_pubkey_xy[64] = {{
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(c_hdr, encoding="utf-8")
 
-    # .NET Framework ECDsaCng ECCPUBLICBLOB (BCRYPT_ECDSA_PUBLIC_P256_MAGIC = 0x31534345)
     cng_blob = struct.pack("<II", 0x31534345, 32) + qx + qy
     cs_src = f"""// Auto-generated ECDSA-P256 verification public key (KeyID: {key_id}).
 namespace KsStudioInstaller
@@ -168,23 +195,123 @@ def _verify_raw_rs(pub_key, data: bytes, sig_rs: bytes) -> bool:
 
 def build_signed_trailer(priv_key, target: int, fw_ver: int, payload: bytes) -> bytes:
     payload_sha = hashlib.sha256(payload).digest()
-    hdr = struct.pack("<IHHII", KSSG_MAGIC, KSSG_VERSION, target, fw_ver & 0xFFFFFFFF, len(payload)) + payload_sha
-    assert len(hdr) == KSSG_SIGNED_HDR_LEN
+    hdr = struct.pack("<IHHII", KSSG_MAGIC, KSSG_VERSION_V1, target, fw_ver & 0xFFFFFFFF, len(payload)) + payload_sha
+    assert len(hdr) == KSSG_SIGNED_HDR_LEN_V1
     sig_rs = _sign_raw_rs(priv_key, hdr)
     trailer = hdr + sig_rs
-    assert len(trailer) == KSSG_TRAILER_LEN
+    assert len(trailer) == KSSG_TRAILER_LEN_V1
     return trailer
 
 
-def parse_and_verify_kssg(pub_key, data: bytes, expected_target: int = None):
-    if len(data) <= KSSG_TRAILER_LEN:
+def build_signed_trailer_v2(priv_key, target: int, fw_ver: int, payload: bytes,
+                            target_uid: bytes = b"\x00" * 12, flags: int = 0) -> bytes:
+    if len(target_uid) != 12:
+        raise ValueError("target_uid must be 12 bytes")
+    payload_sha = hashlib.sha256(payload).digest()
+    hdr = (
+        struct.pack("<IHHII", KSSG_MAGIC, KSSG_VERSION_V2, target, fw_ver & 0xFFFFFFFF, len(payload))
+        + target_uid
+        + struct.pack("<I", flags & 0xFFFFFFFF)
+        + payload_sha
+    )
+    assert len(hdr) == KSSG_SIGNED_HDR_LEN_V2
+    sig_rs = _sign_raw_rs(priv_key, hdr)
+    trailer = hdr + sig_rs
+    assert len(trailer) == KSSG_TRAILER_LEN_V2
+    return trailer
+
+
+def build_device_license(priv_key, uid12: bytes, perms: int = 0x0F,
+                         flags: int = 0, issued_at: int = None,
+                         license_id: bytes = None) -> bytes:
+    if len(uid12) != 12 or uid12 == b"\x00" * 12:
+        raise ValueError("Device UID must be 12 non-zero bytes")
+    if issued_at is None:
+        issued_at = int(time.time())
+    if license_id is None:
+        license_id = os.urandom(8)
+    hdr = struct.pack("<IHH", LIC_MAGIC, LIC_VERSION, flags & 0xFFFF) + uid12 + struct.pack("<II", perms & 0xFFFFFFFF, issued_at & 0xFFFFFFFF) + license_id
+    assert len(hdr) == LIC_SIGNED_LEN
+    sig_rs = _sign_raw_rs(priv_key, hdr)
+    lic = hdr + sig_rs
+    assert len(lic) == LIC_LEN
+    return lic
+
+
+def verify_device_license(pub_key, lic: bytes, expected_uid: bytes = None):
+    if len(lic) != LIC_LEN:
+        return False, f"bad length {len(lic)} != {LIC_LEN}", None
+    magic, ver, flags = struct.unpack_from("<IHH", lic, 0)
+    if magic != LIC_MAGIC or ver != LIC_VERSION:
+        return False, "bad license header", None
+    uid = lic[8:20]
+    perms, issued_at = struct.unpack_from("<II", lic, 20)
+    lic_id = lic[28:36]
+    if expected_uid is not None and uid != expected_uid:
+        return False, f"UID mismatch ({uid.hex().upper()} != {expected_uid.hex().upper()})", None
+    if not _verify_raw_rs(pub_key, lic[:LIC_SIGNED_LEN], lic[LIC_SIGNED_LEN:]):
+        return False, "ECDSA signature invalid", None
+    return True, "OK", {
+        "uid": uid.hex().upper(),
+        "perms": perms,
+        "flags": flags,
+        "issued_at": issued_at,
+        "license_id": lic_id.hex().upper(),
+    }
+
+
+def has_kssg_magic(data: bytes) -> bool:
+    if len(data) > KSSG_TRAILER_LEN_V2:
+        magic, ver = struct.unpack_from("<IH", data, len(data) - KSSG_TRAILER_LEN_V2)
+        if magic == KSSG_MAGIC and ver == KSSG_VERSION_V2:
+            return True
+    if len(data) > KSSG_TRAILER_LEN_V1:
+        magic, ver = struct.unpack_from("<IH", data, len(data) - KSSG_TRAILER_LEN_V1)
+        if magic == KSSG_MAGIC and ver == KSSG_VERSION_V1:
+            return True
+    return False
+
+
+def parse_and_verify_kssg(pub_key, data: bytes, expected_target: int = None,
+                          device_uid: bytes = None):
+    # Try KSSG v2 first
+    if len(data) > KSSG_TRAILER_LEN_V2:
+        tr = data[-KSSG_TRAILER_LEN_V2:]
+        magic, ver, target, fw_ver, plen = struct.unpack_from("<IHHII", tr, 0)
+        if magic == KSSG_MAGIC and ver == KSSG_VERSION_V2:
+            payload = data[:-KSSG_TRAILER_LEN_V2]
+            if expected_target is not None and target != expected_target:
+                return False, f"target mismatch {target} != {expected_target}", None
+            if plen != len(payload):
+                return False, f"payload_len mismatch {plen} != {len(payload)}", None
+            target_uid = tr[16:28]
+            if any(target_uid):
+                if device_uid is not None and target_uid != device_uid:
+                    return False, f"UID mismatch ({target_uid.hex().upper()} != {device_uid.hex().upper()})", None
+            want_sha = tr[32:64]
+            got_sha = hashlib.sha256(payload).digest()
+            if got_sha != want_sha:
+                return False, "payload sha256 mismatch", None
+            if not _verify_raw_rs(pub_key, tr[:64], tr[64:128]):
+                return False, "ECDSA signature invalid", None
+            return True, "OK", {
+                "version": 2,
+                "target": target,
+                "fw_ver": fw_ver,
+                "payload_len": plen,
+                "target_uid": target_uid.hex().upper() if any(target_uid) else "UNIVERSAL",
+                "sha256": got_sha.hex(),
+            }
+
+    # Fall back to KSSG v1
+    if len(data) <= KSSG_TRAILER_LEN_V1:
         return False, "too short", None
-    payload = data[:-KSSG_TRAILER_LEN]
-    trailer = data[-KSSG_TRAILER_LEN:]
+    payload = data[:-KSSG_TRAILER_LEN_V1]
+    trailer = data[-KSSG_TRAILER_LEN_V1:]
     magic, ver, target, fw_ver, plen = struct.unpack_from("<IHHII", trailer, 0)
     if magic != KSSG_MAGIC:
         return False, "bad magic", None
-    if ver != KSSG_VERSION:
+    if ver != KSSG_VERSION_V1:
         return False, f"bad version {ver}", None
     if expected_target is not None and target != expected_target:
         return False, f"target mismatch {target} != {expected_target}", None
@@ -194,17 +321,16 @@ def parse_and_verify_kssg(pub_key, data: bytes, expected_target: int = None):
     got_sha = hashlib.sha256(payload).digest()
     if got_sha != want_sha:
         return False, "payload sha256 mismatch", None
-    sig_rs = trailer[48:112]
-    if not _verify_raw_rs(pub_key, trailer[:48], sig_rs):
+    if not _verify_raw_rs(pub_key, trailer[:48], trailer[48:112]):
         return False, "ECDSA signature invalid", None
-    return True, "OK", {"target": target, "fw_ver": fw_ver, "payload_len": plen, "sha256": got_sha.hex()}
-
-
-def has_kssg_magic(data: bytes) -> bool:
-    if len(data) <= KSSG_TRAILER_LEN:
-        return False
-    magic, = struct.unpack_from("<I", data, len(data) - KSSG_TRAILER_LEN)
-    return magic == KSSG_MAGIC
+    return True, "OK", {
+        "version": 1,
+        "target": target,
+        "fw_ver": fw_ver,
+        "payload_len": plen,
+        "target_uid": "UNIVERSAL",
+        "sha256": got_sha.hex(),
+    }
 
 
 def cmd_init_keys(args):
@@ -234,20 +360,23 @@ def cmd_sign_bin(args, target: int, align8: bool):
     priv = _load_priv_key()
     fw_ver = int(args.fw_ver, 0)
     raw = Path(args.input).read_bytes()
-    # Avoid double-signing if already has KSSG trailer
     if has_kssg_magic(raw):
         raise ValueError("Input binary already contains a KSSG trailer")
     if align8 and (len(raw) & 7) != 0:
-        pad = 8 - (len(raw) & 7)
-        raw = raw + (b"\xFF" * pad)
-    trailer = build_signed_trailer(priv, target, fw_ver, raw)
+        raw = raw + (b"\xFF" * (8 - (len(raw) & 7)))
+    if args.v1:
+        trailer = build_signed_trailer(priv, target, fw_ver, raw)
+    else:
+        target_uid = parse_uid12(args.target_uid)
+        trailer = build_signed_trailer_v2(priv, target, fw_ver, raw, target_uid=target_uid)
     signed = raw + trailer
     ok, msg, meta = parse_and_verify_kssg(priv.public_key(), signed, target)
     assert ok, f"Self-verify failed: {msg}"
     out_p = Path(args.out)
     out_p.parent.mkdir(parents=True, exist_ok=True)
     out_p.write_bytes(signed)
-    print(f"Signed target={target} fw=0x{fw_ver:02X}: {len(raw)}B payload + {KSSG_TRAILER_LEN}B KSSG = {len(signed)}B -> {out_p}")
+    print(f"Signed KSSG v{meta['version']} target={target} fw=0x{fw_ver:02X} uid={meta['target_uid']}: "
+          f"{len(raw)}B payload + {len(trailer)}B trailer = {len(signed)}B -> {out_p}")
     print(f"  payload_sha256={meta['sha256'][:16]}...")
 
 
@@ -266,11 +395,13 @@ def cmd_verify_bin(args):
     priv = _load_priv_key()
     data = Path(args.input).read_bytes()
     tgt = int(args.target, 0) if args.target else None
-    ok, msg, meta = parse_and_verify_kssg(priv.public_key(), data, tgt)
+    dev_uid = parse_uid12(args.uid) if args.uid else None
+    ok, msg, meta = parse_and_verify_kssg(priv.public_key(), data, tgt, device_uid=dev_uid)
     if not ok:
         print(f"VERIFY FAIL: {msg}", file=sys.stderr)
         sys.exit(1)
-    print(f"VERIFY OK: target={meta['target']} fw=0x{meta['fw_ver']:02X} payload={meta['payload_len']}B sha256={meta['sha256'][:16]}...")
+    print(f"VERIFY OK: v{meta['version']} target={meta['target']} fw=0x{meta['fw_ver']:02X} "
+          f"uid={meta['target_uid']} payload={meta['payload_len']}B sha256={meta['sha256'][:16]}...")
 
 
 def cmd_verify_file(args):
@@ -281,6 +412,30 @@ def cmd_verify_file(args):
         print("VERIFY FAIL: ECDSA signature invalid", file=sys.stderr)
         sys.exit(1)
     print(f"VERIFY OK: {args.input} ({len(data)}B)")
+
+
+def cmd_issue_license(args):
+    priv = _load_priv_key()
+    uid = parse_uid12(args.uid)
+    perms = int(args.perms, 0)
+    lic = build_device_license(priv, uid, perms=perms)
+    ok, msg, meta = verify_device_license(priv.public_key(), lic, expected_uid=uid)
+    assert ok, f"License self-verify failed: {msg}"
+    out_p = Path(args.out)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    out_p.write_bytes(lic)
+    print(f"Issued device license: UID={meta['uid']} perms=0x{meta['perms']:02X} id={meta['license_id']} -> {out_p}")
+
+
+def cmd_verify_license(args):
+    priv = _load_priv_key()
+    lic = Path(args.input).read_bytes()
+    uid = parse_uid12(args.uid) if args.uid else None
+    ok, msg, meta = verify_device_license(priv.public_key(), lic, expected_uid=uid)
+    if not ok:
+        print(f"LICENSE VERIFY FAIL: {msg}", file=sys.stderr)
+        sys.exit(1)
+    print(f"LICENSE OK: UID={meta['uid']} perms=0x{meta['perms']:02X} id={meta['license_id']} issued={meta['issued_at']}")
 
 
 def cmd_pack_ksenc(args):
@@ -342,7 +497,7 @@ def cmd_pack_ksenc(args):
 
 
 def main():
-    p = argparse.ArgumentParser(description="KS Photonics ECDSA-P256 Signing Tool")
+    p = argparse.ArgumentParser(description="KS Photonics ECDSA-P256 Signing & License Tool")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     pi = sub.add_parser("init-keys")
@@ -356,12 +511,16 @@ def main():
     ps.add_argument("--in", dest="input", required=True)
     ps.add_argument("--out", required=True)
     ps.add_argument("--fw-ver", required=True)
+    ps.add_argument("--target-uid", default="", help="Optional 24-hex UID for single-device firmware binding")
+    ps.add_argument("--v1", action="store_true", help="Emit legacy 112B KSSG v1 trailer")
     ps.set_defaults(func=lambda a: cmd_sign_bin(a, TARGET_STM32, align8=True))
 
     pe2 = sub.add_parser("sign-esp32")
     pe2.add_argument("--in", dest="input", required=True)
     pe2.add_argument("--out", required=True)
     pe2.add_argument("--fw-ver", required=True)
+    pe2.add_argument("--target-uid", default="", help="Optional 24-hex UID for single-device firmware binding")
+    pe2.add_argument("--v1", action="store_true", help="Emit legacy 112B KSSG v1 trailer (for 0x14->0x15 bootstrap)")
     pe2.set_defaults(func=lambda a: cmd_sign_bin(a, TARGET_ESP32, align8=False))
 
     pf = sub.add_parser("sign-file")
@@ -372,12 +531,24 @@ def main():
     pvb = sub.add_parser("verify-bin")
     pvb.add_argument("--in", dest="input", required=True)
     pvb.add_argument("--target", default=None)
+    pvb.add_argument("--uid", default="", help="Optional 24-hex device UID to validate binding")
     pvb.set_defaults(func=cmd_verify_bin)
 
     pvf = sub.add_parser("verify-file")
     pvf.add_argument("--in", dest="input", required=True)
     pvf.add_argument("--sig", required=True)
     pvf.set_defaults(func=cmd_verify_file)
+
+    pl = sub.add_parser("issue-license")
+    pl.add_argument("--uid", required=True, help="Target STM32 96-bit hardware UID (24 hex chars)")
+    pl.add_argument("--perms", default="0x0F", help="Permission bitmask (default 0x0F = ALL)")
+    pl.add_argument("--out", required=True)
+    pl.set_defaults(func=cmd_issue_license)
+
+    pvl = sub.add_parser("verify-license")
+    pvl.add_argument("--in", dest="input", required=True)
+    pvl.add_argument("--uid", default="", help="Optional expected 24-hex device UID")
+    pvl.set_defaults(func=cmd_verify_license)
 
     pk = sub.add_parser("pack-ksenc")
     pk.add_argument("--stm32", default=None)

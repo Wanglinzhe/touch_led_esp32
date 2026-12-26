@@ -36,7 +36,7 @@ namespace grating::lower {
  */
 class LowerBoardApp {
 public:
-    static constexpr uint8_t  kFwVersion       = 0x30U; /* v3.0: ECDSA-P256 boot self-check & runtime Flash sweep */
+    static constexpr uint8_t  kFwVersion       = 0x31U; /* v3.1: ECDH-P256 + .kslic unlock + per-device I2C key */
     static constexpr size_t   kHilbert1VppLen  = HilbertPhaseEstimator::k1VppN;
     static constexpr size_t   kStcWinMs        = 20U;
     static constexpr size_t   kTtlVelWinMs     = 20U;
@@ -91,6 +91,11 @@ public:
     void updatePowerRailCode14(int32_t code14, uint32_t vref_mv, uint32_t ratio_milli);
     void setPower(const lower_power_t &power);
     void setAdcFault(bool fault);
+    void setI2cMasterKey(const uint8_t key[LOWER_SEC_KEY_LEN]);
+    void provBegin(const uint8_t uid[12], const uint8_t key[LOWER_SEC_KEY_LEN]);
+    void provReset();
+    uint8_t provEspState() const { return prov_esp_state_; }
+    uint8_t provEspErr() const { return prov_esp_err_; }
 
     /* I2C2 slave register-file protocol events (ISR priority 2) */
     void onI2cRxByte(unsigned index, uint8_t value);
@@ -271,6 +276,13 @@ private:
     lower_ui_sync_t ui_sync_{};
     uint8_t  ui_sync_rx_buf_[LOWER_UI_SYNC_WRITE_LEN]{};
     uint8_t  ui_sync_rx_len_      = 0U;
+    uint8_t  prov_uid_[12]{};
+    uint8_t  prov_i2c_key_[LOWER_SEC_KEY_LEN]{};
+    uint8_t  prov_stm_state_      = LOWER_PROV_STM_IDLE;
+    uint8_t  prov_esp_state_      = LOWER_PROV_ESP_IDLE;
+    uint8_t  prov_esp_err_        = 0U;
+    uint8_t  prov_ack_buf_[LOWER_PROV_I2C_ACK_LEN]{};
+    uint8_t  prov_ack_len_        = 0U;
     uint16_t h1_decim_           = 32U;
     uint16_t h1_sub_             = 0U;
     uint8_t  h1_idx_             = 0U;

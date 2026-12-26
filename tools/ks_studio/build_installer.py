@@ -138,7 +138,7 @@ def build_ksc_container(ksc_key: bytes):
 def run_pyinstaller():
     # Minimal launcher ONLY — explicitly pull stdlib/GUI deps while keeping app modules OUT!
     hidden = [
-        "tkinter", "tkinter.ttk", "tkinter.messagebox",
+        "tkinter", "tkinter.ttk", "tkinter.messagebox", "tkinter.filedialog",
         "urllib", "urllib.request", "urllib.parse", "urllib.error",
         "http.server", "winreg", "zipfile", "zlib", "hashlib",
         "json", "struct", "ctypes", "ctypes.wintypes", "collections",

@@ -7,7 +7,8 @@
  *
  * Flash map (STM32G431CBT6, 128 KB = 64 x 2 KB pages):
  *   0x08000000 - 0x08003FFF ( 16 KB, pages  0.. 7): Custom USB CDC Bootloader
- *   0x08004000 - 0x0801F7FF (110 KB, pages  8..62): Relocated Main App
+ *   0x08004000 - 0x0801EFFF (108 KB, pages  8..61): Relocated Main App
+ *   0x0801F000 - 0x0801F7FF (  2 KB, page  62    ): Per-Device Provisioning Page (OTA-untouched)
  *   0x0801F800 - 0x0801FFFF (  2 KB, page  63    ): App Metadata Page
  *
  * Wire frame format (little-endian):
@@ -27,16 +28,21 @@ extern "C" {
 #define KS_BL_BASE              0x08000000U
 #define KS_BL_SIZE              0x00004000U  /* 16 KB (pages 0..7) */
 #define KS_APP_BASE             0x08004000U
-#define KS_APP_MAX_SIZE         0x0001B800U  /* 110 KB (112,640 B, pages 8..62) */
+#define KS_APP_MAX_SIZE         0x0001B000U  /* 108 KB (110,592 B, pages 8..61) */
+#define KS_PROV_BASE            0x0801F000U  /* 2 KB (page 62, untouched by OTA) */
 #define KS_META_BASE            0x0801F800U
 #define KS_FLASH_END            0x08020000U
 #define KS_FLASH_PAGE_SIZE      0x00000800U  /* 2 KB */
 #define KS_APP_FIRST_PAGE       8U
-#define KS_APP_LAST_PAGE        62U
+#define KS_APP_LAST_PAGE        61U
+#define KS_PROV_PAGE            62U
 #define KS_META_PAGE            63U
 
 #define KS_META_MAGIC           0x4B534150U  /* "KSAP" */
+#define KS_PROV_MAGIC           0x5250534BU  /* "KSPR" */
+#define KS_PROV_VERSION         1U
 #define KS_BKP_BOOT_MAGIC       0xB007C0DEU  /* Stored in TAMP->BKP0R */
+#define KS_STM32_UID_BASE       0x1FFF7590U  /* 96-bit factory unique device ID */
 
 /* Binary framing */
 #define KS_OTA_SYNC0            0xAAU
@@ -52,6 +58,7 @@ extern "C" {
 /* Commands */
 #define KS_CMD_PING             0x01U
 #define KS_CMD_SEC_HELLO        0x02U
+#define KS_CMD_SEC_UNLOCK       0x03U  /* 100 B KSL1 device-bound offline license */
 
 #define KS_CMD_STM_ENTER_BL     0x10U
 #define KS_CMD_STM_BEGIN        0x11U
@@ -71,6 +78,7 @@ extern "C" {
 #define KS_CMD_LIVE_POINTS      0x31U
 #define KS_CMD_UI_CONTROL       0x32U
 #define KS_CMD_STC_P2           0x33U
+#define KS_CMD_PROV_I2C_KEY     0x34U  /* 32 B per-device random I2C master key */
 
 #define KS_UI_CMD_APPLY_CONFIG  1U  /* Enter/update Debug mode & power on selected readhead */
 #define KS_UI_CMD_START_ACQ     2U  /* Apply config, enter Debug & start acquisition */
@@ -85,22 +93,25 @@ extern "C" {
 
 /* USB ChaCha20-Poly1305 AEAD parameters (distinct from I2C link key & domains) */
 #define KS_USB_SEC_VER          1U
-#define KS_USB_HELLO_RESP_LEN   24U   /* [status, mode, fw_ver, sec_ver, salt_le32, tag(16B)] */
+#define KS_USB_SEC_VER_ECDH     2U
+#define KS_USB_HELLO_RESP_LEN   24U   /* v1 legacy: [status, mode, fw_ver, sec_ver, salt_le32, tag(16B)] */
+#define KS_USB_HELLO_V2_REQ_LEN 64U   /* v2 ECDH: Q_pc_xy[64] */
+#define KS_USB_HELLO_V2_RESP_LEN 84U  /* [st, mode, fw_ver, sec_ver=2, salt(4), uid(12), Q_dev_xy(64)] */
+#define KS_USB_PING_V2_RESP_LEN 23U   /* [st, mode, fw, esp_on, esp_fw, chunk(2), max_kb(2), unlk, prov, uid(12)] */
 #define KS_USB_ENV_OVERHEAD     20U   /* 4B sec_seq + 16B Poly1305 tag */
 
 #define KS_USB_DIR_PC_TO_DEV    0x50324431U  /* "P2D1" */
 #define KS_USB_DIR_DEV_TO_PC    0x44325031U  /* "D2P1" */
 #define KS_USB_DIR_HELLO        0x5548454CU  /* "UHEL" */
 
-#ifndef KS_USB_MASTER_KEY_INIT
-#define KS_USB_MASTER_KEY_INIT                                           \
-    {                                                                    \
-        0x4BU, 0x53U, 0xA9U, 0x17U, 0xD2U, 0x6EU, 0x04U, 0x8CU,          \
-        0xF1U, 0x3AU, 0x75U, 0xC8U, 0x29U, 0xB4U, 0x60U, 0xE3U,          \
-        0x12U, 0x9DU, 0x57U, 0xAAU, 0x38U, 0xC1U, 0x4FU, 0x86U,          \
-        0xE9U, 0x0BU, 0x73U, 0xD6U, 0x52U, 0xA4U, 0x1EU, 0x99U           \
-    }
-#endif
+/* Per-device KSL1 offline license permission bits */
+#define KS_PERM_DEBUG           0x00000001U
+#define KS_PERM_FACTORY         0x00000002U
+#define KS_PERM_OTA             0x00000004U
+#define KS_PERM_PROVISION       0x00000008U
+#define KS_PERM_ALL             0x0000000FU
+
+/* USB links use ephemeral ECDH-P256 key exchange + per-device UID-bound .kslic unlock. */
 
 /* Status codes */
 #define KS_ST_OK                0U
@@ -125,6 +136,26 @@ typedef struct {
     uint32_t reserved1;   /* 0xFFFFFFFF */
     uint32_t meta_crc32;  /* IEEE 802.3 CRC32 over first 28 bytes */
 } ks_app_meta_t;
+
+/* Per-device provisioning record stored at KS_PROV_BASE (64 bytes, 8-byte aligned) */
+typedef struct {
+    uint32_t magic;       /* KS_PROV_MAGIC ("KSPR") */
+    uint16_t version;     /* KS_PROV_VERSION (1) */
+    uint16_t flags;       /* 0 */
+    uint8_t  uid[12];     /* bound STM32G431 96-bit factory UID */
+    uint8_t  i2c_key[32]; /* unique per-device I2C master key */
+    uint32_t rsv0;        /* 0 */
+    uint32_t rsv1;        /* 0 */
+    uint32_t crc32;       /* IEEE 802.3 CRC32 over first 60 bytes */
+} ks_dev_prov_t;
+
+static inline void ks_read_stm32_uid(uint8_t out[12])
+{
+    const volatile uint8_t *uid = (const volatile uint8_t *)KS_STM32_UID_BASE;
+    for (size_t i = 0U; i < 12U; ++i) {
+        out[i] = uid[i];
+    }
+}
 
 static inline uint32_t ks_crc32_update(uint32_t crc, const uint8_t *data, size_t len)
 {

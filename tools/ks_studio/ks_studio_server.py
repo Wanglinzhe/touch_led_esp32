@@ -262,6 +262,10 @@ class DeviceManager:
         self.info = {}
         self.esp_status = {}
         self.snapshot = None
+        self.device_uid = ""
+        self.unlocked = False
+        self.license_perms = 0
+        self.i2c_provisioned = False
 
         self.points = deque(maxlen=4000)
         self.point_seq = 0
@@ -485,10 +489,11 @@ class DeviceManager:
         try:
             sess = ku.KsSecureSession(ser)
             sess.handshake(timeout_s=timeout_s)
+            unlocked = sess.try_auto_unlock()
             info = sess.ping(timeout_s=timeout_s)
             es = {}
             # Headless (no-ESP32) hardware has esp_online=0: never treat as an error
-            if info["mode"] == 1 and info.get("esp_online") == 1:
+            if unlocked and info["mode"] == 1 and info.get("esp_online") == 1:
                 try:
                     es = sess.esp_status(timeout_s=0.8)
                 except Exception:
@@ -497,6 +502,29 @@ class DeviceManager:
         except Exception:
             ser.close()
             raise
+
+    def unlock_with_license_file(self, src_path: str) -> dict:
+        with self.lock:
+            uid_hex = self.device_uid
+            connected = self.connected
+            sess = self.sess
+        meta = ku.install_license_file(src_path, expected_uid_hex=uid_hex if connected else "")
+        if connected and sess is not None and meta["uid"] == uid_hex:
+            lic_bytes = Path(meta["path"]).read_bytes()
+            with self.lock:
+                perms = sess.unlock(lic_bytes, timeout_s=2.0)
+                self.unlocked = True
+                self.license_perms = perms
+                if self.info:
+                    self.info["unlocked"] = 1
+                if self.info.get("mode") == 1 and self.info.get("esp_online") == 1:
+                    try:
+                        self.esp_status = sess.esp_status(timeout_s=0.8)
+                    except Exception:
+                        pass
+                self._recompute_update_need_locked()
+            self._trigger_update_check(force=False)
+        return meta
 
     def connect(self, port: str = ""):
         port = (port or "").strip()
@@ -631,6 +659,9 @@ class DeviceManager:
     def get_status(self):
         return {
             "connected": self.connected,
+            "unlocked": self.unlocked,
+            "device_uid": self.device_uid,
+            "i2c_provisioned": self.i2c_provisioned,
             "want_connected": self.want_connected,
             "scanning": self.scanning,
             "initial_scan_done": self.initial_scan_done,
@@ -661,6 +692,10 @@ class DeviceManager:
                 "initial_scan_done": self.initial_scan_done,
                 "port": self.port,
                 "serial": self.serial_no,
+                "device_uid": self.device_uid,
+                "unlocked": self.unlocked,
+                "license_perms": self.license_perms,
+                "i2c_provisioned": self.i2c_provisioned,
                 "stm_fw": int(self.info.get("stm_fw", 0)) if self.connected else 0,
                 "devices": [
                     {**d, "connected": bool(self.connected and d.get("port") == self.port)}
@@ -750,6 +785,10 @@ class DeviceManager:
                             self.sess = sess
                             self.info = info
                             self.esp_status = es
+                            self.device_uid = str(info.get("uid", sess.uid_hex))
+                            self.unlocked = bool(info.get("unlocked", 0))
+                            self.license_perms = sess.perms
+                            self.i2c_provisioned = bool(info.get("i2c_prov", 0))
                             self.connected = True
                             self.scanning = False
                             self.initial_scan_done = True
@@ -864,6 +903,10 @@ class DeviceManager:
                             }
                         if (r[3] & 0x02) == 0:
                             p2_poll_until = 0.0
+
+                if not self.unlocked:
+                    time.sleep(0.05)
+                    continue
 
                 if now >= next_snap and self.info.get("stm_fw", 0) >= 0x2B:
                     r = self.sess.xfer_enc(KS_CMD_LIVE_SNAPSHOT, b"", timeout_s=0.8)

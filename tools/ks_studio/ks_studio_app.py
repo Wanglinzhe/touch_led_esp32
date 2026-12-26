@@ -17,7 +17,7 @@ import threading
 import time
 import tkinter as tk
 from pathlib import Path
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 BASE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 TOOLS_DIR = Path(__file__).resolve().parent.parent
@@ -90,6 +90,21 @@ I18N = {
         "sb_config": "配置",
         "nav_hw": "配置硬件",
         "nav_lang": "语言选择",
+        "nav_lic": "管理产品密钥",
+        "conn_unlic": "未授权",
+        "lic_hdr": "设备授权管理",
+        "lic_cur_uid": "当前设备 ID：",
+        "lic_none_dev": "（未连接设备）",
+        "lic_st_ok": "已授权",
+        "lic_st_lock": "未授权（需导入本机授权文件）",
+        "lic_btn_copy": "复制设备 ID",
+        "lic_btn_imp": "导入授权文件...",
+        "lic_th_uid": "绑定设备 ID",
+        "lic_th_id": "授权编号",
+        "lic_th_perms": "权限",
+        "lic_imp_ok": "授权导入成功！设备已解锁。",
+        "lic_imp_saved": "授权文件已校验并保存。",
+        "lic_copied": "设备 ID 已复制到剪贴板。",
         "sb_meas": "测量",
         "nav_setup": "读数头选择",
         "nav_debug": "实时调试",
@@ -196,6 +211,21 @@ I18N = {
         "sb_config": "Configuration",
         "nav_hw": "Configure Hardware",
         "nav_lang": "Language",
+        "nav_lic": "Manage Product Keys",
+        "conn_unlic": "Unlicensed",
+        "lic_hdr": "Device License Management",
+        "lic_cur_uid": "Connected Device ID: ",
+        "lic_none_dev": "(No device connected)",
+        "lic_st_ok": "Licensed",
+        "lic_st_lock": "Unlicensed (import matching license)",
+        "lic_btn_copy": "Copy Device ID",
+        "lic_btn_imp": "Import License...",
+        "lic_th_uid": "Bound Device ID",
+        "lic_th_id": "License ID",
+        "lic_th_perms": "Permissions",
+        "lic_imp_ok": "License imported and device unlocked.",
+        "lic_imp_saved": "License verified and saved.",
+        "lic_copied": "Device ID copied to clipboard.",
         "sb_meas": "Measurement",
         "nav_setup": "Readhead Select",
         "nav_debug": "Live Debug",
@@ -341,6 +371,8 @@ class KsStudioApp:
         self.active_view = "hw"
         self.sb_collapsed = False
         self.connected = False
+        self.unlocked = False
+        self.device_uid = ""
         self.debug_entered = False
         self.acquiring = False
         self.work_mode = LOWER_MODE_CAL_OUT_EN
@@ -552,6 +584,8 @@ class KsStudioApp:
         self.nav_hw.pack(fill="x", pady=1)
         self.nav_lang = self._mk_nav_btn(self.sb_body, lambda: self.navigate("lang"))
         self.nav_lang.pack(fill="x", pady=1)
+        self.nav_lic = self._mk_nav_btn(self.sb_body, lambda: self.navigate("lic"))
+        self.nav_lic.pack(fill="x", pady=1)
 
         self.sb_meas_grp = tk.Frame(self.sb_body, bg=C_SB_BG)
         self.lbl_sb_meas = tk.Label(
@@ -568,11 +602,13 @@ class KsStudioApp:
 
         self.page_hw = tk.Frame(self.body, bg=C_WIN_BG)
         self.page_lang = tk.Frame(self.body, bg=C_WIN_BG)
+        self.page_lic = tk.Frame(self.body, bg=C_WIN_BG)
         self.page_setup = tk.Frame(self.body, bg=C_WIN_BG)
         self.page_debug = tk.Frame(self.body, bg=C_WIN_BG)
 
         self._build_hw_page()
         self._build_lang_page()
+        self._build_lic_page()
         self._build_setup_page()
         self._build_debug_page()
 
@@ -635,6 +671,78 @@ class KsStudioApp:
         self.lang_zh_frm.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
         self.lang_en_frm, self.lang_en_badge = self._mk_select_card(grid, "English", "英语", lambda: self.set_lang("en"))
         self.lang_en_frm.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+
+    def _build_lic_page(self):
+        wrap = tk.Frame(self.page_lic, bg=C_WIN_BG)
+        wrap.pack(fill="both", expand=True, padx=24, pady=16)
+        card, _, self.lbl_lic_hdr, self.lbl_lic_badge, body = self._mk_card(wrap, "")
+        card.pack(fill="both", expand=True)
+
+        top = tk.Frame(body, bg="#FAFDF0", padx=18, pady=16)
+        top.pack(fill="x")
+        self.lbl_lic_uid = tk.Label(top, text="", bg="#FAFDF0", fg=C_TEXT, font=(FONT_MONO, 11, "bold"), anchor="w")
+        self.lbl_lic_uid.pack(side="left")
+        bgrp = tk.Frame(top, bg="#FAFDF0")
+        bgrp.pack(side="right")
+        self.btn_lic_copy = self._mk_btn(bgrp, "", self.copy_device_uid, bg=C_BLUE, fg="#FFF", border="#15488A")
+        self.btn_lic_copy.pack(side="left", padx=4)
+        self.btn_lic_imp = self._mk_btn(bgrp, "", self.import_license_dialog, bg=C_GREEN, fg="#FFF", border="#0F5E34")
+        self.btn_lic_imp.pack(side="left", padx=4)
+        tk.Frame(body, bg="#CFD6AA", height=1).pack(fill="x")
+
+        tbl_wrap = tk.Frame(body, bg="#FFFFFF", padx=16, pady=12)
+        tbl_wrap.pack(fill="both", expand=True)
+        self.lic_tree = ttk.Treeview(tbl_wrap, columns=("uid", "id", "perms"), show="headings", style="KS.Treeview", selectmode="browse")
+        self.lic_tree.column("uid", width=360, anchor="w")
+        self.lic_tree.column("id", width=220, anchor="w")
+        self.lic_tree.column("perms", width=160, anchor="center")
+        self.lic_tree.pack(fill="both", expand=True)
+
+    def render_lic_page(self):
+        uid_txt = self.device_uid if (self.connected and self.device_uid) else self.tr("lic_none_dev")
+        self.lbl_lic_uid.configure(text=self.tr("lic_cur_uid") + uid_txt)
+        if self.connected and self.unlocked:
+            self.lbl_lic_badge.configure(text=self.tr("lic_st_ok"), bg=C_GREEN, fg="#FFFFFF", padx=8, pady=1)
+        elif self.connected:
+            self.lbl_lic_badge.configure(text=self.tr("lic_st_lock"), bg=C_AMBER, fg="#FFFFFF", padx=8, pady=1)
+        else:
+            self.lbl_lic_badge.configure(text=self.tr("conn_off"), bg=C_GRAY_BTN, fg="#FFFFFF", padx=8, pady=1)
+        self.btn_lic_copy.configure(state="normal" if (self.connected and self.device_uid) else "disabled")
+        for iid in self.lic_tree.get_children():
+            self.lic_tree.delete(iid)
+        for item in ku.list_installed_licenses():
+            self.lic_tree.insert("", "end", values=(item["uid"], item["license_id"], f"0x{item['perms']:02X}"))
+
+    def copy_device_uid(self):
+        if not self.device_uid:
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(self.device_uid)
+        if not self.self_test:
+            messagebox.showinfo(self.tr("brand"), self.tr("lic_copied"), parent=self.root)
+
+    def import_license_dialog(self):
+        path = filedialog.askopenfilename(
+            parent=self.root,
+            title=self.tr("lic_btn_imp"),
+            filetypes=[("KS License", "*.kslic"), ("All Files", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            meta = self.mgr.unlock_with_license_file(path)
+            self.unlocked = bool(self.mgr.unlocked)
+            self.render_lic_page()
+            self.update_conn_chrome()
+            self.apply_visibility()
+            msg = self.tr("lic_imp_ok") if (self.connected and self.unlocked and meta["uid"] == self.device_uid) else self.tr("lic_imp_saved")
+            if not self.self_test:
+                messagebox.showinfo(self.tr("brand"), msg, parent=self.root)
+            if self.connected and self.unlocked:
+                self.navigate("setup")
+        except Exception as e:
+            if not self.self_test:
+                messagebox.showerror(self.tr("brand"), str(e), parent=self.root)
 
     def _mk_select_card(self, parent, title, subtitle, on_click):
         frm = tk.Frame(parent, bg=C_PANEL, highlightbackground="#9FA874", highlightthickness=2, padx=20, pady=18, cursor="hand2")
@@ -785,6 +893,14 @@ class KsStudioApp:
         self.lbl_sb_cfg.configure(text=self.tr("sb_config"))
         self.nav_hw.configure(text="  " + self.tr("nav_hw"))
         self.nav_lang.configure(text="  " + self.tr("nav_lang"))
+        self.nav_lic.configure(text="  " + self.tr("nav_lic"))
+        self.lbl_lic_hdr.configure(text=self.tr("lic_hdr"))
+        self.btn_lic_copy.configure(text=self.tr("lic_btn_copy"))
+        self.btn_lic_imp.configure(text=self.tr("lic_btn_imp"))
+        self.lic_tree.heading("uid", text=self.tr("lic_th_uid"))
+        self.lic_tree.heading("id", text=self.tr("lic_th_id"))
+        self.lic_tree.heading("perms", text=self.tr("lic_th_perms"))
+        self.render_lic_page()
         self.lbl_sb_meas.configure(text=self.tr("sb_meas"))
         self.nav_setup.configure(text="  " + self.tr("nav_setup"))
         self.nav_debug.configure(text="  " + self.tr("nav_debug"))
@@ -858,20 +974,23 @@ class KsStudioApp:
         self.set_sidebar_collapsed(not self.sb_collapsed)
 
     def navigate(self, view: str):
-        if view in ("setup", "debug") and not self.connected:
-            view = "hw"
+        if view in ("setup", "debug") and (not self.connected or not self.unlocked):
+            view = "lic" if self.connected else "hw"
         if view == "debug" and not self.debug_entered:
             view = "setup"
         self.active_view = view
         self.set_sidebar_collapsed(view == "debug")
         self.apply_visibility()
-        if view == "debug":
+        if view == "lic":
+            self.render_lic_page()
+        elif view == "debug":
             self._redraw_all_debug()
 
     def apply_visibility(self):
         pages = {
             "hw": self.page_hw,
             "lang": self.page_lang,
+            "lic": self.page_lic,
             "setup": self.page_setup,
             "debug": self.page_debug,
         }
@@ -884,6 +1003,7 @@ class KsStudioApp:
         nav_map = {
             "hw": self.nav_hw,
             "lang": self.nav_lang,
+            "lic": self.nav_lic,
             "setup": self.nav_setup,
             "debug": self.nav_debug,
         }
@@ -891,7 +1011,7 @@ class KsStudioApp:
             active = (name == self.active_view)
             btn.configure(bg="#DCE89E" if active else C_SB_BG, fg="#0E4222" if active else C_TEXT)
 
-        if self.connected:
+        if self.connected and self.unlocked:
             self.sb_meas_grp.pack(fill="x")
             if self.debug_entered:
                 self.nav_debug.pack(fill="x", pady=1)
@@ -900,7 +1020,7 @@ class KsStudioApp:
         else:
             self.sb_meas_grp.pack_forget()
 
-        show_tb = self.connected and self.debug_entered and self.active_view == "debug"
+        show_tb = self.connected and self.unlocked and self.debug_entered and self.active_view == "debug"
         if show_tb:
             self.debug_toolbar.pack(fill="x", side="bottom")
             self.tb_start.configure(state="disabled" if self.acquiring else "normal")
@@ -909,8 +1029,10 @@ class KsStudioApp:
             self.debug_toolbar.pack_forget()
 
     def update_conn_chrome(self):
-        if self.connected:
+        if self.connected and self.unlocked:
             bg, bd, fg, dot, txt = "#DCF5E3", "#3EAD62", "#0A5C26", "#1BC44E", self.tr("conn_ok")
+        elif self.connected:
+            bg, bd, fg, dot, txt = "#FEF3C7", "#D97706", "#92400E", "#D97706", self.tr("conn_unlic")
         elif self.mgr.scanning or self.mgr.want_connected:
             bg, bd, fg, dot, txt = "#E5E7E3", "#B2B6AE", "#4B5248", "#9CA399", self.tr("conn_search")
         else:
@@ -1170,6 +1292,8 @@ class KsStudioApp:
         st = self.mgr.get_state(self.point_seq)
         was_conn = self.connected
         self.connected = bool(st["connected"])
+        self.unlocked = bool(st.get("unlocked", False))
+        self.device_uid = str(st.get("device_uid", "") or "")
         self.last_port = st["port"] or ""
         if not self.hw_scan_busy:
             new_devs = st.get("devices") or []
@@ -1186,6 +1310,12 @@ class KsStudioApp:
         if self.connected:
             self._close_no_hw_modal()
             self.last_stm_fw = int(st.get("stm_fw", 0))
+            if not self.unlocked:
+                if not self.auto_routed:
+                    self.auto_routed = True
+                    self.navigate("lic")
+                elif self.active_view == "lic":
+                    self.render_lic_page()
             snap = st.get("snapshot")
             if snap:
                 self.last_snap = snap

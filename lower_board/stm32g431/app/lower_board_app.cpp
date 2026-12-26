@@ -1030,6 +1030,31 @@ void LowerBoardApp::setPower(const lower_power_t &power) {
     power_.setPower(power);
 }
 
+void LowerBoardApp::setI2cMasterKey(const uint8_t key[LOWER_SEC_KEY_LEN]) {
+    std::memcpy(sec_master_key_, key, LOWER_SEC_KEY_LEN);
+    std::memset(&sec_session_, 0, sizeof(sec_session_));
+    sec_rx_len_    = 0U;
+    sec_rx_active_ = false;
+    sec_hello_req_ = false;
+}
+
+void LowerBoardApp::provBegin(const uint8_t uid[12], const uint8_t key[LOWER_SEC_KEY_LEN]) {
+    std::memcpy(prov_uid_, uid, 12U);
+    std::memcpy(prov_i2c_key_, key, LOWER_SEC_KEY_LEN);
+    prov_stm_state_ = LOWER_PROV_STM_PENDING;
+    prov_esp_state_ = LOWER_PROV_ESP_IDLE;
+    prov_esp_err_   = 0U;
+    prov_ack_len_   = 0U;
+}
+
+void LowerBoardApp::provReset() {
+    std::memset(prov_i2c_key_, 0, sizeof(prov_i2c_key_));
+    prov_stm_state_ = LOWER_PROV_STM_IDLE;
+    prov_esp_state_ = LOWER_PROV_ESP_IDLE;
+    prov_esp_err_   = 0U;
+    prov_ack_len_   = 0U;
+}
+
 void LowerBoardApp::setAdcFault(bool fault) {
     adc_fault_ = fault;
 }
@@ -1152,6 +1177,8 @@ void LowerBoardApp::applyPlainWriteByte(unsigned index, uint8_t value) {
             esp_ota_ack_len_ = 0U;
         } else if (value == LOWER_REG_UI_SYNC) {
             ui_sync_rx_len_ = 0U;
+        } else if (value == LOWER_REG_PROV_I2C_ACK) {
+            prov_ack_len_ = 0U;
         }
         return;
     }
@@ -1178,6 +1205,13 @@ void LowerBoardApp::applyPlainWriteByte(unsigned index, uint8_t value) {
     if (reg_ptr_ == LOWER_REG_UI_SYNC) {
         if (ui_sync_rx_len_ < LOWER_UI_SYNC_WRITE_LEN) {
             ui_sync_rx_buf_[ui_sync_rx_len_++] = value;
+        }
+        return;
+    }
+
+    if (reg_ptr_ == LOWER_REG_PROV_I2C_ACK) {
+        if (prov_ack_len_ < LOWER_PROV_I2C_ACK_LEN) {
+            prov_ack_buf_[prov_ack_len_++] = value;
         }
         return;
     }
@@ -1342,6 +1376,12 @@ void LowerBoardApp::commitPendingHwUpdates() {
         ui_sync_.sync_seq++;
         esp_ota_last_i2c_ms_ = last_now_ms_;
         ui_sync_rx_len_      = 0U;
+    }
+    if (prov_ack_len_ >= LOWER_PROV_I2C_ACK_LEN) {
+        prov_esp_state_      = prov_ack_buf_[0];
+        prov_esp_err_        = prov_ack_buf_[1];
+        esp_ota_last_i2c_ms_ = last_now_ms_;
+        prov_ack_len_        = 0U;
     }
     (void)calibrator_.commitStaged();
     if (pwr_dirty_) {
@@ -1600,6 +1640,31 @@ size_t LowerBoardApp::prepareInnerRead(uint8_t *dst, size_t max_len) {
         dst[14] = static_cast<uint8_t>(crc >> 8U);
         dst[15] = static_cast<uint8_t>(crc & 0xFFU);
         return LOWER_UI_SYNC_LEN;
+    }
+    case LOWER_REG_PROV_I2C_KEY: {
+        if (max_len < LOWER_PROV_I2C_READ_LEN) {
+            return 0U;
+        }
+        std::memset(dst, 0, LOWER_PROV_I2C_READ_LEN);
+        if (prov_stm_state_ == LOWER_PROV_STM_PENDING) {
+            dst[0] = static_cast<uint8_t>(LOWER_PROV_I2C_MAGIC & 0xFFU);
+            dst[1] = static_cast<uint8_t>((LOWER_PROV_I2C_MAGIC >> 8U) & 0xFFU);
+            dst[2] = static_cast<uint8_t>((LOWER_PROV_I2C_MAGIC >> 16U) & 0xFFU);
+            dst[3] = static_cast<uint8_t>((LOWER_PROV_I2C_MAGIC >> 24U) & 0xFFU);
+            std::memcpy(&dst[4], prov_uid_, 12U);
+            std::memcpy(&dst[16], prov_i2c_key_, LOWER_SEC_KEY_LEN);
+        }
+        return LOWER_PROV_I2C_READ_LEN;
+    }
+    case LOWER_REG_PROV_I2C_ACK: {
+        if (max_len < LOWER_PROV_I2C_ACK_LEN) {
+            return 0U;
+        }
+        dst[0] = prov_esp_state_;
+        dst[1] = prov_esp_err_;
+        dst[2] = prov_stm_state_;
+        dst[3] = 0U;
+        return LOWER_PROV_I2C_ACK_LEN;
     }
     default:
         return (reg_ptr_ < LOWER_REG_LATEST) ? preparePlainRead(dst, max_len) : 0U;

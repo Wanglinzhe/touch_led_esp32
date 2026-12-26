@@ -44,6 +44,15 @@ def _load_guard(app_dir: Path):
             dll.ks_guard_decrypt_ksc.restype = ctypes.c_int
             dll.ks_guard_verify_sig.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p]
             dll.ks_guard_verify_sig.restype = ctypes.c_int
+            dll.ks_guard_ecdh_public.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+            dll.ks_guard_ecdh_public.restype = ctypes.c_int
+            dll.ks_guard_ecdh_shared.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
+            dll.ks_guard_ecdh_shared.restype = ctypes.c_int
+            dll.ks_guard_verify_license.argtypes = [
+                ctypes.c_char_p, ctypes.c_size_t,
+                ctypes.c_char_p, ctypes.POINTER(ctypes.c_uint32),
+            ]
+            dll.ks_guard_verify_license.restype = ctypes.c_int
             return dll
     return None
 

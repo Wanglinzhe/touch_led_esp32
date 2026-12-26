@@ -148,6 +148,24 @@ KS_API int ks_guard_verify_sig(const uint8_t *msg, size_t msg_len, const uint8_t
     return ks_ecdsa_p256_verify_msg(k_ks_sign_pubkey_xy, msg, msg_len, sig_rs) ? 1 : 0;
 }
 
+KS_API int ks_guard_ecdh_public(const uint8_t *priv_be, uint8_t *pub_xy)
+{
+    if (!priv_be || !pub_xy) return 0;
+    return ks_ecdh_p256_public(priv_be, pub_xy) ? 1 : 0;
+}
+
+KS_API int ks_guard_ecdh_shared(const uint8_t *priv_be, const uint8_t *peer_pub_xy, uint8_t *shared_x)
+{
+    if (!priv_be || !peer_pub_xy || !shared_x) return 0;
+    return ks_ecdh_p256_shared(priv_be, peer_pub_xy, shared_x) ? 1 : 0;
+}
+
+KS_API int ks_guard_verify_license(const uint8_t *lic, size_t lic_len, const uint8_t *uid12, uint32_t *out_perms)
+{
+    if (!lic || !uid12) return 0;
+    return ks_verify_device_license(lic, lic_len, uid12, k_ks_sign_pubkey_xy, out_perms) ? 1 : 0;
+}
+
 KS_API int ks_guard_decrypt_ksc(const uint8_t *enc,
                                 size_t enc_len,
                                 uint8_t *out_plain,

@@ -231,6 +231,13 @@ static void bn_from_be(u256 r, const uint8_t b[32])
     }
 }
 
+static void bn_to_be(uint8_t b[32], const u256 a)
+{
+    for (unsigned i = 0U; i < 8U; ++i) {
+        wr_u32_be(&b[i * 4U], a[7U - i]);
+    }
+}
+
 static int bn_cmp(const u256 a, const u256 b)
 {
     for (int i = 7; i >= 0; --i) {
@@ -494,6 +501,79 @@ static bool ec_on_curve(const u256 x, const u256 y)
     return bn_cmp(lhs, rhs) == 0;
 }
 
+static void ec_mul_affine(ec_jac_t *out, const u256 k, const u256 px, const u256 py)
+{
+    out->inf = true;
+    for (int i = 255; i >= 0; --i) {
+        if (!out->inf) {
+            ec_double(out);
+        }
+        if ((k[i >> 5] >> (i & 31)) & 1U) {
+            ec_add_affine(out, px, py);
+        }
+    }
+}
+
+static bool ec_to_affine(const ec_jac_t *p, u256 ax, u256 ay)
+{
+    if (p->inf || bn_is_zero(p->z)) {
+        return false;
+    }
+    u256 zi, zi2;
+    mod_inv(zi, p->z, P256_P, true);
+    fe_sqr(zi2, zi);
+    fe_mul(ax, p->x, zi2);
+    if (ay != NULL) {
+        u256 zi3;
+        fe_mul(zi3, zi2, zi);
+        fe_mul(ay, p->y, zi3);
+    }
+    return true;
+}
+
+bool ks_ecdh_p256_public(const uint8_t priv_be[32], uint8_t pub_xy[64])
+{
+    if ((priv_be == NULL) || (pub_xy == NULL)) {
+        return false;
+    }
+    u256 d, ax, ay;
+    bn_from_be(d, priv_be);
+    if (bn_is_zero(d) || (bn_cmp(d, P256_N) >= 0)) {
+        return false;
+    }
+    ec_jac_t pt;
+    ec_mul_affine(&pt, d, P256_GX, P256_GY);
+    if (!ec_to_affine(&pt, ax, ay)) {
+        return false;
+    }
+    bn_to_be(&pub_xy[0], ax);
+    bn_to_be(&pub_xy[32], ay);
+    return true;
+}
+
+bool ks_ecdh_p256_shared(const uint8_t priv_be[32],
+                         const uint8_t peer_pub_xy[64],
+                         uint8_t shared_x[32])
+{
+    if ((priv_be == NULL) || (peer_pub_xy == NULL) || (shared_x == NULL)) {
+        return false;
+    }
+    u256 d, qx, qy, sx;
+    bn_from_be(d, priv_be);
+    bn_from_be(qx, &peer_pub_xy[0]);
+    bn_from_be(qy, &peer_pub_xy[32]);
+    if (bn_is_zero(d) || (bn_cmp(d, P256_N) >= 0) || !ec_on_curve(qx, qy)) {
+        return false;
+    }
+    ec_jac_t pt;
+    ec_mul_affine(&pt, d, qx, qy);
+    if (!ec_to_affine(&pt, sx, NULL)) {
+        return false;
+    }
+    bn_to_be(shared_x, sx);
+    return true;
+}
+
 bool ks_ecdsa_p256_verify_hash(const uint8_t pubkey_xy[64],
                                const uint8_t hash[32],
                                const uint8_t sig_rs[64])
@@ -520,48 +600,24 @@ bool ks_ecdsa_p256_verify_hash(const uint8_t pubkey_xy[64],
     n_mul(u1, e, w);
     n_mul(u2, r, w);
 
-    /* Compute u1*G + u2*Q in two tiny sequential scans (no extra Q+G point needed). */
-    ec_jac_t res;
-    res.inf = true;
-    for (int i = 255; i >= 0; --i) {
-        if (!res.inf) {
-            ec_double(&res);
-        }
-        if ((u1[i >> 5] >> (i & 31)) & 1U) {
-            ec_add_affine(&res, P256_GX, P256_GY);
-        }
-    }
-    ec_jac_t p2;
-    p2.inf = true;
-    for (int i = 255; i >= 0; --i) {
-        if (!p2.inf) {
-            ec_double(&p2);
-        }
-        if ((u2[i >> 5] >> (i & 31)) & 1U) {
-            ec_add_affine(&p2, qx, qy);
-        }
-    }
+    ec_jac_t res, p2;
+    ec_mul_affine(&res, u1, P256_GX, P256_GY);
+    ec_mul_affine(&p2, u2, qx, qy);
 
-    /* Convert both to affine? Simpler: Jacobian + Jacobian addition via single inv on p2.z */
     if (res.inf && p2.inf) {
         return false;
     }
     if (!p2.inf) {
-        u256 zi, zi2, zi3, px, py;
-        mod_inv(zi, p2.z, P256_P, true);
-        fe_sqr(zi2, zi);
-        fe_mul(zi3, zi2, zi);
-        fe_mul(px, p2.x, zi2);
-        fe_mul(py, p2.y, zi3);
+        u256 px, py;
+        if (!ec_to_affine(&p2, px, py)) {
+            return false;
+        }
         ec_add_affine(&res, px, py);
     }
-    if (res.inf) {
+    u256 vx;
+    if (!ec_to_affine(&res, vx, NULL)) {
         return false;
     }
-    u256 zi, zi2, vx;
-    mod_inv(zi, res.z, P256_P, true);
-    fe_sqr(zi2, zi);
-    fe_mul(vx, res.x, zi2);
     if (bn_cmp(vx, P256_N) >= 0) {
         (void)bn_sub_raw(vx, vx, P256_N);
     }
@@ -578,16 +634,61 @@ bool ks_ecdsa_p256_verify_msg(const uint8_t pubkey_xy[64],
     return ks_ecdsa_p256_verify_hash(pubkey_xy, digest, sig_rs);
 }
 
-bool ks_verify_kssg_image(const uint8_t *image,
-                          size_t total_len,
-                          uint16_t expected_target,
-                          const uint8_t pubkey_xy[64],
-                          uint32_t *out_fw_ver)
+bool ks_verify_kssg_image_uid(const uint8_t *image,
+                              size_t total_len,
+                              uint16_t expected_target,
+                              const uint8_t pubkey_xy[64],
+                              const uint8_t *device_uid_12,
+                              uint32_t *out_fw_ver)
 {
-    if ((image == NULL) || (pubkey_xy == NULL) || (total_len <= KS_KSSG_TRAILER_LEN)) {
+    if ((image == NULL) || (pubkey_xy == NULL)) {
         return false;
     }
-    const size_t payload_len = total_len - KS_KSSG_TRAILER_LEN;
+
+    /* Try KSSG v2 (128 B trailer, supports optional 96-bit device UID binding) */
+    if (total_len > KS_KSSG_TRAILER_LEN_V2) {
+        const size_t plen2 = total_len - KS_KSSG_TRAILER_LEN_V2;
+        const uint8_t *tr = image + plen2;
+        if ((rd_u32_le(&tr[0]) == KS_KSSG_MAGIC) &&
+            (rd_u16_le(&tr[4]) == KS_KSSG_VERSION_V2)) {
+            const uint16_t tgt  = rd_u16_le(&tr[6]);
+            const uint32_t fw_v = rd_u32_le(&tr[8]);
+            const uint32_t plen = rd_u32_le(&tr[12]);
+            if ((tgt != expected_target) || (plen != (uint32_t)plen2)) {
+                return false;
+            }
+            uint8_t uid_or = 0U;
+            for (unsigned i = 0U; i < 12U; ++i) {
+                uid_or |= tr[16U + i];
+            }
+            if (uid_or != 0U) {
+                if ((device_uid_12 == NULL) || !ct_eq(&tr[16], device_uid_12, 12U)) {
+                    return false;
+                }
+            }
+            uint8_t calc_sha[32];
+            ks_sha256(image, plen2, calc_sha);
+            if (!ct_eq(calc_sha, &tr[32], 32U)) {
+                return false;
+            }
+            if (!ks_ecdsa_p256_verify_msg(pubkey_xy, tr, KS_KSSG_SIGNED_HDR_LEN_V2, &tr[64])) {
+                return false;
+            }
+            if (out_fw_ver != NULL) {
+                *out_fw_ver = fw_v;
+            }
+            return true;
+        }
+    }
+
+    /* Fall back to legacy KSSG v1 (112 B trailer, universal) */
+#ifdef KS_FW_VERIFY_NO_V1
+    return false;
+#else
+    if (total_len <= KS_KSSG_TRAILER_LEN_V1) {
+        return false;
+    }
+    const size_t payload_len = total_len - KS_KSSG_TRAILER_LEN_V1;
     const uint8_t *tr = image + payload_len;
 
     const uint32_t magic = rd_u32_le(&tr[0]);
@@ -596,7 +697,7 @@ bool ks_verify_kssg_image(const uint8_t *image,
     const uint32_t fw_v  = rd_u32_le(&tr[8]);
     const uint32_t plen  = rd_u32_le(&tr[12]);
 
-    if ((magic != KS_KSSG_MAGIC) || (ver != KS_KSSG_VERSION) ||
+    if ((magic != KS_KSSG_MAGIC) || (ver != KS_KSSG_VERSION_V1) ||
         (tgt != expected_target) || (plen != (uint32_t)payload_len)) {
         return false;
     }
@@ -607,12 +708,46 @@ bool ks_verify_kssg_image(const uint8_t *image,
         return false;
     }
 
-    if (!ks_ecdsa_p256_verify_msg(pubkey_xy, tr, KS_KSSG_SIGNED_HDR_LEN, &tr[48])) {
+    if (!ks_ecdsa_p256_verify_msg(pubkey_xy, tr, KS_KSSG_SIGNED_HDR_LEN_V1, &tr[48])) {
         return false;
     }
 
     if (out_fw_ver != NULL) {
         *out_fw_ver = fw_v;
+    }
+    return true;
+#endif
+}
+
+bool ks_verify_kssg_image(const uint8_t *image,
+                          size_t total_len,
+                          uint16_t expected_target,
+                          const uint8_t pubkey_xy[64],
+                          uint32_t *out_fw_ver)
+{
+    return ks_verify_kssg_image_uid(image, total_len, expected_target, pubkey_xy, NULL, out_fw_ver);
+}
+
+bool ks_verify_device_license(const uint8_t *lic,
+                              size_t lic_len,
+                              const uint8_t device_uid[12],
+                              const uint8_t pubkey_xy[64],
+                              uint32_t *out_perms)
+{
+    if ((lic == NULL) || (device_uid == NULL) || (pubkey_xy == NULL) || (lic_len != KS_LIC_LEN)) {
+        return false;
+    }
+    if ((rd_u32_le(&lic[0]) != KS_LIC_MAGIC) || (rd_u16_le(&lic[4]) != KS_LIC_VERSION)) {
+        return false;
+    }
+    if (!ct_eq(&lic[8], device_uid, 12U)) {
+        return false;
+    }
+    if (!ks_ecdsa_p256_verify_msg(pubkey_xy, lic, KS_LIC_SIGNED_LEN, &lic[36])) {
+        return false;
+    }
+    if (out_perms != NULL) {
+        *out_perms = rd_u32_le(&lic[20]);
     }
     return true;
 }
