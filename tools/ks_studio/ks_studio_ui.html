@@ -167,11 +167,9 @@ select,input[type="text"],input[type="password"]{
     <div class="brand-title">凯上调试盒</div>
   </div>
   <div class="ctrl-group">
-    <select id="portSelect" style="width:105px"></select>
-    <button class="btn" onclick="refreshPorts()">刷新</button>
-    <button id="btnConn" class="btn btn-green" onclick="toggleConnect()">连接设备</button>
+    <button id="btnConn" class="btn btn-gray" onclick="toggleConnect()">停止搜索</button>
   </div>
-  <span id="pillConn" class="pill"><span class="pill-dot"></span><span id="pillConnTxt">未连接</span></span>
+  <span id="pillConn" class="pill"><span class="pill-dot"></span><span id="pillConnTxt">搜索设备中...</span></span>
   <span id="pillPwr" class="pill">5V: --</span>
   <div class="spacer"></div>
   <button class="btn btn-amber" onclick="openPinModal()">工厂调试</button>
@@ -396,7 +394,7 @@ const TTL_WAVE_PHASE_VALID=2, TTL_WAVE_A_LVL=4, TTL_WAVE_B_LVL=8, TTL_WAVE_Z_LVL
 const SIG_OK=1, SIG_WEAK=2, SIG_CLIP=4, SIG_LOST=8, SIG_USABLE=64, SIG_PHASE_VALID=128;
 
 let state = {
-  connected:false, debugEntered:false, acquiring:false,
+  connected:false, wantConnected:true, scanning:true, debugEntered:false, acquiring:false,
   workMode: MODE_CAL_OUT, interp1vpp:256, interpTtl:5, pitchNm:20000,
   pointSeq:0, lastSyncSeq:-1, p2Mask:0x0D,
   zFlashUntil:0, prevJ1Z:0, prevJ2Z:0, zPrimed:false,
@@ -484,39 +482,22 @@ async function api(path, opts={}){
   return j;
 }
 
-async function refreshPorts(){
-  try{
-    const d = await api("/api/ports");
-    const sel = document.getElementById("portSelect");
-    const cur = sel.value;
-    sel.innerHTML = "";
-    d.ports.forEach(p=>{
-      const o = document.createElement("option");
-      o.value = p.port; o.textContent = p.port;
-      sel.appendChild(o);
-    });
-    if(cur && [...sel.options].some(o=>o.value===cur)) sel.value = cur;
-  }catch(e){}
-}
-
 async function toggleConnect(){
   const btn = document.getElementById("btnConn");
   try{
-    if(state.connected){
+    if(state.connected || state.wantConnected){
       await api("/api/disconnect",{method:"POST",body:"{}"});
       state.connected = false;
-      btn.textContent = "连接设备"; btn.className = "btn btn-green";
+      state.wantConnected = false;
+      state.scanning = false;
+      btn.textContent = "自动连接"; btn.className = "btn btn-green";
       return;
     }
-    const port = document.getElementById("portSelect").value;
-    if(!port) return alert("请选择串口");
-    btn.disabled = true; btn.textContent = "连接中...";
-    await api("/api/connect",{method:"POST",body:JSON.stringify({port})});
-    state.connected = true; state.pointSeq = 0; state.dots = [];
-    btn.textContent = "断开连接"; btn.className = "btn btn-red";
+    btn.disabled = true; btn.textContent = "搜索中...";
+    await api("/api/connect",{method:"POST",body:"{}"});
+    state.wantConnected = true; state.pointSeq = 0; state.dots = [];
   }catch(e){
     alert("连接失败: "+e.message);
-    btn.textContent = "连接设备"; btn.className = "btn btn-green";
   }finally{ btn.disabled = false; }
 }
 
@@ -1179,15 +1160,31 @@ async function pollLoop(){
   try{
     const d = await api(`/api/state?since=${state.pointSeq}`);
     state.connected = d.connected;
+    state.wantConnected = !!d.want_connected;
+    state.scanning = !!d.scanning;
     const btn = document.getElementById("btnConn");
-    btn.textContent = d.connected ? "断开连接" : "连接设备";
-    btn.className = "btn " + (d.connected ? "btn-red" : "btn-green");
+    if(d.connected){
+      btn.textContent = "断开连接";
+      btn.className = "btn btn-red";
+    }else if(d.want_connected){
+      btn.textContent = "停止搜索";
+      btn.className = "btn btn-gray";
+    }else{
+      btn.textContent = "自动连接";
+      btn.className = "btn btn-green";
+    }
 
     const pConn = document.getElementById("pillConn");
     const pConnTxt = document.getElementById("pillConnTxt");
     if(d.connected){
       pConn.className = "pill ok";
       pConnTxt.textContent = "连接正常";
+    }else if(d.want_connected){
+      pConn.className = "pill";
+      pConnTxt.textContent = "搜索设备中...";
+      document.getElementById("pillPwr").textContent = "5V: --";
+      document.getElementById("pillPwr").className = "pill";
+      document.getElementById("stLeft").textContent = (d.update && d.update.running) ? "固件更新中..." : "正在自动识别设备...";
     }else{
       pConn.className = "pill";
       pConnTxt.textContent = "未连接";
@@ -1287,7 +1284,6 @@ window.addEventListener("beforeunload", ()=>{
 
 renderPresets();
 applyPageVisibility();
-refreshPorts();
 pollLoop();
 requestAnimationFrame(animLoop);
 </script>

@@ -109,28 +109,63 @@ def touch_client():
         CLIENT_STATE["shutdown_at"] = 0.0
 
 
-def list_com_ports():
-    ports = []
+def _com_num(port: str) -> int:
+    m = re.search(r"(\d+)$", port)
+    return int(m.group(1)) if m else 999
+
+
+def find_candidate_com_ports():
+    """Return (tier1_vid_pid_ports, tier2_usbser_fallback_ports) currently active."""
+    active = {}
     try:
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DEVICEMAP\SERIALCOMM") as key:
             i = 0
             while True:
                 try:
                     name, val, _ = winreg.EnumValue(key, i)
-                    ports.append({"port": val, "dev": name})
+                    active[str(val)] = str(name)
                     i += 1
+                except OSError:
+                    break
+    except OSError:
+        return [], []
+
+    vid_ports = []
+    seen = set()
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Enum\USB\VID_0483&PID_5740") as root:
+            i = 0
+            while True:
+                try:
+                    inst = winreg.EnumKey(root, i)
+                    i += 1
+                    try:
+                        with winreg.OpenKey(root, inst + r"\Device Parameters") as dp:
+                            pn, _ = winreg.QueryValueEx(dp, "PortName")
+                            pn = str(pn)
+                            if pn in active and pn not in seen:
+                                vid_ports.append(pn)
+                                seen.add(pn)
+                    except OSError:
+                        pass
                 except OSError:
                     break
     except OSError:
         pass
 
-    def sort_key(item):
-        p = item["port"]
-        m = re.search(r"(\d+)$", p)
-        num = int(m.group(1)) if m else 999
-        return (0 if p == "COM22" else (1 if "USBSER" in item["dev"].upper() else 2), num)
+    fallback_ports = [
+        p for p, dev in active.items()
+        if p not in seen and "USBSER" in dev.upper()
+    ]
+    vid_ports.sort(key=_com_num)
+    fallback_ports.sort(key=_com_num)
+    return vid_ports, fallback_ports
 
-    ports.sort(key=sort_key)
+
+def list_com_ports():
+    tier1, tier2 = find_candidate_com_ports()
+    ports = [{"port": p, "dev": "VID_0483&PID_5740"} for p in tier1]
+    ports.extend({"port": p, "dev": "USBSER"} for p in tier2)
     return ports
 
 
@@ -264,7 +299,9 @@ class DeviceManager:
         self.thread = threading.Thread(target=self._loop, daemon=True)
 
         self.port = None
-        self.want_connected = False
+        self.want_connected = True
+        self.auto_mode = True
+        self.scanning = False
         self.connected = False
         self.last_error = ""
         self.ser = None
@@ -429,37 +466,66 @@ class DeviceManager:
             finally:
                 with self.lock:
                     self.upd_running = False
+                    self.auto_mode = True
                     self.want_connected = was_wanted
 
         threading.Thread(target=worker, daemon=True).start()
         return {"ok": True}
 
-    def connect(self, port: str):
+    def _try_open_ks_device(self, port: str, timeout_s: float):
+        ser = ku.WinSerial(port)
+        try:
+            sess = ku.KsSecureSession(ser)
+            sess.handshake(timeout_s=timeout_s)
+            info = sess.ping(timeout_s=timeout_s)
+            es = {}
+            # Headless (no-ESP32) hardware has esp_online=0: never treat as an error
+            if info["mode"] == 1 and info.get("esp_online") == 1:
+                try:
+                    es = sess.esp_status(timeout_s=0.8)
+                except Exception:
+                    es = {}
+            return ser, sess, info, es
+        except Exception:
+            ser.close()
+            raise
+
+    def connect(self, port: str = ""):
+        port = (port or "").strip()
         with self.lock:
-            self.port = port
+            if port:
+                self.auto_mode = False
+                self.port = port
+            else:
+                self.auto_mode = True
+                self.port = None
             self.want_connected = True
             self.last_error = ""
             self._disconnect_locked()
             self.points.clear()
-        deadline = time.time() + 3.0
+        deadline = time.time() + 2.5
         while time.time() < deadline:
             with self.lock:
                 if self.connected:
                     return self.get_status()
-                if self.last_error and not self.want_connected:
+                if not self.auto_mode and self.last_error and not self.want_connected:
                     raise RuntimeError(self.last_error)
             time.sleep(0.05)
         with self.lock:
             if not self.connected:
+                if self.auto_mode:
+                    return self.get_status()
                 raise RuntimeError(self.last_error or f"无法连接 {port}")
             return self.get_status()
 
     def disconnect(self):
         with self.lock:
             self.want_connected = False
+            self.scanning = False
             self.last_error = ""
             self._disconnect_locked()
             self.snapshot = None
+            self.port = None
         return {"ok": True}
 
     def enqueue_ui(self, cmd_name: str, work_mode: int, interp_1vpp: int,
@@ -504,6 +570,8 @@ class DeviceManager:
     def get_status(self):
         return {
             "connected": self.connected,
+            "want_connected": self.want_connected,
+            "scanning": self.scanning,
             "port": self.port,
             "error": self.last_error,
             "updating": self.upd_running,
@@ -521,6 +589,8 @@ class DeviceManager:
             )
             return {
                 "connected": self.connected,
+                "want_connected": self.want_connected,
+                "scanning": self.scanning,
                 "port": self.port,
                 "error": self.last_error,
                 "snapshot": self.snapshot,
@@ -547,41 +617,87 @@ class DeviceManager:
             with self.lock:
                 updating = self.upd_running
                 want = self.want_connected
-                port = self.port
+                auto_mode = self.auto_mode
+                last_port = self.port
                 connected = self.connected
-            if updating or not want or not port:
+            if updating or not want or (not auto_mode and not last_port):
+                if not connected:
+                    with self.lock:
+                        self.scanning = False
                 time.sleep(0.05)
                 continue
 
             if not connected:
-                try:
-                    ser = ku.WinSerial(port)
-                    sess = ku.KsSecureSession(ser)
-                    sess.handshake(timeout_s=1.2)
-                    info = sess.ping(timeout_s=1.2)
-                    es = {}
-                    # Headless (no-ESP32) hardware has esp_online=0: never treat as an error
-                    if info["mode"] == 1 and info.get("esp_online") == 1:
+                with self.lock:
+                    self.scanning = True
+                found = None
+                last_err = ""
+                if not auto_mode and last_port:
+                    probes = [(last_port, 0.8)]
+                else:
+                    tier1, tier2 = find_candidate_com_ports()
+                    if last_port in tier1:
+                        tier1.remove(last_port)
+                        tier1.insert(0, last_port)
+                    probes = [(p, 0.45) for p in tier1]
+                    fallback_probes = [(p, 0.25) for p in tier2]
+                probe_groups = [probes] if (not auto_mode) else [probes, fallback_probes]
+
+                for group in probe_groups:
+                    for cand, to_s in group:
+                        if self.stop_evt.is_set():
+                            break
+                        with self.lock:
+                            if not self.want_connected or self.upd_running:
+                                break
                         try:
-                            es = sess.esp_status(timeout_s=1.0)
-                        except Exception:
-                            es = {}
+                            res = self._try_open_ks_device(cand, timeout_s=to_s)
+                            found = (cand, res)
+                            break
+                        except Exception as e:
+                            last_err = str(e)
+                    if found is not None or self.stop_evt.is_set():
+                        break
                     with self.lock:
-                        self.ser = ser
-                        self.sess = sess
-                        self.info = info
-                        self.esp_status = es
-                        self.connected = True
-                        self.last_error = ""
-                        self._recompute_update_need_locked()
-                    self._trigger_update_check(force=False)
-                    next_snap = 0.0
-                    next_pts = 0.0
-                except Exception as e:
+                        if not self.want_connected or self.upd_running:
+                            break
+
+                if found is not None:
+                    cand, (ser, sess, info, es) = found
                     with self.lock:
-                        self.last_error = str(e)
+                        if self.stop_evt.is_set() or not self.want_connected or self.upd_running:
+                            ser.close()
+                        else:
+                            self.port = cand
+                            self.ser = ser
+                            self.sess = sess
+                            self.info = info
+                            self.esp_status = es
+                            self.connected = True
+                            self.scanning = False
+                            self.last_error = ""
+                            self._recompute_update_need_locked()
+                    if self.connected:
+                        self._trigger_update_check(force=False)
+                        next_snap = 0.0
+                        next_pts = 0.0
+                else:
+                    with self.lock:
+                        if self.auto_mode:
+                            self.port = None
+                            self.snapshot = None
+                            self.last_error = "未检测到设备"
+                        else:
+                            self.last_error = last_err
                         self._disconnect_locked()
-                    time.sleep(0.5)
+                    # Sleep 0.6s in small slices so disconnect/shutdown/OTA stays instant
+                    for _ in range(6):
+                        if self.stop_evt.is_set():
+                            break
+                        with self.lock:
+                            if not self.want_connected or self.upd_running:
+                                break
+                        time.sleep(0.1)
                 continue
 
             now = time.time()
@@ -735,7 +851,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             body = self._read_json()
             if u.path == "/api/connect":
-                return self._send_json(200, MANAGER.connect(body["port"]))
+                return self._send_json(200, MANAGER.connect(str(body.get("port", "") or "")))
             if u.path == "/api/disconnect":
                 return self._send_json(200, MANAGER.disconnect())
             if u.path == "/api/ui":
