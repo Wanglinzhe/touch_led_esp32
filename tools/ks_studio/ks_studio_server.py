@@ -277,9 +277,39 @@ class DeviceManager:
 
         self.thread.start()
 
+    def safe_exit_debug_and_disconnect(self, force_exit_debug: bool = True, timeout_s: float = 0.8):
+        with self.lock:
+            can_send = self.connected and not self.upd_running
+            snap = self.snapshot
+        if can_send and (force_exit_debug or (snap and snap.get("debug_entered"))):
+            wm = int(snap.get("work_mode", LOWER_MODE_CAL_OUT_EN)) if snap else LOWER_MODE_CAL_OUT_EN
+            nt = int(snap.get("interp_ttl", 5)) if snap else 5
+            pm = int(snap.get("pitch_nm", 20000)) if snap else 20000
+            evt = threading.Event()
+            res_box = {}
+            with self.lock:
+                if self.connected and not self.upd_running:
+                    self.cmd_queue.append(("UI", (KS_UI_CMD_EXIT_DEBUG, wm, 2048, nt, pm), evt, res_box))
+            evt.wait(timeout=timeout_s)
+
     def close(self):
+        try:
+            self.safe_exit_debug_and_disconnect(force_exit_debug=True, timeout_s=0.9)
+        except Exception:
+            pass
         self.stop_evt.set()
-        self._disconnect_locked()
+        try:
+            if self.thread.is_alive() and threading.current_thread() is not self.thread:
+                self.thread.join(timeout=1.2)
+        except Exception:
+            pass
+        with self.lock:
+            self.want_connected = False
+            self.scanning = False
+            self._disconnect_locked()
+            self.snapshot = None
+            self.port = None
+            self.serial_no = ""
 
     def _disconnect_locked(self):
         if self.ser is not None:
@@ -513,6 +543,10 @@ class DeviceManager:
         return {"ok": True, "devices": found_list}
 
     def disconnect(self):
+        try:
+            self.safe_exit_debug_and_disconnect(force_exit_debug=False, timeout_s=0.6)
+        except Exception:
+            pass
         with self.lock:
             self.want_connected = False
             self.scanning = False

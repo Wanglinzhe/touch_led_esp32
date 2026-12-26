@@ -5,7 +5,7 @@ Builds a single standalone Windows GUI installer:
 
 Steps:
   1. Generate multi-resolution ks_logo.ico via Pillow.
-  2. Freeze ks_studio_server.py + ks_studio_ui.html + ks_updater.py into dist/KS_Studio/ using PyInstaller.
+  2. Freeze ks_studio_app.py (pure native desktop app) + ks_studio_server.py + ks_updater.py into dist/KS_Studio/.
   3. Pack dist/KS_Studio/ into build/payload.zip.
   4. Compile installer_gui.cs via .NET Framework csc.exe with embedded payload.zip and ks_logo.ico.
 """
@@ -52,13 +52,13 @@ def run_pyinstaller():
         "--name", "KS_Studio",
         "--icon", str(ICO_PATH),
         "--paths", str(TOOLS_DIR),
-        "--add-data", f"{HERE / 'ks_studio_ui.html'};.",
         "--add-data", f"{ICO_PATH};.",
         "--hidden-import", "ks_updater",
+        "--hidden-import", "ks_studio_server",
         "--distpath", str(DIST_DIR),
         "--workpath", str(BUILD_DIR / "pyi"),
         "--specpath", str(BUILD_DIR),
-        str(HERE / "ks_studio_server.py"),
+        str(HERE / "ks_studio_app.py"),
     ]
     print("[2/4] Running PyInstaller...")
     subprocess.run(cmd, check=True)
