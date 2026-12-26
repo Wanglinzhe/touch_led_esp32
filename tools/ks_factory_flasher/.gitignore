@@ -1,0 +1,5 @@
+build/
+dist/
+*.spec
+__pycache__/
+ks_factory_key.h
