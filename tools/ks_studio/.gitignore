@@ -2,3 +2,4 @@ build/
 dist/
 *.spec
 __pycache__/
+ks_guard_key.h

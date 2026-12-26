@@ -120,6 +120,9 @@ def decrypt_ksenc_package(enc_bytes: bytes, master_key: bytes = KS_PKG_MASTER_KE
 
 KS_ST_OK = 0
 KS_ST_ERR_AUTH = 9
+KS_ESP_OTA_FLAG_SIGNED = 0x01
+KS_KSSG_TRAILER_LEN = 112
+KS_KSSG_MAGIC = 0x4753534B
 KS_ST_NAMES = {
     0: "OK",
     1: "ERR_CRC",
@@ -678,9 +681,43 @@ def wait_for_port_mode(port: str, want_mode: int, timeout_s: float = 12.0,
 # ---------------------------------------------------------------------------
 # High-level update routines
 # ---------------------------------------------------------------------------
+def _has_kssg_trailer(data: bytes) -> bool:
+    if len(data) <= KS_KSSG_TRAILER_LEN:
+        return False
+    magic, = struct.unpack_from("<I", data, len(data) - KS_KSSG_TRAILER_LEN)
+    return magic == KS_KSSG_MAGIC
+
+
+def _verify_kssg_optional(data: bytes, expected_target: int):
+    if not _has_kssg_trailer(data):
+        return False
+    tools_dir = str(Path(__file__).resolve().parent)
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import ks_sign_pubkey as kp
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec, utils
+
+    payload = data[:-KS_KSSG_TRAILER_LEN]
+    tr = data[-KS_KSSG_TRAILER_LEN:]
+    magic, ver, tgt, _fw_ver, plen = struct.unpack_from("<IHHII", tr, 0)
+    if magic != KS_KSSG_MAGIC or ver != 1 or tgt != expected_target or plen != len(payload):
+        raise ValueError(f"Invalid KSSG trailer metadata (tgt={tgt}, plen={plen})")
+    if hashlib.sha256(payload).digest() != tr[16:48]:
+        raise ValueError("KSSG payload SHA-256 mismatch")
+    pub = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), kp.KS_SIGN_PUBKEY_UNCOMPRESSED)
+    r = int.from_bytes(tr[48:80], "big")
+    s = int.from_bytes(tr[80:112], "big")
+    pub.verify(utils.encode_dss_signature(r, s), tr[:48], ec.ECDSA(hashes.SHA256()))
+    return True
+
+
 def do_flash_stm32(port: str, app_bytes: bytes, fw_ver: int):
     if len(app_bytes) == 0 or len(app_bytes) > KS_APP_MAX_SIZE:
         raise ValueError(f"Invalid app binary size: {len(app_bytes)} (max {KS_APP_MAX_SIZE})")
+    if _has_kssg_trailer(app_bytes):
+        _verify_kssg_optional(app_bytes, 1)
+        print("[STM32] KSSG ECDSA-P256 trailer pre-verified.")
     app_crc = crc32_ieee(app_bytes)
     t_start = time.time()
 
@@ -744,14 +781,11 @@ def do_flash_stm32(port: str, app_bytes: bytes, fw_ver: int):
     return app_info
 
 
-def do_flash_esp32(port: str, esp_bytes: bytes):
+def do_flash_esp32(port: str, esp_bytes: bytes, force_raw: bool = False):
     if len(esp_bytes) < 4096 or len(esp_bytes) > 0x200000:
         raise ValueError(f"Invalid ESP32 binary size: {len(esp_bytes)}")
-    sha256 = hashlib.sha256(esp_bytes).digest()
-    total_sz = len(esp_bytes)
+    has_sig = _has_kssg_trailer(esp_bytes)
     t_start = time.time()
-
-    print(f"[ESP32] Encrypted USB->I2C OTA on {port}: {total_sz} B ({total_sz / 1024:.1f} KB), SHA256={sha256.hex()[:16]}...")
 
     with WinSerial(port) as ser:
         sess = KsSecureSession(ser)
@@ -762,11 +796,34 @@ def do_flash_esp32(port: str, esp_bytes: bytes):
         if info["esp_online"] != 1:
             raise RuntimeError("ESP32-S3 is not online over I2C")
         before_st = sess.esp_status()
-        print(f"[ESP32] Connected (salt=0x{hi['salt']:08X}): STM_FW=0x{info['stm_fw']:02X} "
-              f"ESP_FW=0x{before_st['esp_fw']:02X} PART={before_st['part_name']}")
+        esp_fw_cur = before_st["esp_fw"]
 
-        print("[ESP32] Sending ESP_BEGIN (flags=0 uncompressed, SHA-256)...")
-        begin_pl = struct.pack("<IB", total_sz, 0) + sha256
+        ota_flags = 0
+        tx_bytes = esp_bytes
+        if force_raw:
+            ota_flags = KS_ESP_OTA_FLAG_SIGNED if has_sig else 0
+            print(f"[ESP32] RAW mode: flags={ota_flags}, size={len(tx_bytes)} B")
+        elif esp_fw_cur >= 0x14:
+            if not has_sig:
+                raise ValueError("ESP32 fw >= 0x14 requires a KSSG-signed binary")
+            _verify_kssg_optional(esp_bytes, 2)
+            ota_flags = KS_ESP_OTA_FLAG_SIGNED
+            print("[ESP32] KSSG ECDSA-P256 trailer pre-verified (flags=1).")
+        else:
+            if has_sig:
+                _verify_kssg_optional(esp_bytes, 2)
+                tx_bytes = esp_bytes[:-KS_KSSG_TRAILER_LEN]
+                print(f"[ESP32] Bootstrap mode (ESP_FW=0x{esp_fw_cur:02X} < 0x14): verified & stripped KSSG trailer (flags=0).")
+
+        sha256 = hashlib.sha256(tx_bytes).digest()
+        total_sz = len(tx_bytes)
+        print(f"[ESP32] Encrypted USB->I2C OTA on {port}: {total_sz} B ({total_sz / 1024:.1f} KB), "
+              f"flags={ota_flags}, SHA256={sha256.hex()[:16]}...")
+        print(f"[ESP32] Connected (salt=0x{hi['salt']:08X}): STM_FW=0x{info['stm_fw']:02X} "
+              f"ESP_FW=0x{esp_fw_cur:02X} PART={before_st['part_name']}")
+
+        print(f"[ESP32] Sending ESP_BEGIN (flags={ota_flags}, SHA-256)...")
+        begin_pl = struct.pack("<IB", total_sz, ota_flags) + sha256
         pl = sess.xfer_enc(KS_CMD_ESP_BEGIN, begin_pl, timeout_s=10.0)
         if not pl or pl[0] != KS_ST_OK:
             st = pl[0] if pl else -1
@@ -779,7 +836,7 @@ def do_flash_esp32(port: str, esp_bytes: bytes):
         t_data = time.time()
         try:
             while off < total_sz:
-                chunk = esp_bytes[off:off + KS_MAX_CHUNK]
+                chunk = tx_bytes[off:off + KS_MAX_CHUNK]
                 chunk_pl = struct.pack("<H", cseq & 0xFFFF) + chunk
                 pl = sess.xfer_enc(KS_CMD_ESP_CHUNK, chunk_pl, timeout_s=6.0)
                 if len(pl) < 3 or pl[0] != KS_ST_OK:
@@ -796,7 +853,7 @@ def do_flash_esp32(port: str, esp_bytes: bytes):
                     print(f"  Streaming: {off // 1024}/{total_sz // 1024} KB ({pct}%) | {kbps:.1f} KB/s | ETA {eta:.1f}s")
                     last_pct = pct
 
-            print("[ESP32] Sending ESP_COMMIT (SHA-256 verify + swap boot partition)...")
+            print("[ESP32] Sending ESP_COMMIT (SHA-256 + ECDSA verify + swap boot partition)...")
             pl = sess.xfer_enc(KS_CMD_ESP_COMMIT, b"", timeout_s=10.0)
             if not pl or pl[0] != KS_ST_OK:
                 st = pl[0] if pl else -1
@@ -882,7 +939,7 @@ def cmd_flash_stm32(args):
 
 def cmd_flash_esp32(args):
     esp = Path(args.bin).read_bytes()
-    do_flash_esp32(args.port, esp)
+    do_flash_esp32(args.port, esp, force_raw=args.raw)
 
 
 def cmd_pack(args):
@@ -968,6 +1025,7 @@ def main():
     pe = sub.add_parser("flash-esp32")
     pe.add_argument("--port", default="COM22")
     pe.add_argument("--bin", required=True)
+    pe.add_argument("--raw", action="store_true", help="Send binary unmodified (for negative tests)")
     pe.set_defaults(func=cmd_flash_esp32)
 
     pk = sub.add_parser("pack")

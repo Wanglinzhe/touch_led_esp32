@@ -316,6 +316,9 @@
             <File><FileName>stc_serial_host.hpp</FileName><FileType>5</FileType><FilePath>..\app\stc_serial_host.hpp</FilePath></File>
             <File><FileName>lower_board_app.hpp</FileName><FileType>5</FileType><FilePath>..\app\lower_board_app.hpp</FilePath></File>
             <File><FileName>lower_board_app.cpp</FileName><FileType>8</FileType><FilePath>..\app\lower_board_app.cpp</FilePath></File>
+            <File><FileName>ks_fw_verify.h</FileName><FileType>5</FileType><FilePath>..\app\ks_fw_verify.h</FilePath></File>
+            <File><FileName>ks_fw_verify.c</FileName><FileType>1</FileType><FilePath>..\app\ks_fw_verify.c</FilePath></File>
+            <File><FileName>ks_sign_pubkey.h</FileName><FileType>5</FileType><FilePath>..\app\ks_sign_pubkey.h</FilePath></File>
           </Files>
         </Group>
         <Group>

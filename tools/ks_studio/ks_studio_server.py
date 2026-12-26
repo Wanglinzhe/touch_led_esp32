@@ -413,7 +413,32 @@ class DeviceManager:
                 plain_zip = ku.decrypt_ksenc_package(enc_bytes)
 
                 with zipfile.ZipFile(io.BytesIO(plain_zip), "r") as zf:
-                    inner_manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+                    manifest_raw = zf.read("manifest.json")
+                    if "manifest.sig" not in zf.namelist():
+                        raise RuntimeError("固件包缺少数字签名")
+                    manifest_sig = zf.read("manifest.sig")
+                    guard = getattr(sys, "_ks_guard_dll", None)
+                    if guard is not None:
+                        if len(manifest_sig) != 64 or guard.ks_guard_verify_sig(
+                            manifest_raw, len(manifest_raw), manifest_sig
+                        ) != 1:
+                            raise RuntimeError("固件包签名校验失败")
+                    else:
+                        import ks_sign_pubkey as kp
+                        from cryptography.hazmat.primitives import hashes
+                        from cryptography.hazmat.primitives.asymmetric import ec, utils
+                        if len(manifest_sig) != 64:
+                            raise RuntimeError("固件包签名格式无效")
+                        pub = ec.EllipticCurvePublicKey.from_encoded_point(
+                            ec.SECP256R1(), kp.KS_SIGN_PUBKEY_UNCOMPRESSED
+                        )
+                        r = int.from_bytes(manifest_sig[:32], "big")
+                        s = int.from_bytes(manifest_sig[32:], "big")
+                        try:
+                            pub.verify(utils.encode_dss_signature(r, s), manifest_raw, ec.ECDSA(hashes.SHA256()))
+                        except Exception:
+                            raise RuntimeError("固件包签名校验失败")
+                    inner_manifest = json.loads(manifest_raw.decode("utf-8"))
                     comps = inner_manifest.get("components", {})
 
                     if need_esp and "esp32" in comps:

@@ -308,6 +308,9 @@
           <GroupName>Bootloader</GroupName>
           <Files>
             <File><FileName>ks_ota_protocol.h</FileName><FileType>5</FileType><FilePath>..\app\ks_ota_protocol.h</FilePath></File>
+            <File><FileName>ks_fw_verify.h</FileName><FileType>5</FileType><FilePath>..\app\ks_fw_verify.h</FilePath></File>
+            <File><FileName>ks_fw_verify.c</FileName><FileType>1</FileType><FilePath>..\app\ks_fw_verify.c</FilePath></File>
+            <File><FileName>ks_sign_pubkey.h</FileName><FileType>5</FileType><FilePath>..\app\ks_sign_pubkey.h</FilePath></File>
             <File><FileName>lower_link_crypto.h</FileName><FileType>5</FileType><FilePath>..\..\..\main\lower_link_crypto.h</FilePath></File>
             <File><FileName>lower_link_crypto.c</FileName><FileType>1</FileType><FilePath>..\..\..\main\lower_link_crypto.c</FilePath></File>
             <File><FileName>bl_main.c</FileName><FileType>1</FileType><FilePath>.\bl_main.c</FilePath></File>

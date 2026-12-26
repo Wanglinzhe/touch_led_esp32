@@ -4,6 +4,7 @@ using System.Drawing;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -23,6 +24,7 @@ namespace KsStudioInstaller
         public const string ExeName = "KS_Studio.exe";
         public const string IconName = "ks_logo.ico";
         public const string ResourceName = "KS_STUDIO_PAYLOAD.zip";
+        public const string SigResourceName = "KS_STUDIO_PAYLOAD.zip.sig";
         public const string UninstRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + AppKey;
 
         public static string DefaultInstallDir
@@ -77,16 +79,46 @@ namespace KsStudioInstaller
             if (string.IsNullOrWhiteSpace(installDir))
                 throw new ArgumentException("安装路径不能为空");
 
-            progress(5, "正在停止旧版本进程...");
-            StopRunningApp();
-
-            Directory.CreateDirectory(installDir);
+            progress(5, "正在校验安装包签名...");
             Assembly asm = Assembly.GetExecutingAssembly();
+            byte[] payloadBytes;
+            byte[] sigBytes;
             using (Stream res = asm.GetManifestResourceStream(ResourceName))
             {
                 if (res == null)
                     throw new InvalidOperationException("安装包内缺少资源: " + ResourceName);
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    res.CopyTo(ms);
+                    payloadBytes = ms.ToArray();
+                }
+            }
+            using (Stream sres = asm.GetManifestResourceStream(SigResourceName))
+            {
+                if (sres == null)
+                    throw new InvalidOperationException("安装包缺少签名资源，已中止安装");
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    sres.CopyTo(ms);
+                    sigBytes = ms.ToArray();
+                }
+            }
+            if (sigBytes.Length != 64)
+                throw new InvalidOperationException("安装包签名格式异常，已中止安装");
+            using (CngKey pubKey = CngKey.Import(KsSignPubKey.CngPublicBlob, CngKeyBlobFormat.EccPublicBlob))
+            using (ECDsaCng ecdsa = new ECDsaCng(pubKey))
+            {
+                ecdsa.HashAlgorithm = CngAlgorithm.Sha256;
+                if (!ecdsa.VerifyData(payloadBytes, sigBytes))
+                    throw new InvalidOperationException("安装包完整性校验失败，文件可能被篡改！");
+            }
 
+            progress(8, "正在停止旧版本进程...");
+            StopRunningApp();
+
+            Directory.CreateDirectory(installDir);
+            using (MemoryStream res = new MemoryStream(payloadBytes))
+            {
                 using (ZipArchive zip = new ZipArchive(res, ZipArchiveMode.Read))
                 {
                     int total = Math.Max(1, zip.Entries.Count);

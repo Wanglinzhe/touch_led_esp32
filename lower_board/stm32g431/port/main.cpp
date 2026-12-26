@@ -3,7 +3,9 @@
  */
 #include <cstring>
 
+#include "ks_fw_verify.h"
 #include "ks_ota_protocol.h"
+#include "ks_sign_pubkey.h"
 #include "lower_board_app.hpp"
 #include "lower_link_crypto.h"
 #include "stm32_board_hal.hpp"
@@ -334,6 +336,25 @@ void appUsbReboot(void) {
     NVIC_SystemReset();
 }
 
+bool appVerifyBootIntegrity(uint32_t &out_size, uint32_t &out_crc) {
+    out_size = 0U;
+    out_crc  = 0U;
+    const auto *m = reinterpret_cast<const ks_app_meta_t *>(KS_META_BASE);
+    if ((m->magic != KS_META_MAGIC) || (m->app_size == 0U) || (m->app_size > KS_APP_MAX_SIZE)) {
+        return false;
+    }
+    if (ks_crc32(reinterpret_cast<const uint8_t *>(m), 28U) != m->meta_crc32) {
+        return false;
+    }
+    out_size = m->app_size;
+    out_crc  = m->app_crc32;
+    return ks_verify_kssg_image(reinterpret_cast<const uint8_t *>(KS_APP_BASE),
+                                m->app_size,
+                                KS_KSSG_TARGET_STM32,
+                                k_ks_sign_pubkey_xy,
+                                nullptr);
+}
+
 }  // namespace
 
 int main() {
@@ -350,8 +371,19 @@ int main() {
     static LowerBoardApp app(hal);
 
     hal.initCorePeripherals();
+    hal.feedWatchdog();
+    uint32_t sweep_total = 0U;
+    uint32_t sweep_expected_crc = 0U;
+    bool app_integrity_ok = appVerifyBootIntegrity(sweep_total, sweep_expected_crc);
+    hal.feedWatchdog();
+    uint32_t sweep_off = 0U;
+    uint32_t sweep_crc = 0xFFFFFFFFU;
     appRngInit();
     app.init();
+    if (!app_integrity_ok) {
+        hal.setHeadPower(0U);
+        hal.setAcquisition(false, 19U);
+    }
     hal.attachAndStartComm(app);
 
     uint32_t last_tick_ms    = hal.nowMs() - 1U;
@@ -567,6 +599,9 @@ int main() {
                                             usbSendSecStatus(usb_sec_sess, ota_seq, sec_seq,
                                                              icmd, KS_ST_OK);
                                             appUsbReboot();
+                                        } else if (!app_integrity_ok) {
+                                            usbSendSecStatus(usb_sec_sess, ota_seq, sec_seq,
+                                                             icmd, KS_ST_ERR_AUTH);
                                         } else if (icmd == KS_CMD_ESP_BEGIN) {
                                             if (iplen != 37U) {
                                                 usbSendSecStatus(usb_sec_sess, ota_seq, sec_seq,
@@ -818,6 +853,25 @@ int main() {
         last_tick_ms = now;
 
         const uint8_t io_now = hal.sampleIoStatus();
+        if (app_integrity_ok && (sweep_total > 0U)) {
+            const uint32_t rem = sweep_total - sweep_off;
+            const uint32_t take = (rem < 256U) ? rem : 256U;
+            sweep_crc = ks_crc32_update(
+                sweep_crc,
+                reinterpret_cast<const uint8_t *>(KS_APP_BASE + sweep_off),
+                take);
+            sweep_off += take;
+            if (sweep_off >= sweep_total) {
+                if ((~sweep_crc) != sweep_expected_crc) {
+                    app_integrity_ok = false;
+                    IrqGuard lock;
+                    hal.setHeadPower(0U);
+                    hal.setAcquisition(false, 19U);
+                }
+                sweep_crc = 0xFFFFFFFFU;
+                sweep_off = 0U;
+            }
+        }
         const int32_t j2_cnt_tick = hal.readTtlEncoderCount();
         bool ttl_a = false, ttl_b = false, j1_z = false, j2_z = false;
         hal.readTtlAndZeroPins(ttl_a, ttl_b, j1_z, j2_z);

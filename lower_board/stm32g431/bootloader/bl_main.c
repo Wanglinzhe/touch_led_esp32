@@ -10,7 +10,9 @@
 #include <string.h>
 
 #include "stm32g431xx.h"
+#include "ks_fw_verify.h"
 #include "ks_ota_protocol.h"
+#include "ks_sign_pubkey.h"
 #include "lower_link_crypto.h"
 #include "usb_cdc.h"
 
@@ -29,7 +31,7 @@ void _ttywrch(int ch)
 }
 #endif
 
-#define BL_FW_VERSION       0x02U
+#define BL_FW_VERSION       0x03U
 #define FLASH_KEY1_VAL      0x45670123U
 #define FLASH_KEY2_VAL      0xCDEF89ABU
 #define FLASH_SR_ERR_MASK   (FLASH_SR_OPERR | FLASH_SR_PROGERR | FLASH_SR_WRPERR | \
@@ -107,7 +109,14 @@ static bool bl_is_app_valid(void)
     if ((reset_addr < KS_APP_BASE) || (reset_addr >= (KS_APP_BASE + KS_APP_MAX_SIZE))) {
         return false;
     }
-    return ks_crc32((const uint8_t *)KS_APP_BASE, m->app_size) == m->app_crc32;
+    if (ks_crc32((const uint8_t *)KS_APP_BASE, m->app_size) != m->app_crc32) {
+        return false;
+    }
+    return ks_verify_kssg_image((const uint8_t *)KS_APP_BASE,
+                                m->app_size,
+                                KS_KSSG_TARGET_STM32,
+                                k_ks_sign_pubkey_xy,
+                                NULL);
 }
 
 static void bl_jump_to_app(void)
@@ -500,7 +509,12 @@ static void handle_inner_cmd(uint16_t frame_seq, uint32_t sec_seq,
         }
         flash_flush_cache();
         const uint32_t calc_crc = ks_crc32((const uint8_t *)KS_APP_BASE, s_ota_size);
-        if (calc_crc != s_ota_expected_crc) {
+        if ((calc_crc != s_ota_expected_crc) ||
+            !ks_verify_kssg_image((const uint8_t *)KS_APP_BASE,
+                                  s_ota_size,
+                                  KS_KSSG_TARGET_STM32,
+                                  k_ks_sign_pubkey_xy,
+                                  NULL)) {
             uint8_t resp[5];
             resp[0] = KS_ST_ERR_VERIFY;
             ks_wr_u32_le(&resp[1], calc_crc);
