@@ -245,9 +245,12 @@ class DeviceManager:
         self.thread = threading.Thread(target=self._loop, daemon=True)
 
         self.port = None
+        self.serial_no = ""
         self.want_connected = True
         self.auto_mode = True
-        self.scanning = False
+        self.scanning = True
+        self.initial_scan_done = False
+        self.discovered_devices = []
         self.connected = False
         self.last_error = ""
         self.ser = None
@@ -464,6 +467,51 @@ class DeviceManager:
                 raise RuntimeError(self.last_error or f"无法连接 {port}")
             return self.get_status()
 
+    def scan_hardware(self):
+        serial_map = ku.get_com_port_serial_map()
+        with self.lock:
+            if self.connected and self.port:
+                dev = {
+                    "type": "KS_DEBUG_BOX",
+                    "serial": self.serial_no or serial_map.get(self.port, self.port),
+                    "port": self.port,
+                    "connected": True,
+                }
+                self.discovered_devices = [dev]
+                self.initial_scan_done = True
+                return {"ok": True, "devices": [dev]}
+            if self.upd_running:
+                return {"ok": True, "devices": list(self.discovered_devices)}
+
+        tier1, tier2 = ku.find_candidate_com_ports()
+        found_list = []
+        for group, to_s in ((tier1, 0.45), (tier2, 0.25)):
+            for cand in group:
+                if self.stop_evt.is_set():
+                    break
+                try:
+                    ser, _sess, _info, _es = self._try_open_ks_device(cand, timeout_s=to_s)
+                    ser.close()
+                    found_list.append({
+                        "type": "KS_DEBUG_BOX",
+                        "serial": serial_map.get(cand, cand),
+                        "port": cand,
+                        "connected": False,
+                    })
+                except Exception:
+                    pass
+            if found_list:
+                break
+
+        with self.lock:
+            self.discovered_devices = list(found_list)
+            self.initial_scan_done = True
+            if not found_list:
+                self.last_error = "未找到硬件"
+            else:
+                self.last_error = ""
+        return {"ok": True, "devices": found_list}
+
     def disconnect(self):
         with self.lock:
             self.want_connected = False
@@ -472,6 +520,9 @@ class DeviceManager:
             self._disconnect_locked()
             self.snapshot = None
             self.port = None
+            self.serial_no = ""
+            for d in self.discovered_devices:
+                d["connected"] = False
         return {"ok": True}
 
     def enqueue_ui(self, cmd_name: str, work_mode: int, interp_1vpp: int,
@@ -518,7 +569,13 @@ class DeviceManager:
             "connected": self.connected,
             "want_connected": self.want_connected,
             "scanning": self.scanning,
+            "initial_scan_done": self.initial_scan_done,
             "port": self.port,
+            "serial": self.serial_no,
+            "devices": [
+                {**d, "connected": bool(self.connected and d.get("port") == self.port)}
+                for d in self.discovered_devices
+            ],
             "error": self.last_error,
             "updating": self.upd_running,
         }
@@ -537,9 +594,15 @@ class DeviceManager:
                 "connected": self.connected,
                 "want_connected": self.want_connected,
                 "scanning": self.scanning,
+                "initial_scan_done": self.initial_scan_done,
                 "port": self.port,
+                "serial": self.serial_no,
+                "devices": [
+                    {**d, "connected": bool(self.connected and d.get("port") == self.port)}
+                    for d in self.discovered_devices
+                ],
                 "error": self.last_error,
-                "snapshot": self.snapshot,
+                "snapshot": self.snapshot if self.connected else None,
                 "points": pts,
                 "point_seq": self.point_seq,
                 "p2_state": self.p2_state,
@@ -610,17 +673,27 @@ class DeviceManager:
 
                 if found is not None:
                     cand, (ser, sess, info, es) = found
+                    serial_map = ku.get_com_port_serial_map()
+                    sn = serial_map.get(cand, cand)
                     with self.lock:
                         if self.stop_evt.is_set() or not self.want_connected or self.upd_running:
                             ser.close()
                         else:
                             self.port = cand
+                            self.serial_no = sn
                             self.ser = ser
                             self.sess = sess
                             self.info = info
                             self.esp_status = es
                             self.connected = True
                             self.scanning = False
+                            self.initial_scan_done = True
+                            self.discovered_devices = [{
+                                "type": "KS_DEBUG_BOX",
+                                "serial": sn,
+                                "port": cand,
+                                "connected": True,
+                            }]
                             self.last_error = ""
                             self._recompute_update_need_locked()
                     if self.connected:
@@ -628,14 +701,28 @@ class DeviceManager:
                         next_snap = 0.0
                         next_pts = 0.0
                 else:
+                    stop_after_initial = False
                     with self.lock:
-                        if self.auto_mode:
+                        if not self.initial_scan_done:
+                            self.initial_scan_done = True
+                            self.want_connected = False
+                            self.scanning = False
+                            self.discovered_devices = []
                             self.port = None
+                            self.serial_no = ""
                             self.snapshot = None
-                            self.last_error = "未检测到设备"
+                            self.last_error = "未找到硬件"
+                            stop_after_initial = True
+                        elif self.auto_mode:
+                            self.port = None
+                            self.serial_no = ""
+                            self.snapshot = None
+                            self.last_error = "未找到硬件"
                         else:
                             self.last_error = last_err
                         self._disconnect_locked()
+                    if stop_after_initial:
+                        continue
                     # Sleep 0.6s in small slices so disconnect/shutdown/OTA stays instant
                     for _ in range(6):
                         if self.stop_evt.is_set():
@@ -796,6 +883,8 @@ class Handler(BaseHTTPRequestHandler):
         touch_client()
         try:
             body = self._read_json()
+            if u.path == "/api/hardware/scan":
+                return self._send_json(200, MANAGER.scan_hardware())
             if u.path == "/api/connect":
                 return self._send_json(200, MANAGER.connect(str(body.get("port", "") or "")))
             if u.path == "/api/disconnect":
@@ -804,7 +893,7 @@ class Handler(BaseHTTPRequestHandler):
                 data = MANAGER.enqueue_ui(
                     body["cmd"],
                     int(body.get("work_mode", LOWER_MODE_CAL_OUT_EN)),
-                    int(body.get("interp_1vpp", 256)),
+                    int(body.get("interp_1vpp", 2048)),
                     int(body.get("interp_ttl", 5)),
                     int(body.get("pitch_nm", 20000)),
                 )

@@ -23,7 +23,6 @@ button,select,input{font-family:inherit;font-size:12px}
 }
 .brand{display:flex;align-items:center;gap:8px;padding-right:12px;border-right:1px solid #C2C7B4}
 .brand-title{font-size:16px;font-weight:700;color:#11366C;letter-spacing:.5px}
-.ctrl-group{display:flex;align-items:center;gap:6px}
 select,input[type="text"],input[type="password"]{
   height:28px;padding:0 8px;border:1px solid #9FA58F;border-radius:4px;background:#fff;color:var(--text);outline:none;user-select:text;
 }
@@ -50,7 +49,44 @@ select,input[type="text"],input[type="password"]{
 .pill.warn{background:#FEF3C7;border-color:#D97706;color:#92400E}
 .spacer{flex:1}
 
-.main{flex:1;position:relative;overflow:hidden;padding:8px}
+/* Workspace with ATS-style collapsible left sidebar */
+.workspace{flex:1;display:flex;min-height:0;overflow:hidden;background:var(--win-bg)}
+.sidebar{
+  width:224px;min-width:224px;display:flex;flex-direction:column;
+  background:#F4F6DC;border-right:1px solid var(--border);transition:width .14s ease,min-width .14s ease;
+  overflow:hidden;
+}
+.sidebar.collapsed{width:28px;min-width:28px}
+.sb-hdr{
+  display:flex;align-items:center;justify-content:space-between;padding:0 8px;height:34px;
+  background:linear-gradient(180deg,var(--hdr-top),var(--hdr-bot));border-bottom:1px solid var(--border);
+  font-size:13px;font-weight:700;color:var(--text);white-space:nowrap;
+}
+.sb-hdr-title{display:flex;align-items:center;gap:6px;overflow:hidden}
+.sidebar.collapsed .sb-hdr-title,.sidebar.collapsed .sb-body{display:none}
+.sb-toggle{
+  width:20px;height:20px;border:1px solid #7C8758;border-radius:3px;
+  background:linear-gradient(180deg,#F7F9EC,#D9E1AF);color:#1D3E7A;
+  font-size:11px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;
+  padding:0;flex-shrink:0;
+}
+.sidebar.collapsed .sb-hdr{padding:0;justify-content:center}
+.sb-body{flex:1;display:flex;flex-direction:column;overflow-y:auto;padding:4px 0}
+.sb-section{
+  padding:5px 10px;margin-top:6px;font-size:12px;font-weight:700;color:var(--text);
+  background:linear-gradient(180deg,var(--hdr-top),var(--hdr-bot));
+  border-top:1px solid var(--border);border-bottom:1px solid var(--border);
+}
+.sb-item{
+  display:flex;align-items:center;gap:8px;padding:9px 14px;border:none;background:transparent;
+  color:var(--text);font-size:13px;font-weight:600;text-align:left;cursor:pointer;
+  border-left:3px solid transparent;width:100%;
+}
+.sb-item:hover{background:#E7EEC0}
+.sb-item.active{background:#DCE89E;border-left-color:#168A4E;color:#0E4222}
+.sb-item svg{flex-shrink:0}
+
+.workspace-body{flex:1;position:relative;overflow:hidden;min-width:0}
 .page{position:absolute;inset:8px;display:flex;flex-direction:column;gap:8px}
 .hidden{display:none!important}
 
@@ -64,8 +100,35 @@ select,input[type="text"],input[type="password"]{
   font-size:12px;font-weight:700;color:var(--text);
 }
 
+/* Hardware Configuration Page (PWM21/ATS style) */
+.hw-page{background:#FFFFFF;border:1px solid var(--border);border-radius:4px;display:flex;flex-direction:column;flex:1;overflow:hidden}
+.hw-prompt{padding:12px 16px;font-size:13px;color:var(--text);background:#FAFDF0;border-bottom:1px solid #CFD6AA}
+.hw-table-wrap{flex:1;overflow:auto;padding:12px 16px;background:#FFFFFF}
+.hw-table{width:100%;border-collapse:collapse;border:1px solid #B5BD8B}
+.hw-table th{
+  background:linear-gradient(180deg,#E2EB84,#D5DF66);color:#161A10;font-weight:700;
+  font-size:13px;text-align:left;padding:8px 12px;border:1px solid #AAB37A;
+}
+.hw-table td{padding:9px 12px;border:1px solid #DCE2BD;font-family:var(--mono);font-size:13px;color:#1D2414}
+.hw-table tbody tr{cursor:pointer}
+.hw-table tbody tr:hover{background:#F3F8D8}
+.hw-table tbody tr.selected{background:#D7F5DF}
+.hw-empty{padding:28px 12px;text-align:center;color:var(--muted);font-family:var(--font);font-size:13px}
+.hw-footer{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 16px;
+  background:var(--status-bg);border-top:1px solid var(--border);flex-wrap:wrap;
+}
+
+/* Language Page */
+.lang-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;padding:18px}
+.lang-card{
+  padding:22px;border-radius:6px;border:2px solid #9FA874;background:var(--panel);
+  cursor:pointer;display:flex;align-items:center;justify-content:space-between;transition:.12s;
+}
+.lang-card.active{border-color:#168A4E;background:#E2F4DF;box-shadow:0 0 0 2px rgba(22,138,78,.15)}
+
 /* Setup Page */
-.setup-wrap{flex:1;display:flex;flex-direction:column;gap:12px;max-width:1120px;width:100%;margin:6px auto 0}
+.setup-wrap{flex:1;display:flex;flex-direction:column;gap:12px;max-width:1060px;width:100%;margin:6px auto 0}
 .mode-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
 .mode-card{
   padding:18px 22px;border-radius:6px;border:2px solid #9FA874;background:var(--panel);
@@ -83,16 +146,17 @@ select,input[type="text"],input[type="password"]{
   font-size:15px;font-weight:700;color:#1E2A14;cursor:pointer;
 }
 .preset-btn.active{background:#168A4E;border-color:#0F5E34;color:#fff}
+.cal-row{display:flex;align-items:center;justify-content:space-between;padding:14px 18px}
 .setup-footer{
   display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 18px;
   background:var(--status-bg);border:1px solid var(--border);border-radius:5px;
 }
 
 /* Debug Page */
-.debug-grid{flex:1;display:grid;grid-template-columns:minmax(480px,1.08fr) minmax(460px,1fr);gap:8px;min-height:0}
+.debug-grid{flex:1;display:grid;grid-template-columns:minmax(480px,1.08fr) minmax(440px,1fr);gap:8px;min-height:0}
 .left-col,.right-col{display:flex;flex-direction:column;gap:8px;min-height:0}
 .plot-card{flex:1;display:flex;flex-direction:column;min-height:0}
-.plot-body{flex:1;display:flex;align-items:center;justify-content:center;padding:8px;background:var(--panel);min-height:0;position:relative}
+.plot-body{flex:1;display:flex;align-items:center;justify-content:center;padding:8px;background:var(--card-bg);min-height:0;position:relative}
 #lissCanvas{background:#F4F9D8;max-width:100%;max-height:100%}
 .strip-card{height:122px;display:flex;flex-direction:column}
 .strip-body{flex:1;padding:2px 6px 4px;background:var(--card-bg);min-height:0}
@@ -100,7 +164,7 @@ select,input[type="text"],input[type="password"]{
 
 .enc-card{padding:10px 14px;display:flex;flex-direction:column;gap:8px;background:var(--panel)}
 .enc-top{display:flex;align-items:center;justify-content:space-between;gap:10px}
-.pos-value{font-family:var(--mono);font-size:44px;font-weight:700;color:var(--pos-green);letter-spacing:1px;line-height:1.05}
+.pos-value{font-family:var(--mono);font-size:42px;font-weight:700;color:var(--pos-green);letter-spacing:1px;line-height:1.05}
 .pos-sub{font-family:var(--mono);font-size:13px;color:var(--sub)}
 .z-badge{
   display:flex;align-items:center;gap:8px;padding:6px 12px;border-radius:5px;
@@ -140,6 +204,15 @@ select,input[type="text"],input[type="password"]{
   box-shadow:0 18px 48px rgba(0,0,0,.35);overflow:hidden;
 }
 .modal-body{padding:16px;display:flex;flex-direction:column;gap:12px}
+/* PWM21-style "未找到硬件。" Error Modal */
+.err-modal{width:540px;max-width:92vw;background:#F2F2F2;border:1px solid #A8AE8E;border-radius:2px;box-shadow:0 14px 40px rgba(0,0,0,.3)}
+.err-hdr{background:linear-gradient(180deg,#E2EB84,#D5DF66);padding:7px 14px;font-size:14px;font-weight:700;color:#111;border-bottom:1px solid #B4BD72}
+.err-body{display:flex;align-items:center;gap:22px;padding:22px 26px 14px;color:#111;font-size:13.5px;line-height:1.65}
+.err-body ul{margin:2px 0 0 18px}
+.err-actions{display:flex;justify-content:center;padding:8px 0 18px}
+.err-ok{min-width:96px;height:28px;border:1px solid #3C7FB1;border-radius:2px;background:linear-gradient(180deg,#F5F9FC,#E4ECF4);font-weight:600;color:#111;cursor:pointer}
+.err-ok:hover{filter:brightness(0.96)}
+
 .p2-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
 .p2-btn{height:58px;border-radius:5px;border:1px solid #8A9652;background:#E8ECD0;font-weight:700;cursor:pointer;line-height:1.35}
 .p2-btn.active{background:#168A4E;border-color:#0F5E34;color:#fff}
@@ -164,124 +237,231 @@ select,input[type="text"],input[type="password"]{
       <path d="M8 7h4v8l8-8h5l-9 9 9 9h-5l-8-8v8H8V7z" fill="#FFFFFF"/>
       <circle cx="24" cy="8" r="2.6" fill="#32D74B"/>
     </svg>
-    <div class="brand-title">凯上调试盒</div>
-  </div>
-  <div class="ctrl-group">
-    <button id="btnConn" class="btn btn-gray" onclick="toggleConnect()">停止搜索</button>
+    <div id="brandTitle" class="brand-title">凯上调试盒</div>
   </div>
   <span id="pillConn" class="pill"><span class="pill-dot"></span><span id="pillConnTxt">搜索设备中...</span></span>
   <span id="pillPwr" class="pill">5V: --</span>
   <div class="spacer"></div>
-  <button class="btn btn-amber" onclick="openPinModal()">工厂调试</button>
+  <button id="btnFactory" class="btn btn-amber" onclick="openPinModal()">工厂调试</button>
 </div>
 
-<div class="main">
-  <!-- Setup Page -->
-  <div id="setupPage" class="page">
-    <div class="setup-wrap">
-      <div class="card">
-        <div class="card-hdr">
-          <span>读数头类型选择</span>
-          <span id="setupPowerNote" style="color:#006E12">读数头供电：已关闭</span>
-        </div>
-        <div style="padding:14px" class="mode-grid">
-          <div id="card1Vpp" class="mode-card active" onclick="selectMode(false)">
-            <div>
-              <div class="mode-name">1Vpp 读数头</div>
-              <div class="mode-sub">A000 正余弦差分信号</div>
-            </div>
-            <span id="badge1Vpp" class="mode-badge">已选中</span>
-          </div>
-          <div id="cardTtl" class="mode-card" onclick="selectMode(true)">
-            <div>
-              <div class="mode-name">TTL 读数头</div>
-              <div class="mode-sub">KS20-N 数字方波信号</div>
-            </div>
-            <span id="badgeTtl" class="mode-badge">点击选择</span>
-          </div>
-        </div>
+<div class="workspace">
+  <!-- ATS-Style Collapsible Left Sidebar -->
+  <aside id="sidebar" class="sidebar">
+    <div class="sb-hdr">
+      <div class="sb-hdr-title">
+        <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M3 6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z" fill="#E6C253" stroke="#7A6520" stroke-width="1.5"/>
+        </svg>
+        <span id="sbConfigTitle">配置</span>
       </div>
+      <button id="sbToggle" class="sb-toggle" onclick="toggleSidebar()" title="Collapse">◀</button>
+    </div>
+    <div class="sb-body">
+      <button id="navHw" class="sb-item active" onclick="navigate('hw')">
+        <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3" y="6" width="18" height="12" rx="2" fill="#46B849" stroke="#1E5C20" stroke-width="1.5"/>
+          <rect x="7" y="10" width="6" height="4" fill="#1D2614"/>
+          <path d="M6 18v2M10 18v2M14 18v2M18 18v2" stroke="#C5A230" stroke-width="2"/>
+        </svg>
+        <span id="lblNavHw">配置硬件</span>
+      </button>
+      <button id="navLang" class="sb-item" onclick="navigate('lang')">
+        <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="9" fill="#DCEBFB" stroke="#1F5FA8" stroke-width="1.6"/>
+          <path d="M3 12h18M12 3c2.8 3 2.8 15 0 18M12 3c-2.8 3-2.8 15 0 18" fill="none" stroke="#1F5FA8" stroke-width="1.3"/>
+        </svg>
+        <span id="lblNavLang">语言选择</span>
+      </button>
 
-      <div class="card">
-        <div class="card-hdr">
-          <span id="paramTitle">1Vpp 细分倍数选择（栅距 20 μm）</span>
-          <button id="btnCalOut" class="btn btn-green" onclick="toggleCalOut()">CalOut: ON</button>
-        </div>
-        <div id="presetGrid" class="preset-grid"></div>
-      </div>
-
-      <div class="setup-footer">
-        <div id="setupSummary" style="font-size:15px;font-weight:700;color:#1A2810">1Vpp · 细分 N=256 · 分辨率 78.125 nm · CalOut ON</div>
-        <button id="btnEnterDebug" class="btn btn-green" style="height:40px;padding:0 26px;font-size:15px" onclick="sendUi('ENTER_DEBUG')">Confirm &amp; Enter Debug</button>
+      <div id="navMeasGroup" class="hidden">
+        <div id="sbMeasTitle" class="sb-section">测量</div>
+        <button id="navSetup" class="sb-item" onclick="navigate('setup')">
+          <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="3" y="5" width="18" height="14" rx="2" fill="#F8FBE2" stroke="#5C6638" stroke-width="1.6"/>
+            <path d="M7 9h10M7 13h6" stroke="#168A4E" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+          <span id="lblNavSetup">读数头选择</span>
+        </button>
+        <button id="navDebug" class="sb-item hidden" onclick="navigate('debug')">
+          <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" fill="#FFFFFF" stroke="#168A4E" stroke-width="1.8"/>
+            <circle cx="12" cy="12" r="4.5" fill="none" stroke="#0033CC" stroke-width="1.5"/>
+          </svg>
+          <span id="lblNavDebug">实时调试</span>
+        </button>
       </div>
     </div>
-  </div>
+  </aside>
 
-  <!-- Debug Page -->
-  <div id="debugPage" class="page hidden">
-    <div class="debug-grid">
-      <div class="left-col">
-        <div class="card plot-card">
-          <div class="card-hdr">
-            <span id="plotHdr">X/Y-Display   1Vpp</span>
-            <span id="plotPersist">余辉 500 ms</span>
-          </div>
-          <div class="plot-body" id="plotBody" style="background:var(--card-bg)">
-            <canvas id="lissCanvas" width="420" height="340"></canvas>
-          </div>
+  <!-- Right Workspace Body -->
+  <div class="workspace-body">
+
+    <!-- Page: Configure Hardware (PWM21 / ATS style) -->
+    <div id="hwPage" class="page">
+      <div class="hw-page">
+        <div id="hwPrompt" class="hw-prompt">在该对话框中，选择需要使用的硬件。已找到的硬件在列表中显示。</div>
+        <div class="hw-table-wrap">
+          <table class="hw-table">
+            <thead>
+              <tr>
+                <th id="thType" style="width:28%">类型</th>
+                <th id="thSerial" style="width:46%">序列号</th>
+                <th id="thSlot" style="width:26%">插槽</th>
+              </tr>
+            </thead>
+            <tbody id="hwTbody">
+              <tr><td colspan="3" class="hw-empty" id="hwEmptyCell">正在自动识别硬件...</td></tr>
+            </tbody>
+          </table>
         </div>
-        <div class="card strip-card">
-          <div class="card-hdr">
-            <span id="stripHdr">PWT Amp</span>
-            <span id="stripInfo" style="font-family:var(--mono);font-weight:600">R: ---- mV  Z:0(#0)</span>
-          </div>
-          <div class="strip-body">
-            <canvas id="stripCanvas" width="600" height="90"></canvas>
+        <div class="hw-footer">
+          <div id="hwStatusTxt" style="font-family:var(--mono);font-size:12.5px;color:var(--sub)">正在自动识别硬件...</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button id="btnHwScan" class="btn btn-blue" onclick="scanHardware()">重新扫描</button>
+            <button id="btnHwConnect" class="btn btn-green" onclick="connectSelectedHw()" disabled>连接选中硬件</button>
+            <button id="btnHwDisconnect" class="btn btn-red" onclick="disconnectHw()" disabled>断开连接</button>
           </div>
         </div>
       </div>
+    </div>
 
-      <div class="right-col">
+    <!-- Page: Language Selection -->
+    <div id="langPage" class="page hidden">
+      <div class="setup-wrap">
+        <div class="card">
+          <div class="card-hdr"><span id="langCardHdr">语言选择</span></div>
+          <div class="lang-grid">
+            <div id="langZhCard" class="lang-card active" onclick="setLang('zh')">
+              <div>
+                <div class="mode-name">简体中文</div>
+                <div class="mode-sub">Chinese (Simplified)</div>
+              </div>
+              <span id="langZhBadge" class="mode-badge">已选中</span>
+            </div>
+            <div id="langEnCard" class="lang-card" onclick="setLang('en')">
+              <div>
+                <div class="mode-name">English</div>
+                <div class="mode-sub">英语</div>
+              </div>
+              <span id="langEnBadge" class="mode-badge">点击选择</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Page: Readhead Setup (only visible after connected) -->
+    <div id="setupPage" class="page hidden">
+      <div class="setup-wrap">
         <div class="card">
           <div class="card-hdr">
-            <span id="encTitle">Position  [1Vpp]</span>
-            <span id="encModeBadge" style="font-family:var(--mono)">1 Vpp</span>
+            <span id="setupTypeHdr">读数头类型选择</span>
+            <span id="setupPowerNote" style="color:#006E12">读数头供电：已关闭</span>
           </div>
-          <div class="enc-card">
-            <div class="enc-top">
+          <div style="padding:14px" class="mode-grid">
+            <div id="card1Vpp" class="mode-card active" onclick="selectMode(false)">
               <div>
-                <div id="posVal" class="pos-value">+0.0000 mm</div>
-                <div id="posSub" class="pos-sub">Cnt: 0 · Cyc: 0 · N = 256</div>
+                <div id="mode1VppTitle" class="mode-name">1Vpp 读数头</div>
+                <div id="mode1VppSub" class="mode-sub">A000 正余弦差分信号</div>
               </div>
-              <div style="display:flex;flex-direction:column;gap:8px;align-items:flex-end">
-                <div id="dirBadge" class="dir-badge">STOP</div>
-                <div id="zBadge" class="z-badge"><span class="z-led"></span><span id="zText">ZERO</span><span id="zBadgeSub" style="font-family:var(--mono);font-size:11.5px;color:#4B5536;margin-left:2px">L=0 #0</span></div>
-              </div>
+              <span id="badge1Vpp" class="mode-badge">已选中</span>
             </div>
-            <div id="zInfo" class="pos-sub">R: ---- mV   Ph: ---.-°   Z: #0</div>
+            <div id="cardTtl" class="mode-card" onclick="selectMode(true)">
+              <div>
+                <div id="modeTtlTitle" class="mode-name">TTL 读数头</div>
+                <div id="modeTtlSub" class="mode-sub">KS20-N 数字方波信号</div>
+              </div>
+              <span id="badgeTtl" class="mode-badge">点击选择</span>
+            </div>
           </div>
         </div>
 
-        <div class="card bars-card">
+        <div id="paramCard" class="card">
           <div class="card-hdr">
-            <span id="ampTitle">Signal  (1Vpp)</span>
-            <span id="qualBadge" class="qual-badge qual-LOST">LOST</span>
+            <span id="paramTitle">1Vpp 输出选项</span>
           </div>
-          <div class="bars-body">
-            <div class="bar-row" id="barRow0"><div class="bar-name" id="bn0">Sig A</div><canvas id="bc0" class="bar-canvas" width="320" height="34"></canvas><div class="bar-val" id="bv0">-.--- V</div></div>
-            <div class="bar-row" id="barRow1"><div class="bar-name" id="bn1">Sig B</div><canvas id="bc1" class="bar-canvas" width="320" height="34"></canvas><div class="bar-val" id="bv1">-.--- V</div></div>
-            <div class="bar-row" id="barRow2"><div class="bar-name" id="bn2">A / B</div><canvas id="bc2" class="bar-canvas" width="320" height="34"></canvas><div class="bar-val" id="bv2">-.---</div></div>
-            <div class="bar-row" id="barRow3"><div class="bar-name" id="bn3">Pha</div><canvas id="bc3" class="bar-canvas" width="320" height="34"></canvas><div class="bar-val" id="bv3">---.-°</div></div>
-            <div class="bar-row" id="barRow4"><div class="bar-name" id="bn4">TV A</div><canvas id="bc4" class="bar-canvas" width="320" height="34"></canvas><div class="bar-val" id="bv4">--.- %</div></div>
-            <div class="bar-row" id="barRow5"><div class="bar-name" id="bn5">TV B</div><canvas id="bc5" class="bar-canvas" width="320" height="34"></canvas><div class="bar-val" id="bv5">--.- %</div></div>
-            <div class="bars-summary">
-              <span id="ampSumLeft">SINpp: ---- mV · COSpp: ---- mV</span>
-              <span id="ampSumRight">Rmin..max: ----..---- mV · Rad: --</span>
+          <div id="calOutRow" class="cal-row">
+            <span id="calOutDesc" style="font-size:13.5px;font-weight:600;color:#1D2614">校准输出（CalOut）</span>
+            <button id="btnCalOut" class="btn btn-green" onclick="toggleCalOut()">CalOut: ON</button>
+          </div>
+          <div id="presetGrid" class="preset-grid hidden"></div>
+        </div>
+
+        <div class="setup-footer">
+          <div id="setupSummary" style="font-size:15px;font-weight:700;color:#1A2810">1Vpp · CalOut: ON</div>
+          <button id="btnEnterDebug" class="btn btn-green" style="height:40px;padding:0 26px;font-size:15px" onclick="sendUi('ENTER_DEBUG')">确认并进入调试</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Page: Live Debug (1:1 ESP32 ATS display) -->
+    <div id="debugPage" class="page hidden">
+      <div class="debug-grid">
+        <div class="left-col">
+          <div class="card plot-card">
+            <div class="card-hdr">
+              <span id="plotHdr">X/Y-Display   1Vpp</span>
+              <span id="plotPersist">余辉 500 ms</span>
+            </div>
+            <div class="plot-body" id="plotBody">
+              <canvas id="lissCanvas" width="420" height="340"></canvas>
+            </div>
+          </div>
+          <div class="card strip-card">
+            <div class="card-hdr">
+              <span id="stripHdr">PWT Amp</span>
+              <span id="stripInfo" style="font-family:var(--mono);font-weight:600">R: ---- mV  Z:0(#0)</span>
+            </div>
+            <div class="strip-body">
+              <canvas id="stripCanvas" width="600" height="90"></canvas>
+            </div>
+          </div>
+        </div>
+
+        <div class="right-col">
+          <div class="card">
+            <div class="card-hdr">
+              <span id="encTitle">Position  [1Vpp]</span>
+              <span id="encModeBadge" style="font-family:var(--mono)">1 Vpp</span>
+            </div>
+            <div class="enc-card">
+              <div class="enc-top">
+                <div>
+                  <div id="posVal" class="pos-value">+0.0000 mm</div>
+                  <div id="posSub" class="pos-sub">Cnt: 0 · Cyc: 0</div>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:8px;align-items:flex-end">
+                  <div id="dirBadge" class="dir-badge">STOP</div>
+                  <div id="zBadge" class="z-badge"><span class="z-led"></span><span id="zText">ZERO</span><span id="zBadgeSub" style="font-family:var(--mono);font-size:11.5px;color:#4B5536;margin-left:2px">L=0 #0</span></div>
+                </div>
+              </div>
+              <div id="zInfo" class="pos-sub">R: ---- mV   Ph: ---.-°   Z: #0</div>
+            </div>
+          </div>
+
+          <div class="card bars-card">
+            <div class="card-hdr">
+              <span id="ampTitle">Signal  (1Vpp)</span>
+              <span id="qualBadge" class="qual-badge qual-LOST">LOST</span>
+            </div>
+            <div class="bars-body">
+              <div class="bar-row" id="barRow0"><div class="bar-name" id="bn0">Sig A</div><canvas id="bc0" class="bar-canvas" width="320" height="34"></canvas><div class="bar-val" id="bv0">-.--- V</div></div>
+              <div class="bar-row" id="barRow1"><div class="bar-name" id="bn1">Sig B</div><canvas id="bc1" class="bar-canvas" width="320" height="34"></canvas><div class="bar-val" id="bv1">-.--- V</div></div>
+              <div class="bar-row" id="barRow2"><div class="bar-name" id="bn2">A / B</div><canvas id="bc2" class="bar-canvas" width="320" height="34"></canvas><div class="bar-val" id="bv2">-.---</div></div>
+              <div class="bar-row" id="barRow3"><div class="bar-name" id="bn3">Pha</div><canvas id="bc3" class="bar-canvas" width="320" height="34"></canvas><div class="bar-val" id="bv3">---.-°</div></div>
+              <div class="bar-row" id="barRow4"><div class="bar-name" id="bn4">TV A</div><canvas id="bc4" class="bar-canvas" width="320" height="34"></canvas><div class="bar-val" id="bv4">--.- %</div></div>
+              <div class="bar-row" id="barRow5"><div class="bar-name" id="bn5">TV B</div><canvas id="bc5" class="bar-canvas" width="320" height="34"></canvas><div class="bar-val" id="bv5">--.- %</div></div>
+              <div class="bars-summary">
+                <span id="ampSumLeft">SINpp: ---- mV · COSpp: ---- mV</span>
+                <span id="ampSumRight">Rmin..max: ----..---- mV · Rad: --</span>
+              </div>
             </div>
           </div>
         </div>
       </div>
     </div>
+
   </div>
 </div>
 
@@ -289,28 +469,59 @@ select,input[type="text"],input[type="password"]{
   <button id="tbSetup" class="btn" onclick="sendUi('EXIT_DEBUG')">&lt; Setup</button>
   <button id="tbStart" class="btn btn-green" onclick="onStart()">Start</button>
   <button id="tbStop" class="btn btn-red" onclick="sendUi('STOP_ACQ')">Stop</button>
-  <button class="btn" onclick="sendUi('ZERO_POS')">Zero</button>
-  <button class="btn" onclick="onResetAmp()">Rst Amp</button>
+  <button id="tbZero" class="btn" onclick="sendUi('ZERO_POS')">Zero</button>
+  <button id="tbRstAmp" class="btn" onclick="onResetAmp()">Rst Amp</button>
   <button id="tbCapture" class="btn btn-amber" onclick="onCapture5s()">Capture 5s</button>
-  <button class="btn" onclick="clearPlot()">Clear</button>
+  <button id="tbClear" class="btn" onclick="clearPlot()">Clear</button>
 </div>
 
 <div class="statusbar">
-  <span id="stLeft">未连接</span>
-  <span>凯上光电 · 凯上调试盒</span>
+  <span id="stLeft">正在自动识别设备...</span>
+  <span id="stRight">凯上光电 · 凯上调试盒</span>
+</div>
+
+<!-- PWM21-style "未找到硬件。" Modal -->
+<div id="noHwModal" class="modal-backdrop hidden">
+  <div class="err-modal">
+    <div id="noHwHdr" class="err-hdr">未找到硬件。</div>
+    <div class="err-body">
+      <svg width="46" height="46" viewBox="0 0 48 48" style="flex-shrink:0" aria-hidden="true">
+        <defs>
+          <radialGradient id="errRedGrad" cx="35%" cy="30%" r="70%">
+            <stop offset="0%" stop-color="#FF786E"/>
+            <stop offset="55%" stop-color="#D9221A"/>
+            <stop offset="100%" stop-color="#8C0D08"/>
+          </radialGradient>
+        </defs>
+        <circle cx="24" cy="24" r="21" fill="url(#errRedGrad)" stroke="#6E0A06" stroke-width="1.5"/>
+        <path d="M16 16l16 16M32 16L16 32" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round"/>
+      </svg>
+      <div>
+        <div id="noHwLine1" style="margin-bottom:10px">该程序无法找到任何硬件！</div>
+        <div id="noHwLine2">应进行以下检查：</div>
+        <ul>
+          <li id="noHwLi1">确保已连接硬件并已启动。</li>
+          <li id="noHwLi2">检查是否已正确安装全部需要的设备。</li>
+        </ul>
+      </div>
+    </div>
+    <div class="err-actions">
+      <button id="noHwOkBtn" class="err-ok" onclick="ackNoHwModal()">OK</button>
+    </div>
+  </div>
 </div>
 
 <!-- PIN Modal -->
 <div id="pinModal" class="modal-backdrop hidden">
   <div class="modal" style="width:360px">
-    <div class="card-hdr"><span>工厂调试解锁</span><button class="btn" style="height:22px;padding:0 8px" onclick="closeModal('pinModal')">关闭</button></div>
+    <div class="card-hdr"><span id="pinHdr">工厂调试解锁</span><button id="pinCloseBtn" class="btn" style="height:22px;padding:0 8px" onclick="closeModal('pinModal')">关闭</button></div>
     <div class="modal-body">
-      <div>请输入 4 位调试密码：</div>
+      <div id="pinPrompt">请输入 4 位调试密码：</div>
       <input id="pinInput" type="password" maxlength="8" placeholder="PIN" onkeydown="if(event.key==='Enter')verifyPin()">
       <div id="pinErr" style="color:var(--red);font-size:12px;min-height:16px"></div>
       <div style="display:flex;justify-content:flex-end;gap:8px">
-        <button class="btn" onclick="closeModal('pinModal')">取消</button>
-        <button class="btn btn-green" onclick="verifyPin()">解锁进入</button>
+        <button id="pinCancelBtn" class="btn" onclick="closeModal('pinModal')">取消</button>
+        <button id="pinOkBtn" class="btn btn-green" onclick="verifyPin()">解锁进入</button>
       </div>
     </div>
   </div>
@@ -319,10 +530,10 @@ select,input[type="text"],input[type="password"]{
 <!-- Factory P2 Modal -->
 <div id="p2Modal" class="modal-backdrop hidden">
   <div class="modal">
-    <div class="card-hdr"><span>读数头参数调试 (P2.4–P2.7)</span><span id="p2Status" style="font-family:var(--mono)">未查询</span></div>
+    <div class="card-hdr"><span id="p2Hdr">读数头参数调试 (P2.4–P2.7)</span><span id="p2Status" style="font-family:var(--mono)">未查询</span></div>
     <div class="modal-body">
       <div class="box">
-        <div style="font-weight:700">A/B 相模拟幅值（SWL1 / SWL2）</div>
+        <div id="p2SwlTitle" style="font-weight:700">A/B 相模拟幅值（SWL1 / SWL2）</div>
         <div class="p2-grid">
           <button id="p2x10" class="p2-btn" onclick="setP2Swl(3)">×1.0<br>SWL1=H, SWL2=H</button>
           <button id="p2x18" class="p2-btn" onclick="setP2Swl(1)">×1.8（默认）<br>SWL1=H, SWL2=L</button>
@@ -331,14 +542,14 @@ select,input[type="text"],input[type="password"]{
       </div>
       <div class="box" style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
         <div>
-          <div style="font-weight:700;margin-bottom:6px">Q 信号有效电平</div>
+          <div id="p2QTitle" style="font-weight:700;margin-bottom:6px">Q 信号有效电平</div>
           <div style="display:flex;gap:8px">
             <button id="p2qHi" class="p2-btn" style="flex:1;height:40px" onclick="setP2Bit(2,true)">高电平有效 (1)</button>
             <button id="p2qLo" class="p2-btn" style="flex:1;height:40px" onclick="setP2Bit(2,false)">低电平有效 (0)</button>
           </div>
         </div>
         <div>
-          <div style="font-weight:700;margin-bottom:6px">P 信号有效电平</div>
+          <div id="p2PTitle" style="font-weight:700;margin-bottom:6px">P 信号有效电平</div>
           <div style="display:flex;gap:8px">
             <button id="p2pHi" class="p2-btn" style="flex:1;height:40px" onclick="setP2Bit(3,true)">高电平有效 (1)</button>
             <button id="p2pLo" class="p2-btn" style="flex:1;height:40px" onclick="setP2Bit(3,false)">低电平有效 (0)</button>
@@ -348,11 +559,11 @@ select,input[type="text"],input[type="password"]{
       <div id="p2Summary" style="font-family:var(--mono);font-size:12px;color:var(--sub)">mask=0x0D</div>
       <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
         <div style="display:flex;gap:8px">
-          <button class="btn btn-blue" onclick="sendP2('QUERY')">刷新读取</button>
-          <button class="btn btn-amber" onclick="sendP2('RESET')">恢复默认</button>
-          <button class="btn btn-green" onclick="sendP2('SAVE')">保存到 EEPROM</button>
+          <button id="p2BtnQuery" class="btn btn-blue" onclick="sendP2('QUERY')">刷新读取</button>
+          <button id="p2BtnReset" class="btn btn-amber" onclick="sendP2('RESET')">恢复默认</button>
+          <button id="p2BtnSave" class="btn btn-green" onclick="sendP2('SAVE')">保存到 EEPROM</button>
         </div>
-        <button class="btn btn-gray" onclick="closeModal('p2Modal')">关闭并锁定</button>
+        <button id="p2BtnClose" class="btn btn-gray" onclick="closeModal('p2Modal')">关闭并锁定</button>
       </div>
     </div>
   </div>
@@ -361,14 +572,14 @@ select,input[type="text"],input[type="password"]{
 <!-- Remote Firmware Update Prompt Modal -->
 <div id="updateModal" class="modal-backdrop hidden">
   <div class="modal" style="width:460px">
-    <div class="card-hdr"><span>固件更新提醒</span></div>
+    <div class="card-hdr"><span id="updHdr">固件更新提醒</span></div>
     <div class="modal-body">
       <div id="updPromptArea">
         <div id="updVerTitle" style="font-size:16px;font-weight:700;color:#11366C;margin-bottom:6px">检测到新版本固件</div>
         <div id="updNotes" class="box" style="font-size:13px;color:var(--sub);min-height:48px;line-height:1.5">有可用的固件更新，是否立即更新？</div>
         <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:12px">
-          <button class="btn" onclick="dismissUpdate()">暂不更新</button>
-          <button class="btn btn-green" style="padding:0 22px" onclick="acceptUpdate()">OK</button>
+          <button id="updDismissBtn" class="btn" onclick="dismissUpdate()">暂不更新</button>
+          <button id="updAcceptBtn" class="btn btn-green" style="padding:0 22px" onclick="acceptUpdate()">OK</button>
         </div>
       </div>
       <div id="updProgressArea" class="hidden">
@@ -386,22 +597,222 @@ select,input[type="text"],input[type="password"]{
 </div>
 
 <script>
-const INTERP_1VPP = [4,10,20,40,100,200,256,400,1000,1024,2000,4096];
+/* 1Vpp uses a fixed hidden default of 2048 subdivision (never shown in UI) */
+const FIXED_1VPP_INTERP = 2048;
 const INTERP_TTL  = [5,10,25,50,100,250,500,1000,2500,5000,20000];
 const MODE_TTL = 1, MODE_CAL_OUT = 2, TV_INVALID = 0xFFFF;
 const ENC_FLAG_J1_Z_LVL=1, ENC_FLAG_J2_Z_LVL=2, ENC_FLAG_J1_Z_LATCH=4, ENC_FLAG_J2_Z_LATCH=8, ENC_FLAG_J2_Z_VALID=32;
 const TTL_WAVE_PHASE_VALID=2, TTL_WAVE_A_LVL=4, TTL_WAVE_B_LVL=8, TTL_WAVE_Z_LVL=16, TTL_WAVE_A_ACTIVE=64, TTL_WAVE_B_ACTIVE=128;
 const SIG_OK=1, SIG_WEAK=2, SIG_CLIP=4, SIG_LOST=8, SIG_USABLE=64, SIG_PHASE_VALID=128;
 
-let state = {
-  connected:false, wantConnected:true, scanning:true, debugEntered:false, acquiring:false,
-  workMode: MODE_CAL_OUT, interp1vpp:256, interpTtl:5, pitchNm:20000,
-  pointSeq:0, lastSyncSeq:-1, p2Mask:0x0D,
-  zFlashUntil:0, prevJ1Z:0, prevJ2Z:0, zPrimed:false,
-  dots:[], capturedDots:[], captureActive:false, captureEnd:0,
-  lastDotTs:0, lastSnap:null,
-  updModalDismissed:false, updWasRunning:false,
+const I18N = {
+  zh: {
+    docTitle: "凯上调试盒上位机 - KS Photonics Studio",
+    brandTitle: "凯上调试盒",
+    btnFactory: "工厂调试",
+    sbConfig: "配置",
+    navHw: "配置硬件",
+    navLang: "语言选择",
+    sbMeas: "测量",
+    navSetup: "读数头选择",
+    navDebug: "实时调试",
+    connOk: "连接正常",
+    connSearching: "搜索设备中...",
+    connOff: "未连接",
+    hwPrompt: "在该对话框中，选择需要使用的硬件。已找到的硬件在列表中显示。",
+    thType: "类型",
+    thSerial: "序列号",
+    thSlot: "插槽",
+    hwTypeName: "凯上调试盒",
+    hwEmptySearching: "正在自动识别硬件...",
+    hwEmptyNone: "未检测到硬件，请连接设备后点击“重新扫描”。",
+    hwFoundCount: (n)=>`已找到 ${n} 台硬件设备`,
+    hwConnectedFmt: (p)=>`已连接：${p}`,
+    btnRescan: "重新扫描",
+    btnScanning: "扫描中...",
+    btnConnSel: "连接选中硬件",
+    btnDisconn: "断开连接",
+    langCardHdr: "语言选择",
+    selectedBadge: "已选中",
+    clickSelect: "点击选择",
+    setupTypeHdr: "读数头类型选择",
+    pwrOn: "读数头供电：已开启",
+    pwrOff: "读数头供电：已关闭",
+    mode1VppTitle: "1Vpp 读数头",
+    mode1VppSub: "A000 正余弦差分信号",
+    modeTtlTitle: "TTL 读数头",
+    modeTtlSub: "KS20-N 数字方波信号",
+    opt1VppHdr: "1Vpp 输出选项",
+    calOutDesc: "校准输出（CalOut）",
+    ttlResHdr: "TTL 分辨率选择（KS20-N）",
+    sum1Vpp: (on)=>`1Vpp 读数头 · CalOut: ${on?"ON":"OFF"}`,
+    sumTtl: (r)=>`TTL · 分辨率 ${r}`,
+    btnEnterDebug: "确认并进入调试",
+    noHwHdr: "未找到硬件。",
+    noHwLine1: "该程序无法找到任何硬件！",
+    noHwLine2: "应进行以下检查：",
+    noHwLi1: "确保已连接硬件并已启动。",
+    noHwLi2: "检查是否已正确安装全部需要的设备。",
+    ok: "OK",
+    stScanning: "正在自动识别设备...",
+    stOff: "未连接",
+    stUpdating: "固件更新中...",
+    stRight: "凯上光电 · 凯上调试盒",
+    persist1Vpp: "余辉 500 ms",
+    persistTtl: "余辉 250 ms",
+    pinHdr: "工厂调试解锁",
+    close: "关闭",
+    pinPrompt: "请输入 4 位调试密码：",
+    cancel: "取消",
+    pinOk: "解锁进入",
+    pinWrong: "密码错误",
+    p2Hdr: "读数头参数调试 (P2.4–P2.7)",
+    p2Unqueried: "未查询",
+    p2SwlTitle: "A/B 相模拟幅值（SWL1 / SWL2）",
+    p2x18: "×1.8（默认）",
+    p2QTitle: "Q 信号有效电平",
+    p2PTitle: "P 信号有效电平",
+    p2High: "高电平有效 (1)",
+    p2Low: "低电平有效 (0)",
+    p2Query: "刷新读取",
+    p2Reset: "恢复默认",
+    p2Save: "保存到 EEPROM",
+    p2Close: "关闭并锁定",
+    updHdr: "固件更新提醒",
+    updFound: (v)=>`发现新版本固件 v${v}`,
+    updDefaultNotes: "有可用的固件更新，点击 OK 即可自动更新，或点击“暂不更新”继续使用。",
+    updDismiss: "暂不更新",
+    updRunning: "正在更新固件...",
+    updDone: "更新完成！",
+    updFail: "更新失败",
+    btnDone: "完成",
+    alertConnFirst: "请先连接设备",
+    alertConnFail: "连接失败：",
+    alertOpFail: "操作失败：",
+  },
+  en: {
+    docTitle: "KS Photonics Studio",
+    brandTitle: "KS Debug Box",
+    btnFactory: "Factory Debug",
+    sbConfig: "Configuration",
+    navHw: "Configure Hardware",
+    navLang: "Language",
+    sbMeas: "Measurement",
+    navSetup: "Readhead Select",
+    navDebug: "Live Debug",
+    connOk: "Connected",
+    connSearching: "Searching...",
+    connOff: "Disconnected",
+    hwPrompt: "Select the hardware to use in this dialog. Detected devices are listed below.",
+    thType: "Type",
+    thSerial: "Serial No.",
+    thSlot: "Port",
+    hwTypeName: "KS Debug Box",
+    hwEmptySearching: "Scanning for hardware...",
+    hwEmptyNone: "No hardware found. Connect the device and click Rescan.",
+    hwFoundCount: (n)=>`Found ${n} device(s)`,
+    hwConnectedFmt: (p)=>`Connected: ${p}`,
+    btnRescan: "Rescan",
+    btnScanning: "Scanning...",
+    btnConnSel: "Connect Selected",
+    btnDisconn: "Disconnect",
+    langCardHdr: "Language",
+    selectedBadge: "ACTIVE",
+    clickSelect: "SELECT",
+    setupTypeHdr: "Readhead Type",
+    pwrOn: "Head Power: ON",
+    pwrOff: "Head Power: OFF",
+    mode1VppTitle: "1Vpp Readhead",
+    mode1VppSub: "A000 Sine/Cosine Analog Signal",
+    modeTtlTitle: "TTL Readhead",
+    modeTtlSub: "KS20-N Digital Quadrature Signal",
+    opt1VppHdr: "1Vpp Output Options",
+    calOutDesc: "Calibration Output (CalOut)",
+    ttlResHdr: "TTL Resolution (KS20-N)",
+    sum1Vpp: (on)=>`1Vpp Readhead · CalOut: ${on?"ON":"OFF"}`,
+    sumTtl: (r)=>`TTL · Resolution ${r}`,
+    btnEnterDebug: "Confirm & Enter Debug",
+    noHwHdr: "No hardware found.",
+    noHwLine1: "The program could not find any hardware!",
+    noHwLine2: "Please check the following:",
+    noHwLi1: "Ensure the hardware is connected and powered on.",
+    noHwLi2: "Check that all required devices are properly installed.",
+    ok: "OK",
+    stScanning: "Auto-detecting device...",
+    stOff: "Disconnected",
+    stUpdating: "Updating firmware...",
+    stRight: "KS Photonics · KS Debug Box",
+    persist1Vpp: "Persistence 500 ms",
+    persistTtl: "Persistence 250 ms",
+    pinHdr: "Factory Debug Unlock",
+    close: "Close",
+    pinPrompt: "Enter 4-digit PIN:",
+    cancel: "Cancel",
+    pinOk: "Unlock",
+    pinWrong: "Wrong PIN",
+    p2Hdr: "Readhead Parameters (P2.4–P2.7)",
+    p2Unqueried: "N/A",
+    p2SwlTitle: "A/B Analog Amplitude (SWL1 / SWL2)",
+    p2x18: "×1.8 (Default)",
+    p2QTitle: "Q Signal Polarity",
+    p2PTitle: "P Signal Polarity",
+    p2High: "Active High (1)",
+    p2Low: "Active Low (0)",
+    p2Query: "Refresh",
+    p2Reset: "Defaults",
+    p2Save: "Save to EEPROM",
+    p2Close: "Close & Lock",
+    updHdr: "Firmware Update",
+    updFound: (v)=>`New Firmware v${v} Available`,
+    updDefaultNotes: "A firmware update is available. Click OK to update now, or Later to continue.",
+    updDismiss: "Later",
+    updRunning: "Updating firmware...",
+    updDone: "Update complete!",
+    updFail: "Update failed",
+    btnDone: "Done",
+    alertConnFirst: "Please connect hardware first.",
+    alertConnFail: "Connection failed: ",
+    alertOpFail: "Operation failed: ",
+  }
 };
+
+let state = {
+  lang: (localStorage.getItem("ks_studio_lang") === "en") ? "en" : "zh",
+  activeView: "hw",
+  sidebarCollapsed: false,
+  connected: false,
+  wantConnected: true,
+  scanning: true,
+  initialScanDone: false,
+  hwScanBusy: false,
+  noHwShown: false,
+  autoRoutedOnConnect: false,
+  devices: [],
+  selectedPort: "",
+  debugEntered: false,
+  acquiring: false,
+  workMode: MODE_CAL_OUT,
+  interp1vpp: FIXED_1VPP_INTERP,
+  interpTtl: 5,
+  pitchNm: 20000,
+  pointSeq: 0,
+  lastSyncSeq: -1,
+  p2Mask: 0x0D,
+  zFlashUntil: 0,
+  prevJ1Z: 0,
+  prevJ2Z: 0,
+  zPrimed: false,
+  dots: [],
+  capturedDots: [],
+  captureActive: false,
+  captureEnd: 0,
+  lastDotTs: 0,
+  lastSnap: null,
+  updModalDismissed: false,
+  updWasRunning: false,
+};
+
+function tr(key){ return (I18N[state.lang] && I18N[state.lang][key]) || I18N.zh[key] || key; }
 
 function fmtPhase(valid, errDdeg){
   if(!valid) return "---.-°";
@@ -414,12 +825,201 @@ function fmtResNm(nm){
   return (Math.abs(nm-Math.round(nm))<1e-3?Math.round(nm):+nm.toFixed(2))+" nm";
 }
 
+function applyLanguage(){
+  document.title = tr("docTitle");
+  document.documentElement.lang = state.lang === "en" ? "en" : "zh-CN";
+  const setTxt = (id, k)=>{ const el = document.getElementById(id); if(el) el.textContent = tr(k); };
+  setTxt("brandTitle", "brandTitle");
+  setTxt("btnFactory", "btnFactory");
+  setTxt("sbConfigTitle", "sbConfig");
+  setTxt("lblNavHw", "navHw");
+  setTxt("lblNavLang", "navLang");
+  setTxt("sbMeasTitle", "sbMeas");
+  setTxt("lblNavSetup", "navSetup");
+  setTxt("lblNavDebug", "navDebug");
+  setTxt("hwPrompt", "hwPrompt");
+  setTxt("thType", "thType");
+  setTxt("thSerial", "thSerial");
+  setTxt("thSlot", "thSlot");
+  document.getElementById("btnHwScan").textContent = state.hwScanBusy ? tr("btnScanning") : tr("btnRescan");
+  setTxt("btnHwConnect", "btnConnSel");
+  setTxt("btnHwDisconnect", "btnDisconn");
+  setTxt("langCardHdr", "langCardHdr");
+  setTxt("setupTypeHdr", "setupTypeHdr");
+  setTxt("mode1VppTitle", "mode1VppTitle");
+  setTxt("mode1VppSub", "mode1VppSub");
+  setTxt("modeTtlTitle", "modeTtlTitle");
+  setTxt("modeTtlSub", "modeTtlSub");
+  setTxt("calOutDesc", "calOutDesc");
+  setTxt("btnEnterDebug", "btnEnterDebug");
+  setTxt("noHwHdr", "noHwHdr");
+  setTxt("noHwLine1", "noHwLine1");
+  setTxt("noHwLine2", "noHwLine2");
+  setTxt("noHwLi1", "noHwLi1");
+  setTxt("noHwLi2", "noHwLi2");
+  setTxt("noHwOkBtn", "ok");
+  setTxt("stRight", "stRight");
+  setTxt("pinHdr", "pinHdr");
+  setTxt("pinCloseBtn", "close");
+  setTxt("pinPrompt", "pinPrompt");
+  setTxt("pinCancelBtn", "cancel");
+  setTxt("pinOkBtn", "pinOk");
+  setTxt("p2Hdr", "p2Hdr");
+  setTxt("p2SwlTitle", "p2SwlTitle");
+  document.getElementById("p2x18").innerHTML = `${tr("p2x18")}<br>SWL1=H, SWL2=L`;
+  setTxt("p2QTitle", "p2QTitle");
+  setTxt("p2PTitle", "p2PTitle");
+  setTxt("p2qHi", "p2High");
+  setTxt("p2qLo", "p2Low");
+  setTxt("p2pHi", "p2High");
+  setTxt("p2pLo", "p2Low");
+  setTxt("p2BtnQuery", "p2Query");
+  setTxt("p2BtnReset", "p2Reset");
+  setTxt("p2BtnSave", "p2Save");
+  setTxt("p2BtnClose", "p2Close");
+  setTxt("updHdr", "updHdr");
+  setTxt("updDismissBtn", "updDismiss");
+  setTxt("updAcceptBtn", "ok");
+  setTxt("btnUpdClose", "btnDone");
+
+  document.getElementById("langZhCard").classList.toggle("active", state.lang === "zh");
+  document.getElementById("langEnCard").classList.toggle("active", state.lang === "en");
+  document.getElementById("langZhBadge").textContent = state.lang === "zh" ? tr("selectedBadge") : tr("clickSelect");
+  document.getElementById("langEnBadge").textContent = state.lang === "en" ? tr("selectedBadge") : tr("clickSelect");
+
+  renderHwTable();
+  renderPresets();
+  updateConnectionChrome();
+}
+
+function setLang(lang){
+  state.lang = (lang === "en") ? "en" : "zh";
+  localStorage.setItem("ks_studio_lang", state.lang);
+  applyLanguage();
+}
+
+function setSidebarCollapsed(collapsed){
+  state.sidebarCollapsed = !!collapsed;
+  document.getElementById("sidebar").classList.toggle("collapsed", state.sidebarCollapsed);
+  document.getElementById("sbToggle").textContent = state.sidebarCollapsed ? "▶" : "◀";
+}
+function toggleSidebar(){ setSidebarCollapsed(!state.sidebarCollapsed); }
+
+function navigate(view){
+  if((view === "setup" || view === "debug") && !state.connected){
+    view = "hw";
+  }
+  if(view === "debug" && !state.debugEntered){
+    view = "setup";
+  }
+  state.activeView = view;
+  if(view === "debug") setSidebarCollapsed(true);
+  else setSidebarCollapsed(false);
+  applyPageVisibility();
+  if(view === "debug"){ renderAtsBars(state.lastSnap); drawStrip(); }
+}
+
+function applyPageVisibility(){
+  document.getElementById("hwPage").classList.toggle("hidden", state.activeView !== "hw");
+  document.getElementById("langPage").classList.toggle("hidden", state.activeView !== "lang");
+  document.getElementById("setupPage").classList.toggle("hidden", state.activeView !== "setup");
+  document.getElementById("debugPage").classList.toggle("hidden", state.activeView !== "debug");
+
+  document.getElementById("navHw").classList.toggle("active", state.activeView === "hw");
+  document.getElementById("navLang").classList.toggle("active", state.activeView === "lang");
+  document.getElementById("navSetup").classList.toggle("active", state.activeView === "setup");
+  document.getElementById("navDebug").classList.toggle("active", state.activeView === "debug");
+
+  document.getElementById("navMeasGroup").classList.toggle("hidden", !state.connected);
+  document.getElementById("navDebug").classList.toggle("hidden", !(state.connected && state.debugEntered));
+
+  const showTb = state.connected && state.debugEntered && state.activeView === "debug";
+  document.getElementById("debugToolbar").classList.toggle("hidden", !showTb);
+  document.getElementById("tbSetup").disabled = !showTb;
+  document.getElementById("tbStart").disabled = !showTb || state.acquiring;
+  document.getElementById("tbStop").disabled = !showTb || !state.acquiring;
+}
+
+function renderHwTable(){
+  const tbody = document.getElementById("hwTbody");
+  tbody.innerHTML = "";
+  const devs = state.devices || [];
+  if(!devs.length){
+    const trEl = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 3;
+    td.className = "hw-empty";
+    td.textContent = (state.scanning || state.hwScanBusy) ? tr("hwEmptySearching") : tr("hwEmptyNone");
+    trEl.appendChild(td);
+    tbody.appendChild(trEl);
+  } else {
+    if(!state.selectedPort || !devs.some(d => d.port === state.selectedPort)){
+      state.selectedPort = devs[0].port;
+    }
+    devs.forEach(d=>{
+      const row = document.createElement("tr");
+      if(d.port === state.selectedPort) row.classList.add("selected");
+      const tdType = document.createElement("td");
+      tdType.textContent = tr("hwTypeName") + (d.connected ? " ✓" : "");
+      const tdSer = document.createElement("td");
+      tdSer.textContent = d.serial || "-";
+      const tdPort = document.createElement("td");
+      tdPort.textContent = d.port;
+      row.appendChild(tdType); row.appendChild(tdSer); row.appendChild(tdPort);
+      row.onclick = ()=>{ state.selectedPort = d.port; renderHwTable(); };
+      row.ondblclick = ()=>{ state.selectedPort = d.port; connectSelectedHw(); };
+      tbody.appendChild(row);
+    });
+  }
+
+  const stEl = document.getElementById("hwStatusTxt");
+  if(state.connected && state.lastPort){
+    stEl.textContent = tr("hwConnectedFmt")(state.lastPort);
+  } else if(state.scanning || state.hwScanBusy){
+    stEl.textContent = tr("hwEmptySearching");
+  } else if(devs.length){
+    stEl.textContent = tr("hwFoundCount")(devs.length);
+  } else {
+    stEl.textContent = tr("noHwHdr");
+  }
+
+  const selDev = devs.find(d => d.port === state.selectedPort);
+  document.getElementById("btnHwConnect").disabled = !selDev || state.hwScanBusy || (state.connected && selDev.connected);
+  document.getElementById("btnHwDisconnect").disabled = !state.connected;
+  document.getElementById("btnHwScan").disabled = state.hwScanBusy;
+  document.getElementById("btnHwScan").textContent = state.hwScanBusy ? tr("btnScanning") : tr("btnRescan");
+}
+
+function updateConnectionChrome(){
+  const pConn = document.getElementById("pillConn");
+  const pConnTxt = document.getElementById("pillConnTxt");
+  if(state.connected){
+    pConn.className = "pill ok";
+    pConnTxt.textContent = tr("connOk");
+  } else if(state.scanning || state.wantConnected){
+    pConn.className = "pill";
+    pConnTxt.textContent = tr("connSearching");
+  } else {
+    pConn.className = "pill";
+    pConnTxt.textContent = tr("connOff");
+  }
+  if(!state.connected){
+    document.getElementById("pillPwr").textContent = "5V: --";
+    document.getElementById("pillPwr").className = "pill";
+    document.getElementById("stLeft").textContent =
+      (state.updWasRunning) ? tr("stUpdating") : ((state.scanning || state.wantConnected) ? tr("stScanning") : tr("stOff"));
+  }
+}
+
+function ackNoHwModal(){
+  closeModal("noHwModal");
+  navigate("hw");
+}
+
 function renderPresets(){
   const isTtl = (state.workMode & MODE_TTL) !== 0;
   const g = document.getElementById("presetGrid");
-  g.innerHTML = "";
-  document.getElementById("paramTitle").textContent = isTtl ? "TTL 分辨率选择（KS20-N）" : "1Vpp 细分倍数选择（栅距 20 μm）";
-  document.getElementById("btnCalOut").classList.toggle("hidden", isTtl);
+  const calRow = document.getElementById("calOutRow");
   const calOn = (state.workMode & MODE_CAL_OUT) !== 0;
   const calBtn = document.getElementById("btnCalOut");
   calBtn.textContent = calOn ? "CalOut: ON" : "CalOut: OFF";
@@ -427,10 +1027,14 @@ function renderPresets(){
 
   document.getElementById("card1Vpp").classList.toggle("active", !isTtl);
   document.getElementById("cardTtl").classList.toggle("active", isTtl);
-  document.getElementById("badge1Vpp").textContent = !isTtl ? "已选中" : "点击选择";
-  document.getElementById("badgeTtl").textContent = isTtl ? "已选中" : "点击选择";
+  document.getElementById("badge1Vpp").textContent = !isTtl ? tr("selectedBadge") : tr("clickSelect");
+  document.getElementById("badgeTtl").textContent = isTtl ? tr("selectedBadge") : tr("clickSelect");
 
   if(isTtl){
+    document.getElementById("paramTitle").textContent = tr("ttlResHdr");
+    calRow.classList.add("hidden");
+    g.classList.remove("hidden");
+    g.innerHTML = "";
     INTERP_TTL.forEach((n)=>{
       const res = state.pitchNm / 4 / n;
       const b = document.createElement("button");
@@ -439,40 +1043,31 @@ function renderPresets(){
       b.onclick = ()=>{ state.interpTtl = n; renderPresets(); if(state.connected && !state.acquiring) sendUi("SELECT_SETUP"); };
       g.appendChild(b);
     });
-    document.getElementById("setupSummary").textContent = `TTL · 分辨率 ${fmtResNm(state.pitchNm/4/state.interpTtl)}`;
+    document.getElementById("setupSummary").textContent = tr("sumTtl")(fmtResNm(state.pitchNm/4/state.interpTtl));
   } else {
-    INTERP_1VPP.forEach(n=>{
-      const b = document.createElement("button");
-      b.className = "preset-btn" + (state.interp1vpp===n ? " active" : "");
-      b.textContent = `${n}`;
-      b.onclick = ()=>{ state.interp1vpp = n; renderPresets(); if(state.connected && !state.acquiring) sendUi("SELECT_SETUP"); };
-      g.appendChild(b);
-    });
-    document.getElementById("setupSummary").textContent =
-      `1Vpp · 细分 N=${state.interp1vpp} · 分辨率 ${fmtResNm(state.pitchNm/state.interp1vpp)} · CalOut ${calOn?"ON":"OFF"}`;
+    /* 1Vpp: fixed 2048 subdivision internally; no subdivision options or 2048 shown */
+    state.interp1vpp = FIXED_1VPP_INTERP;
+    document.getElementById("paramTitle").textContent = tr("opt1VppHdr");
+    g.classList.add("hidden");
+    g.innerHTML = "";
+    calRow.classList.remove("hidden");
+    document.getElementById("setupSummary").textContent = tr("sum1Vpp")(calOn);
   }
 }
 
 function selectMode(ttl){
   if(state.acquiring) return;
   if(ttl) state.workMode |= MODE_TTL; else state.workMode &= ~MODE_TTL;
+  state.interp1vpp = FIXED_1VPP_INTERP;
   renderPresets();
   if(state.connected) sendUi("SELECT_SETUP");
 }
 function toggleCalOut(){
   if(state.acquiring) return;
   state.workMode ^= MODE_CAL_OUT;
+  state.interp1vpp = FIXED_1VPP_INTERP;
   renderPresets();
   if(state.connected) sendUi("SELECT_SETUP");
-}
-
-function applyPageVisibility(){
-  document.getElementById("setupPage").classList.toggle("hidden", state.debugEntered);
-  document.getElementById("debugPage").classList.toggle("hidden", !state.debugEntered);
-  document.getElementById("debugToolbar").classList.toggle("hidden", !state.debugEntered);
-  document.getElementById("tbSetup").disabled = !state.debugEntered;
-  document.getElementById("tbStart").disabled = !state.debugEntered || state.acquiring;
-  document.getElementById("tbStop").disabled = !state.debugEntered || !state.acquiring;
 }
 
 async function api(path, opts={}){
@@ -482,39 +1077,75 @@ async function api(path, opts={}){
   return j;
 }
 
-async function toggleConnect(){
-  const btn = document.getElementById("btnConn");
+async function scanHardware(){
+  state.hwScanBusy = true;
+  renderHwTable();
   try{
-    if(state.connected || state.wantConnected){
-      await api("/api/disconnect",{method:"POST",body:"{}"});
-      state.connected = false;
-      state.wantConnected = false;
-      state.scanning = false;
-      btn.textContent = "自动连接"; btn.className = "btn btn-green";
-      return;
+    const d = await api("/api/hardware/scan", {method:"POST", body:"{}"});
+    state.devices = d.devices || [];
+    if(!state.devices.length && !state.connected){
+      openModal("noHwModal");
     }
-    btn.disabled = true; btn.textContent = "搜索中...";
-    await api("/api/connect",{method:"POST",body:"{}"});
-    state.wantConnected = true; state.pointSeq = 0; state.dots = [];
   }catch(e){
-    alert("连接失败: "+e.message);
-  }finally{ btn.disabled = false; }
+    alert(tr("alertOpFail") + e.message);
+  }finally{
+    state.hwScanBusy = false;
+    renderHwTable();
+  }
+}
+
+async function connectSelectedHw(){
+  if(!state.selectedPort) return;
+  const btn = document.getElementById("btnHwConnect");
+  btn.disabled = true;
+  try{
+    await api("/api/connect", {method:"POST", body:JSON.stringify({port: state.selectedPort})});
+    state.pointSeq = 0; state.dots = []; state.lastDotTs = 0;
+    state.connected = true;
+    state.autoRoutedOnConnect = false;
+    closeModal("noHwModal");
+    navigate(state.debugEntered ? "debug" : "setup");
+  }catch(e){
+    alert(tr("alertConnFail") + e.message);
+  }finally{
+    renderHwTable();
+  }
+}
+
+async function disconnectHw(){
+  try{
+    await api("/api/disconnect", {method:"POST", body:"{}"});
+    state.connected = false;
+    state.wantConnected = false;
+    state.scanning = false;
+    state.lastSnap = null;
+    state.lastPort = "";
+    state.debugEntered = false;
+    state.acquiring = false;
+    state.captureActive = false;
+    state.autoRoutedOnConnect = false;
+    state.devices = (state.devices || []).map(d => ({...d, connected:false}));
+    updateConnectionChrome();
+    renderHwTable();
+    navigate("hw");
+  }catch(e){
+    alert(tr("alertOpFail") + e.message);
+  }
 }
 
 async function sendUi(cmd){
-  if(!state.connected){ if(cmd==="ENTER_DEBUG") alert("请先连接设备"); return; }
+  if(!state.connected){ if(cmd==="ENTER_DEBUG") alert(tr("alertConnFirst")); return; }
   try{
+    state.interp1vpp = FIXED_1VPP_INTERP;
     await api("/api/ui",{method:"POST",body:JSON.stringify({
-      cmd, work_mode:state.workMode, interp_1vpp:state.interp1vpp,
+      cmd, work_mode:state.workMode, interp_1vpp:FIXED_1VPP_INTERP,
       interp_ttl:state.interpTtl, pitch_nm:state.pitchNm
     })});
-    if(cmd==="ENTER_DEBUG"){ state.debugEntered = true; state.dots = []; state.lastDotTs = 0; }
-    if(cmd==="START_ACQ"){ state.debugEntered = true; state.acquiring = true; state.dots = []; state.pointSeq = 0; state.lastDotTs = 0; }
-    if(cmd==="STOP_ACQ"){ state.acquiring = false; state.captureActive = false; }
-    if(cmd==="EXIT_DEBUG"){ state.debugEntered = false; state.acquiring = false; state.captureActive = false; state.capturedDots = []; state.lastDotTs = 0; }
-    applyPageVisibility();
-    if(state.debugEntered){ renderAtsBars(state.lastSnap); drawStrip(); }
-  }catch(e){ alert("操作失败: "+e.message); }
+    if(cmd==="ENTER_DEBUG"){ state.debugEntered = true; state.dots = []; state.lastDotTs = 0; navigate("debug"); }
+    if(cmd==="START_ACQ"){ state.debugEntered = true; state.acquiring = true; state.dots = []; state.pointSeq = 0; state.lastDotTs = 0; navigate("debug"); }
+    if(cmd==="STOP_ACQ"){ state.acquiring = false; state.captureActive = false; applyPageVisibility(); }
+    if(cmd==="EXIT_DEBUG"){ state.debugEntered = false; state.acquiring = false; state.captureActive = false; state.capturedDots = []; state.lastDotTs = 0; navigate("setup"); }
+  }catch(e){ alert(tr("alertOpFail") + e.message); }
 }
 function onStart(){ sendUi("START_ACQ"); }
 function onResetAmp(){ clearPlot(); sendUi("RST_AMP"); }
@@ -757,7 +1388,7 @@ function updateTelemetry(snap){
   document.getElementById("encTitle").textContent = isTtl ? "Position  [TTL]" : "Position  [1Vpp]";
   document.getElementById("ampTitle").textContent = isTtl ? "Signal  (TTL)" : "Signal  (1Vpp)";
   document.getElementById("encModeBadge").textContent = isTtl ? "TTL" : "1 Vpp";
-  document.getElementById("plotPersist").textContent = isTtl ? "余辉 250 ms" : "余辉 500 ms";
+  document.getElementById("plotPersist").textContent = isTtl ? tr("persistTtl") : tr("persist1Vpp");
   document.getElementById("plotHdr").textContent = isTtl ? "X/Y-Display   TTL" : "X/Y-Display   1Vpp";
 
   const nm = t.pos_nm;
@@ -772,7 +1403,7 @@ function updateTelemetry(snap){
     const spdMmS = (t.ttl_edge_rate_hz * snap.pitch_nm) / (effDiv * 1e6);
     document.getElementById("posSub").textContent = `Cnt: ${t.pos_ttl>=0?"+":""}${t.pos_ttl} · ${t.ttl_edge_rate_hz} Hz · ${spdMmS.toFixed(2)} mm/s`;
   } else {
-    document.getElementById("posSub").textContent = `Cnt: ${t.pos_1vpp>=0?"+":""}${t.pos_1vpp} · Cyc: ${t.cycles_1vpp>=0?"+":""}${t.cycles_1vpp} · N = ${snap.interp_1vpp}`;
+    document.getElementById("posSub").textContent = `Cnt: ${t.pos_1vpp>=0?"+":""}${t.pos_1vpp} · Cyc: ${t.cycles_1vpp>=0?"+":""}${t.cycles_1vpp}`;
   }
 
   const aAct = (tw.flags & TTL_WAVE_A_ACTIVE) !== 0;
@@ -868,11 +1499,9 @@ function drawLissajous(){
   drawRing(1150, "#289958", 1.2);
   drawRing(1000, "#168A4E", 1.4);
 
-  /* Crisp 1px olive frame */
   ctx.strokeStyle = "#5C6638"; ctx.lineWidth = 1;
   ctx.strokeRect(ox+0.5, oy+0.5, side-1, side-1);
 
-  /* Left Y-axis voltage scale labels */
   ctx.fillStyle = "#4B5536";
   ctx.font = "11px Consolas, monospace";
   ctx.textAlign = "right";
@@ -881,7 +1510,6 @@ function drawLissajous(){
     ctx.fillText(txt, ox - 6, cy - (mv/1500)*R);
   });
 
-  /* Right tolerance ring key */
   ctx.textAlign = "left";
   const ringKeys = [["1.30","#2A78D4"],["1.15","#289958"],["1.00","#168A4E"],["0.85","#289958"],["0.70","#2A78D4"]];
   const kyStart = cy - 48;
@@ -913,7 +1541,6 @@ function drawLissajous(){
     ctx.fillRect(x-1.5, y-1.5, 3, 3);
   }
 
-  /* Live cursor (white core + orange rim; expires after 250ms in TTL mode) */
   if(state.dots.length && (!isTtl || (now - state.lastDotTs) < maxAge)){
     const last = state.dots[state.dots.length-1];
     const lx = cx + Math.max(-1, Math.min(1, last.x/1500))*R;
@@ -951,7 +1578,6 @@ function drawStrip(){
   ctx.fillRect(0, 0, cssW, cssH);
 
   if(!isTtl){
-    /* Classic HEIDENHAIN PWT 5-zone amplitude bar + bottom Z pulse strip */
     hdrEl.textContent = "PWT Amp";
     infoEl.style.color = "#161A10";
     if(snap){
@@ -978,15 +1604,12 @@ function drawStrip(){
     ctx.fillStyle = "#6EC430";
     ctx.fillRect(x850, by, x1150 - x850, bh);
 
-    /* Nominal 1.00 V center tick */
     ctx.strokeStyle = "#285A18"; ctx.lineWidth = 1.5;
     ctx.beginPath(); ctx.moveTo(x1000, by); ctx.lineTo(x1000, by + bh); ctx.stroke();
 
-    /* Crisp olive frame */
     ctx.strokeStyle = "#5C6638"; ctx.lineWidth = 1.5;
     ctx.strokeRect(bx0 + 0.5, by + 0.5, bw - 1, bh - 1);
 
-    /* Black current indicator + min/max markers */
     if(snap){
       const rMv = snap.telem.vpp_avg_mv;
       const rMin = snap.telem.radius_min_mv;
@@ -1000,7 +1623,6 @@ function drawStrip(){
       }
     }
 
-    /* Scale labels between track and Z strip */
     ctx.fillStyle = "#4B5536";
     ctx.font = "10px Consolas, monospace";
     ctx.textBaseline = "top";
@@ -1011,14 +1633,12 @@ function drawStrip(){
       ctx.fillText(txt, mapX(mv), scaleY);
     });
 
-    /* Bottom Z pulse indicator strip */
     const zy = cssH - 14, zh = 10;
     ctx.fillStyle = zLit ? "#16B848" : "#9BA48C";
     ctx.fillRect(bx0, zy, bw, zh);
     ctx.strokeStyle = "#5C6638"; ctx.lineWidth = 1;
     ctx.strokeRect(bx0 + 0.5, zy + 0.5, bw - 1, zh - 1);
   } else {
-    /* ATS 3-channel TTL Level Oscilloscope (Red A / Blue B / Green Z) */
     hdrEl.textContent = "Ua1 / Ua2 / Ua0 (TTL Level)";
     const tw = snap ? snap.ttl_wave : null;
     const enc = snap ? snap.encoder : null;
@@ -1047,7 +1667,6 @@ function drawStrip(){
     const yA = yTop + 4, yB = yA + rowH + 3, yZ = yB + rowH + 3;
     const sigH = Math.max(10, rowH - 4);
 
-    /* Left color swatches */
     [[yA, colA],[yB, colB],[yZ, colZ]].forEach(([yr, col])=>{
       ctx.fillStyle = col;
       ctx.fillRect(6, yr + Math.floor((sigH - 10)/2), 10, 10);
@@ -1115,7 +1734,7 @@ async function acceptUpdate(){
   try{
     await api("/api/update/accept",{method:"POST",body:"{}"});
   }catch(e){
-    document.getElementById("updProgMsg").textContent = "更新失败：" + e.message;
+    document.getElementById("updProgMsg").textContent = tr("updFail") + "：" + e.message;
     document.getElementById("btnUpdClose").classList.remove("hidden");
   }
 }
@@ -1136,22 +1755,22 @@ function renderUpdateState(u){
     document.getElementById("btnUpdClose").classList.add("hidden");
     document.getElementById("updFill").style.width = u.pct + "%";
     document.getElementById("updPct").textContent = u.pct + "%";
-    document.getElementById("updProgMsg").textContent = u.msg || "正在更新固件...";
+    document.getElementById("updProgMsg").textContent = u.msg || tr("updRunning");
     return;
   }
   if(state.updWasRunning){
     state.updWasRunning = false;
     document.getElementById("updFill").style.width = (u.ok ? 100 : u.pct) + "%";
     document.getElementById("updPct").textContent = (u.ok ? 100 : u.pct) + "%";
-    document.getElementById("updProgMsg").textContent = u.msg || (u.ok ? "更新完成！" : "更新失败");
+    document.getElementById("updProgMsg").textContent = u.msg || (u.ok ? tr("updDone") : tr("updFail"));
     document.getElementById("btnUpdClose").classList.remove("hidden");
     return;
   }
   if(u.available && !state.updModalDismissed){
     document.getElementById("updPromptArea").classList.remove("hidden");
     document.getElementById("updProgressArea").classList.add("hidden");
-    document.getElementById("updVerTitle").textContent = `发现新版本固件 v${u.version}`;
-    document.getElementById("updNotes").textContent = u.notes || "有可用的固件更新，点击 OK 即可自动更新，或点击“暂不更新”继续使用。";
+    document.getElementById("updVerTitle").textContent = tr("updFound")(u.version);
+    document.getElementById("updNotes").textContent = u.notes || tr("updDefaultNotes");
     modal.classList.remove("hidden");
   }
 }
@@ -1159,61 +1778,77 @@ function renderUpdateState(u){
 async function pollLoop(){
   try{
     const d = await api(`/api/state?since=${state.pointSeq}`);
-    state.connected = d.connected;
+    const wasConnected = state.connected;
+    state.connected = !!d.connected;
     state.wantConnected = !!d.want_connected;
     state.scanning = !!d.scanning;
-    const btn = document.getElementById("btnConn");
-    if(d.connected){
-      btn.textContent = "断开连接";
-      btn.className = "btn btn-red";
-    }else if(d.want_connected){
-      btn.textContent = "停止搜索";
-      btn.className = "btn btn-gray";
-    }else{
-      btn.textContent = "自动连接";
-      btn.className = "btn btn-green";
+    state.initialScanDone = !!d.initial_scan_done;
+    state.lastPort = d.port || "";
+    if(Array.isArray(d.devices) && !state.hwScanBusy){
+      state.devices = d.devices;
     }
 
-    const pConn = document.getElementById("pillConn");
-    const pConnTxt = document.getElementById("pillConnTxt");
-    if(d.connected){
-      pConn.className = "pill ok";
-      pConnTxt.textContent = "连接正常";
-    }else if(d.want_connected){
-      pConn.className = "pill";
-      pConnTxt.textContent = "搜索设备中...";
-      document.getElementById("pillPwr").textContent = "5V: --";
-      document.getElementById("pillPwr").className = "pill";
-      document.getElementById("stLeft").textContent = (d.update && d.update.running) ? "固件更新中..." : "正在自动识别设备...";
-    }else{
-      pConn.className = "pill";
-      pConnTxt.textContent = "未连接";
-      document.getElementById("pillPwr").textContent = "5V: --";
-      document.getElementById("pillPwr").className = "pill";
-      document.getElementById("stLeft").textContent = (d.update && d.update.running) ? "固件更新中..." : "未连接";
+    updateConnectionChrome();
+
+    /* Initial scan completed with NO hardware -> pop PWM21 error modal once */
+    if(state.initialScanDone && !state.connected && !state.noHwShown && !(d.update && d.update.running)){
+      state.noHwShown = true;
+      openModal("noHwModal");
     }
 
-    if(d.snapshot){
-      const s = d.snapshot;
-      state.lastSnap = s;
-      document.getElementById("pillPwr").textContent = `5V: ${s.power.vbat_mv} mV`;
-      document.getElementById("pillPwr").className = "pill " + (s.power.vbat_mv>=4400?"ok":"warn");
-      document.getElementById("setupPowerNote").textContent = s.head_pwr ? "读数头供电：已开启" : "读数头供电：已关闭";
+    if(state.connected){
+      closeModal("noHwModal");
+      if(d.snapshot){
+        const s = d.snapshot;
+        state.lastSnap = s;
+        document.getElementById("pillPwr").textContent = `5V: ${s.power.vbat_mv} mV`;
+        document.getElementById("pillPwr").className = "pill " + (s.power.vbat_mv>=4400?"ok":"warn");
+        document.getElementById("setupPowerNote").textContent = s.head_pwr ? tr("pwrOn") : tr("pwrOff");
 
-      if(s.sync_seq !== state.lastSyncSeq){
-        state.lastSyncSeq = s.sync_seq;
-        state.debugEntered = s.debug_entered;
-        state.acquiring = s.acquiring;
-        state.workMode = s.work_mode;
-        state.interp1vpp = s.interp_1vpp;
-        state.interpTtl = s.interp_ttl;
-        state.pitchNm = s.pitch_nm;
-        renderPresets();
-        applyPageVisibility();
+        if(s.sync_seq !== state.lastSyncSeq){
+          state.lastSyncSeq = s.sync_seq;
+          state.debugEntered = s.debug_entered;
+          state.acquiring = s.acquiring;
+          state.workMode = s.work_mode;
+          /* Always keep fixed 2048 subdivision for 1Vpp */
+          state.interp1vpp = FIXED_1VPP_INTERP;
+          state.interpTtl = s.interp_ttl;
+          state.pitchNm = s.pitch_nm;
+          renderPresets();
+          if(state.activeView === "debug" && !state.debugEntered){
+            navigate("setup");
+          } else {
+            applyPageVisibility();
+          }
+        }
+
+        if(!state.autoRoutedOnConnect){
+          state.autoRoutedOnConnect = true;
+          navigate(s.debug_entered ? "debug" : "setup");
+        }
+
+        updateTelemetry(s);
+        document.getElementById("stLeft").textContent = `${d.port} | ${s.acquiring?"RUN":"IDLE"}`;
+      } else if(!wasConnected && !state.autoRoutedOnConnect){
+        state.autoRoutedOnConnect = true;
+        navigate("setup");
       }
-      updateTelemetry(s);
-      document.getElementById("stLeft").textContent = `${d.port} | ${s.acquiring?"RUN":"IDLE"}`;
+    } else {
+      state.lastSnap = null;
+      state.autoRoutedOnConnect = false;
+      if(wasConnected){
+        state.debugEntered = false;
+        state.acquiring = false;
+        state.captureActive = false;
+        if(state.activeView === "setup" || state.activeView === "debug"){
+          navigate("hw");
+        } else {
+          applyPageVisibility();
+        }
+      }
     }
+
+    if(!state.hwScanBusy) renderHwTable();
 
     if(d.points && d.points.length){
       const now = performance.now();
@@ -1237,7 +1872,7 @@ async function pollLoop(){
 }
 
 function animLoop(){
-  if(state.debugEntered){
+  if(state.connected && state.debugEntered && state.activeView === "debug"){
     drawLissajous();
     drawStrip();
     if(!state.lastSnap) renderAtsBars(null);
@@ -1253,7 +1888,7 @@ function verifyPin(){
   if(document.getElementById("pinInput").value === "8848"){
     closeModal("pinModal"); openModal("p2Modal"); sendP2("QUERY");
   }else{
-    document.getElementById("pinErr").textContent = "密码错误";
+    document.getElementById("pinErr").textContent = tr("pinWrong");
   }
 }
 function renderP2State(p2){
@@ -1275,14 +1910,14 @@ async function sendP2(action){
   try{
     const r = await api("/api/stc_p2",{method:"POST",body:JSON.stringify({action, mask:state.p2Mask})});
     renderP2State(r.data);
-  }catch(e){ alert("操作失败: "+e.message); }
+  }catch(e){ alert(tr("alertOpFail") + e.message); }
 }
 
 window.addEventListener("beforeunload", ()=>{
   try { navigator.sendBeacon("/api/shutdown", "{}"); } catch(e) {}
 });
 
-renderPresets();
+applyLanguage();
 applyPageVisibility();
 pollLoop();
 requestAnimationFrame(animLoop);

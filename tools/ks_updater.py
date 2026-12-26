@@ -613,6 +613,29 @@ def find_candidate_com_ports():
     return vid_ports, fallback_ports
 
 
+def get_com_port_serial_map() -> dict:
+    """Map active STM32 USB CDC PortName (e.g. 'COM22') to USB serial string."""
+    serial_map = {}
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Enum\USB\VID_0483&PID_5740") as root:
+            i = 0
+            while True:
+                try:
+                    inst = winreg.EnumKey(root, i)
+                    i += 1
+                    try:
+                        with winreg.OpenKey(root, inst + r"\Device Parameters") as dp:
+                            pn, _ = winreg.QueryValueEx(dp, "PortName")
+                            serial_map[str(pn)] = str(inst)
+                    except OSError:
+                        pass
+                except OSError:
+                    break
+    except OSError:
+        pass
+    return serial_map
+
+
 def wait_for_port_mode(port: str, want_mode: int, timeout_s: float = 12.0,
                        need_esp_online: bool = False):
     deadline = time.time() + timeout_s
