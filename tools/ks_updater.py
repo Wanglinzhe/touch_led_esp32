@@ -23,9 +23,11 @@ import ctypes.wintypes as wt
 import hashlib
 import json
 import os
+import re
 import struct
 import sys
 import time
+import winreg
 import zipfile
 import zlib
 from pathlib import Path
@@ -546,28 +548,108 @@ class KsSecureSession:
         }
 
 
+def _com_port_num(port: str) -> int:
+    m = re.search(r"(\d+)$", port)
+    return int(m.group(1)) if m else 999
+
+
+def find_candidate_com_ports():
+    """Return (tier1_vid_pid_ports, tier2_all_other_ports) for active COM ports.
+
+    Discovers the KS Photonics debug box strictly via upper/lower-board
+    encrypted protocol handshake — never assumes a fixed COM port number.
+    Tier 1 prioritizes active STM32 USB CDC (VID_0483&PID_5740) ports for fast
+    connect; Tier 2 covers all other active non-Bluetooth serial ports (any
+    driver such as USBSER, VCP, Silabser, etc.).
+    """
+    active = {}
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DEVICEMAP\SERIALCOMM") as key:
+            i = 0
+            while True:
+                try:
+                    name, val, _ = winreg.EnumValue(key, i)
+                    active[str(val)] = str(name)
+                    i += 1
+                except OSError:
+                    break
+    except OSError:
+        return [], []
+
+    vid_ports = []
+    seen = set()
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Enum\USB\VID_0483&PID_5740") as root:
+            i = 0
+            while True:
+                try:
+                    inst = winreg.EnumKey(root, i)
+                    i += 1
+                    try:
+                        with winreg.OpenKey(root, inst + r"\Device Parameters") as dp:
+                            pn, _ = winreg.QueryValueEx(dp, "PortName")
+                            pn = str(pn)
+                            if pn in active and pn not in seen:
+                                vid_ports.append(pn)
+                                seen.add(pn)
+                    except OSError:
+                        pass
+                except OSError:
+                    break
+    except OSError:
+        pass
+
+    def _fallback_rank(p: str):
+        dev_u = active.get(p, "").upper()
+        is_usb = 0 if ("USBSER" in dev_u or "VCP" in dev_u) else 1
+        return (is_usb, _com_port_num(p))
+
+    fallback_ports = [
+        p for p, dev in active.items()
+        if p not in seen and "BTHMODEM" not in dev.upper()
+    ]
+    vid_ports.sort(key=_com_port_num)
+    fallback_ports.sort(key=_fallback_rank)
+    return vid_ports, fallback_ports
+
+
 def wait_for_port_mode(port: str, want_mode: int, timeout_s: float = 12.0,
                        need_esp_online: bool = False):
     deadline = time.time() + timeout_s
     last_err = None
     while time.time() < deadline:
-        try:
-            with WinSerial(port) as ser:
-                sess = KsSecureSession(ser)
-                sess.handshake(timeout_s=0.8)
-                info = sess.ping(timeout_s=0.8)
-                if info["mode"] == want_mode:
-                    if not need_esp_online or info["esp_online"] == 1:
-                        if want_mode == 1:
-                            try:
-                                info["esp_status"] = sess.esp_status(timeout_s=0.8)
-                            except Exception:
-                                pass
-                        return info
-        except Exception as e:
-            last_err = e
+        tier1, tier2 = find_candidate_com_ports()
+        ordered = []
+        seen = set()
+        if port:
+            ordered.append(port)
+            seen.add(port)
+        for p in tier1 + tier2:
+            if p not in seen:
+                ordered.append(p)
+                seen.add(p)
+
+        for cand in ordered:
+            if time.time() >= deadline:
+                break
+            try:
+                with WinSerial(cand) as ser:
+                    sess = KsSecureSession(ser)
+                    sess.handshake(timeout_s=0.45)
+                    info = sess.ping(timeout_s=0.45)
+                    if info["mode"] == want_mode:
+                        if not need_esp_online or info["esp_online"] == 1:
+                            if want_mode == 1:
+                                try:
+                                    info["esp_status"] = sess.esp_status(timeout_s=0.8)
+                                except Exception:
+                                    pass
+                            info["port"] = cand
+                            return info
+            except Exception as e:
+                last_err = e
         time.sleep(0.25)
-    raise TimeoutError(f"Timed out waiting for mode={want_mode} (esp={need_esp_online}) on {port} (last: {last_err})")
+    raise TimeoutError(f"Timed out waiting for mode={want_mode} (esp={need_esp_online}) (last_port={port}, last: {last_err})")
 
 
 # ---------------------------------------------------------------------------
@@ -594,10 +676,11 @@ def do_flash_stm32(port: str, app_bytes: bytes, fw_ver: int):
 
     time.sleep(0.9)
     bl_info = wait_for_port_mode(port, want_mode=0, timeout_s=12.0)
-    print(f"[STM32] Bootloader ready (encrypted): fw=0x{bl_info['stm_fw']:02X} max_chunk={bl_info['max_chunk']}B")
+    bl_port = bl_info.get("port", port)
+    print(f"[STM32] Bootloader ready on {bl_port} (encrypted): fw=0x{bl_info['stm_fw']:02X} max_chunk={bl_info['max_chunk']}B")
     chunk_sz = min(KS_MAX_CHUNK, bl_info["max_chunk"]) & ~7
 
-    with WinSerial(port) as ser:
+    with WinSerial(bl_port) as ser:
         sess = KsSecureSession(ser)
         hi = sess.handshake()
         print(f"[STM32] BL session established (salt=0x{hi['salt']:08X}). Erasing metadata & app pages...")
@@ -631,9 +714,9 @@ def do_flash_stm32(port: str, app_bytes: bytes, fw_ver: int):
         print(f"[STM32] COMMIT OK (device CRC32=0x{calc_crc:08X}), rebooting into APP...")
 
     time.sleep(0.9)
-    app_info = wait_for_port_mode(port, want_mode=1, timeout_s=12.0)
+    app_info = wait_for_port_mode(bl_port, want_mode=1, timeout_s=12.0)
     elapsed = time.time() - t_start
-    print(f"[STM32] SUCCESS in {elapsed:.2f}s! mode={app_info['mode_name']} fw=0x{app_info['stm_fw']:02X} "
+    print(f"[STM32] SUCCESS on {app_info.get('port', bl_port)} in {elapsed:.2f}s! mode={app_info['mode_name']} fw=0x{app_info['stm_fw']:02X} "
           f"esp_online={app_info['esp_online']}")
     return app_info
 

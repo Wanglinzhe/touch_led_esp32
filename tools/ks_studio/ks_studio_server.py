@@ -21,7 +21,6 @@ import tempfile
 import threading
 import time
 import urllib.request
-import winreg
 import zipfile
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -109,63 +108,10 @@ def touch_client():
         CLIENT_STATE["shutdown_at"] = 0.0
 
 
-def _com_num(port: str) -> int:
-    m = re.search(r"(\d+)$", port)
-    return int(m.group(1)) if m else 999
-
-
-def find_candidate_com_ports():
-    """Return (tier1_vid_pid_ports, tier2_usbser_fallback_ports) currently active."""
-    active = {}
-    try:
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DEVICEMAP\SERIALCOMM") as key:
-            i = 0
-            while True:
-                try:
-                    name, val, _ = winreg.EnumValue(key, i)
-                    active[str(val)] = str(name)
-                    i += 1
-                except OSError:
-                    break
-    except OSError:
-        return [], []
-
-    vid_ports = []
-    seen = set()
-    try:
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Enum\USB\VID_0483&PID_5740") as root:
-            i = 0
-            while True:
-                try:
-                    inst = winreg.EnumKey(root, i)
-                    i += 1
-                    try:
-                        with winreg.OpenKey(root, inst + r"\Device Parameters") as dp:
-                            pn, _ = winreg.QueryValueEx(dp, "PortName")
-                            pn = str(pn)
-                            if pn in active and pn not in seen:
-                                vid_ports.append(pn)
-                                seen.add(pn)
-                    except OSError:
-                        pass
-                except OSError:
-                    break
-    except OSError:
-        pass
-
-    fallback_ports = [
-        p for p, dev in active.items()
-        if p not in seen and "USBSER" in dev.upper()
-    ]
-    vid_ports.sort(key=_com_num)
-    fallback_ports.sort(key=_com_num)
-    return vid_ports, fallback_ports
-
-
 def list_com_ports():
-    tier1, tier2 = find_candidate_com_ports()
+    tier1, tier2 = ku.find_candidate_com_ports()
     ports = [{"port": p, "dev": "VID_0483&PID_5740"} for p in tier1]
-    ports.extend({"port": p, "dev": "USBSER"} for p in tier2)
+    ports.extend({"port": p, "dev": "OTHER"} for p in tier2)
     return ports
 
 
@@ -635,7 +581,7 @@ class DeviceManager:
                 if not auto_mode and last_port:
                     probes = [(last_port, 0.8)]
                 else:
-                    tier1, tier2 = find_candidate_com_ports()
+                    tier1, tier2 = ku.find_candidate_com_ports()
                     if last_port in tier1:
                         tier1.remove(last_port)
                         tier1.insert(0, last_port)
