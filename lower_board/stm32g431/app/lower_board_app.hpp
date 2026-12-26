@@ -36,7 +36,7 @@ namespace grating::lower {
  */
 class LowerBoardApp {
 public:
-    static constexpr uint8_t  kFwVersion       = 0x2CU; /* v2.12: headless sliding FIFO for no-ESP32 boxes */
+    static constexpr uint8_t  kFwVersion       = 0x2DU; /* v2.13: bidirectional ZH/EN language sync flag */
     static constexpr size_t   kHilbert1VppLen  = HilbertPhaseEstimator::k1VppN;
     static constexpr size_t   kStcWinMs        = 20U;
     static constexpr size_t   kTtlVelWinMs     = 20U;
@@ -113,6 +113,7 @@ public:
     size_t pcPeekPoints(uint32_t &cursor, uint8_t *dst, size_t cap, size_t max_recs = 48U) const;
     bool pcApplyUiControl(uint8_t cmd_kind, uint8_t work_mode,
                           uint16_t interp_1vpp, uint16_t interp_ttl, uint16_t pitch_nm,
+                          uint8_t lang_opt,
                           uint16_t &out_sync_seq, uint8_t &out_ui_flags,
                           uint8_t &out_head_pwr, uint8_t &out_ctrl);
     void pcHandleStcP2(uint8_t cmd_flags, uint8_t mask, uint8_t out_resp[7]);

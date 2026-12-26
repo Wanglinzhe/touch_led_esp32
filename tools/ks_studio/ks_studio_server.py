@@ -46,6 +46,7 @@ KS_UI_CMD_ZERO_POS = 4
 KS_UI_CMD_RST_AMP = 5
 KS_UI_CMD_EXIT_DEBUG = 6
 KS_UI_CMD_SELECT_SETUP = 7
+KS_UI_CMD_SET_LANG = 8
 
 UI_CMD_MAP = {
     "ENTER_DEBUG": KS_UI_CMD_APPLY_CONFIG,
@@ -56,12 +57,14 @@ UI_CMD_MAP = {
     "RST_AMP": KS_UI_CMD_RST_AMP,
     "EXIT_DEBUG": KS_UI_CMD_EXIT_DEBUG,
     "SELECT_SETUP": KS_UI_CMD_SELECT_SETUP,
+    "SET_LANG": KS_UI_CMD_SET_LANG,
 }
 
 LOWER_MODE_TTL = 1 << 0
 LOWER_MODE_CAL_OUT_EN = 1 << 1
 LOWER_UI_FLAG_DEBUG = 1 << 0
 LOWER_UI_FLAG_ACQ = 1 << 1
+LOWER_UI_FLAG_LANG_ZH = 1 << 2
 
 LOWER_STC_P2_CMD_QUERY = 1
 LOWER_STC_P2_CMD_APPLY = 2
@@ -144,6 +147,7 @@ def parse_live_snapshot(pl: bytes) -> dict:
         "ui_flags": ui_flags,
         "debug_entered": bool(ui_flags & LOWER_UI_FLAG_DEBUG),
         "acquiring": bool((ui_flags & LOWER_UI_FLAG_DEBUG) and (ui_flags & LOWER_UI_FLAG_ACQ)),
+        "lang_zh": bool(ui_flags & LOWER_UI_FLAG_LANG_ZH),
         "work_mode": work_mode,
         "is_ttl": bool(work_mode & LOWER_MODE_TTL),
         "cal_out": bool(work_mode & LOWER_MODE_CAL_OUT_EN),
@@ -289,7 +293,7 @@ class DeviceManager:
             res_box = {}
             with self.lock:
                 if self.connected and not self.upd_running:
-                    self.cmd_queue.append(("UI", (KS_UI_CMD_EXIT_DEBUG, wm, 2048, nt, pm), evt, res_box))
+                    self.cmd_queue.append(("UI", (KS_UI_CMD_EXIT_DEBUG, wm, 2048, nt, pm, 0), evt, res_box))
             evt.wait(timeout=timeout_s)
 
     def close(self):
@@ -560,16 +564,17 @@ class DeviceManager:
         return {"ok": True}
 
     def enqueue_ui(self, cmd_name: str, work_mode: int, interp_1vpp: int,
-                   interp_ttl: int, pitch_nm: int):
+                   interp_ttl: int, pitch_nm: int, lang_zh=None):
         cmd_id = UI_CMD_MAP.get(cmd_name.upper())
         if cmd_id is None:
             raise ValueError(f"Unknown UI cmd: {cmd_name}")
+        lang_opt = 0 if lang_zh is None else (2 | (1 if lang_zh else 0))
         evt = threading.Event()
         res_box = {}
         with self.lock:
             if not self.connected or self.upd_running:
                 raise RuntimeError("设备未连接或正在更新固件")
-            self.cmd_queue.append(("UI", (cmd_id, work_mode, interp_1vpp, interp_ttl, pitch_nm), evt, res_box))
+            self.cmd_queue.append(("UI", (cmd_id, work_mode, interp_1vpp, interp_ttl, pitch_nm, lang_opt), evt, res_box))
         if not evt.wait(timeout=3.0):
             raise TimeoutError("操作超时，请重试")
         if "err" in res_box:
@@ -631,6 +636,7 @@ class DeviceManager:
                 "initial_scan_done": self.initial_scan_done,
                 "port": self.port,
                 "serial": self.serial_no,
+                "stm_fw": int(self.info.get("stm_fw", 0)) if self.connected else 0,
                 "devices": [
                     {**d, "connected": bool(self.connected and d.get("port") == self.port)}
                     for d in self.discovered_devices
@@ -777,8 +783,8 @@ class DeviceManager:
                     kind, args, evt, res_box = item
                     try:
                         if kind == "UI":
-                            cid, wm, n1, nt, pm = args
-                            pl = struct.pack("<BBHHH", cid, wm & 0xFF, n1, nt, pm)
+                            cid, wm, n1, nt, pm, lang_opt = args
+                            pl = struct.pack("<BBHHHB", cid, wm & 0xFF, n1, nt, pm, lang_opt & 0xFF)
                             r = self.sess.xfer_enc(KS_CMD_UI_CONTROL, pl, timeout_s=1.5)
                             if not r or r[0] != 0:
                                 res_box["err"] = "设备拒绝了当前操作"

@@ -79,6 +79,7 @@ extern "C" {
 #define KS_UI_CMD_RST_AMP       5U  /* Reset Lissajous amp stats */
 #define KS_UI_CMD_EXIT_DEBUG    6U  /* Return to Setup, stop acq & cut DB15 head power */
 #define KS_UI_CMD_SELECT_SETUP  7U  /* Sync Setup mode/subdivision/CalOut without entering Debug */
+#define KS_UI_CMD_SET_LANG      8U  /* Sync UI language without changing mode/power/acq */
 
 #define KS_CMD_SEC_ENVELOPE     0x7FU
 

@@ -78,6 +78,7 @@
 
 #define LOWER_UI_FLAG_DEBUG_ENTERED (1U << 0)
 #define LOWER_UI_FLAG_ACQUIRING     (1U << 1)
+#define LOWER_UI_FLAG_LANG_ZH       (1U << 2)
 
 #define LOWER_UI_ACT_NONE           0U
 #define LOWER_UI_ACT_ZERO_POS       1U

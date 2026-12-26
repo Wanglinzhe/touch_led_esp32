@@ -687,12 +687,14 @@ int main() {
                                                 const uint16_t n1 = ks_rd_u16_le(&ipl[2]);
                                                 const uint16_t nt = ks_rd_u16_le(&ipl[4]);
                                                 const uint16_t pm = ks_rd_u16_le(&ipl[6]);
+                                                const uint8_t lang_opt = (iplen >= 9U) ? ipl[8] : 0U;
                                                 uint16_t out_seq = 0U;
                                                 uint8_t out_flags = 0U, out_pwr = 0U, out_ctrl = 0U;
                                                 bool ok = false;
                                                 {
                                                     IrqGuard lock;
                                                     ok = app.pcApplyUiControl(ckind, wm, n1, nt, pm,
+                                                                              lang_opt,
                                                                               out_seq, out_flags,
                                                                               out_pwr, out_ctrl);
                                                     if (ok && (ckind == KS_UI_CMD_START_ACQ)) {

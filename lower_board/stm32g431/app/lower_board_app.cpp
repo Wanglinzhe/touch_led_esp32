@@ -90,6 +90,7 @@ void LowerBoardApp::setDefaults() {
     stc_p2_staged_     = false;
     std::memset(&ui_sync_, 0, sizeof(ui_sync_));
     ui_sync_.origin      = LOWER_UI_ORIGIN_NONE;
+    ui_sync_.ui_flags    = LOWER_UI_FLAG_LANG_ZH;
     ui_sync_.work_mode   = work_mode_;
     ui_sync_.interp_1vpp = LOWER_INTERP_1VPP_DEFAULT;
     ui_sync_.interp_ttl  = LOWER_INTERP_TTL_DEFAULT;
@@ -1683,12 +1684,15 @@ size_t LowerBoardApp::pcPeekPoints(uint32_t &cursor, uint8_t *dst, size_t cap,
 
 bool LowerBoardApp::pcApplyUiControl(uint8_t cmd_kind, uint8_t work_mode,
                                      uint16_t interp_1vpp, uint16_t interp_ttl,
-                                     uint16_t pitch_nm,
+                                     uint16_t pitch_nm, uint8_t lang_opt,
                                      uint16_t &out_sync_seq, uint8_t &out_ui_flags,
                                      uint8_t &out_head_pwr, uint8_t &out_ctrl) {
     if (esp_ota_stm_state_ != LOWER_ESP_OTA_STM_IDLE) {
         return false;
     }
+    const uint8_t lang_bit = ((lang_opt & 0x02U) != 0U)
+        ? (((lang_opt & 0x01U) != 0U) ? LOWER_UI_FLAG_LANG_ZH : 0U)
+        : static_cast<uint8_t>(ui_sync_.ui_flags & LOWER_UI_FLAG_LANG_ZH);
     const uint8_t wm = work_mode & LOWER_MODE_PERSIST_MASK;
     const uint16_t n1 = (interp_1vpp < LOWER_INTERP_1VPP_MIN) ? LOWER_INTERP_1VPP_MIN
                       : (interp_1vpp > LOWER_INTERP_1VPP_MAX) ? LOWER_INTERP_1VPP_MAX
@@ -1714,6 +1718,11 @@ bool LowerBoardApp::pcApplyUiControl(uint8_t cmd_kind, uint8_t work_mode,
         if ((ctrl_ & LOWER_CTRL_RUN) == 0U) {
             applyCfgLocked();
         }
+        ui_sync_.ui_flags = static_cast<uint8_t>((ui_sync_.ui_flags & ~LOWER_UI_FLAG_LANG_ZH) | lang_bit);
+        break;
+    case 8U: /* KS_UI_CMD_SET_LANG */
+        ui_sync_.ui_flags = static_cast<uint8_t>((ui_sync_.ui_flags & ~LOWER_UI_FLAG_LANG_ZH) | lang_bit);
+        ui_sync_.action_cmd = LOWER_UI_ACT_NONE;
         break;
     case 1U: /* KS_UI_CMD_APPLY_CONFIG (Enter/Update Debug) */
         writeCtrl(0U);
@@ -1722,7 +1731,7 @@ bool LowerBoardApp::pcApplyUiControl(uint8_t cmd_kind, uint8_t work_mode,
         ocp_fault_cnt_ = 0U;
         ocp_tripped_ = false;
         pwr_dirty_ = true;
-        ui_sync_.ui_flags = LOWER_UI_FLAG_DEBUG_ENTERED;
+        ui_sync_.ui_flags = static_cast<uint8_t>(LOWER_UI_FLAG_DEBUG_ENTERED | lang_bit);
         ui_sync_.action_cmd = LOWER_UI_ACT_NONE;
         break;
     case 2U: /* KS_UI_CMD_START_ACQ */
@@ -1733,12 +1742,12 @@ bool LowerBoardApp::pcApplyUiControl(uint8_t cmd_kind, uint8_t work_mode,
         ocp_tripped_ = false;
         pwr_dirty_ = true;
         writeCtrl(LOWER_CTRL_RUN | LOWER_CTRL_FIFO_CLEAR);
-        ui_sync_.ui_flags = LOWER_UI_FLAG_DEBUG_ENTERED | LOWER_UI_FLAG_ACQUIRING;
+        ui_sync_.ui_flags = static_cast<uint8_t>(LOWER_UI_FLAG_DEBUG_ENTERED | LOWER_UI_FLAG_ACQUIRING | lang_bit);
         ui_sync_.action_cmd = LOWER_UI_ACT_NONE;
         break;
     case 3U: /* KS_UI_CMD_STOP_ACQ */
         writeCtrl(0U);
-        ui_sync_.ui_flags = static_cast<uint8_t>(ui_sync_.ui_flags & ~LOWER_UI_FLAG_ACQUIRING);
+        ui_sync_.ui_flags = static_cast<uint8_t>((ui_sync_.ui_flags & ~LOWER_UI_FLAG_ACQUIRING & ~LOWER_UI_FLAG_LANG_ZH) | lang_bit);
         ui_sync_.action_cmd = LOWER_UI_ACT_NONE;
         break;
     case 4U: /* KS_UI_CMD_ZERO_POS */
@@ -1760,7 +1769,7 @@ bool LowerBoardApp::pcApplyUiControl(uint8_t cmd_kind, uint8_t work_mode,
         ocp_fault_cnt_ = 0U;
         ocp_tripped_ = false;
         pwr_dirty_ = true;
-        ui_sync_.ui_flags = 0U;
+        ui_sync_.ui_flags = lang_bit;
         ui_sync_.action_cmd = LOWER_UI_ACT_NONE;
         break;
     default:

@@ -165,6 +165,13 @@ I18N = {
         "upd_no_close": "固件更新正在进行中，请等待完成后再关闭窗口。",
         "conn_fail": "连接失败：",
         "op_fail": "操作失败：",
+        "tb_setup": "< 返回设置",
+        "tb_start": "开始",
+        "tb_stop": "停止",
+        "tb_zero": "清零",
+        "tb_rst": "重置幅值",
+        "tb_cap": "截取 5s",
+        "tb_clr": "清除",
     },
     "en": {
         "title": "KS Photonics Studio",
@@ -248,6 +255,13 @@ I18N = {
         "upd_no_close": "Firmware update is in progress. Please wait until it finishes.",
         "conn_fail": "Connection failed: ",
         "op_fail": "Operation failed: ",
+        "tb_setup": "< Setup",
+        "tb_start": "Start",
+        "tb_stop": "Stop",
+        "tb_zero": "Zero",
+        "tb_rst": "Rst Amp",
+        "tb_cap": "Capture 5s",
+        "tb_clr": "Clear",
     },
 }
 
@@ -307,6 +321,8 @@ class KsStudioApp:
         self.selected_port = ""
         self.devices = []
         self.last_sync_seq = -1
+        self.lang_synced_on_connect = False
+        self.last_stm_fw = 0
         self.last_snap = None
         self.last_port = ""
         self.p2_mask = 0x0D
@@ -761,6 +777,14 @@ class KsStudioApp:
         self.lbl_cal_desc.configure(text=self.tr("cal_desc"))
         self.btn_enter_dbg.configure(text=self.tr("btn_enter"))
         self.lbl_st_right.configure(text=self.tr("st_right"))
+        self.tb_setup.configure(text=self.tr("tb_setup"))
+        self.tb_start.configure(text=self.tr("tb_start"))
+        self.tb_stop.configure(text=self.tr("tb_stop"))
+        self.tb_zero.configure(text=self.tr("tb_zero"))
+        self.tb_rst.configure(text=self.tr("tb_rst"))
+        if not self.capture_active:
+            self.tb_cap.configure(text=self.tr("tb_cap"))
+        self.tb_clr.configure(text=self.tr("tb_clr"))
 
         self.render_hw_table()
         self.render_presets()
@@ -770,6 +794,17 @@ class KsStudioApp:
         self.lang = "en" if lang == "en" else "zh"
         save_lang_pref(self.lang)
         self.apply_language()
+        if self.connected and self.last_stm_fw >= 0x2D:
+            lang_zh = (self.lang == "zh")
+            wm, nt, pm = self.work_mode, self.interp_ttl, self.pitch_nm
+
+            def _sync_lang():
+                try:
+                    self.mgr.enqueue_ui("SET_LANG", wm, FIXED_1VPP_INTERP, nt, pm, lang_zh=lang_zh)
+                except Exception:
+                    pass
+
+            threading.Thread(target=_sync_lang, daemon=True).start()
 
     def set_sidebar_collapsed(self, collapsed: bool):
         self.sb_collapsed = bool(collapsed)
@@ -958,6 +993,7 @@ class KsStudioApp:
         self.last_dot_ts = 0.0
         self.connected = True
         self.auto_routed = False
+        self.lang_synced_on_connect = False
         self._close_no_hw_modal()
         self.navigate("debug" if self.debug_entered else "setup")
 
@@ -970,6 +1006,8 @@ class KsStudioApp:
         self.acquiring = False
         self.capture_active = False
         self.auto_routed = False
+        self.lang_synced_on_connect = False
+        self.last_stm_fw = 0
         self.devices = [{**d, "connected": False} for d in self.devices]
         self.update_conn_chrome()
         self.render_hw_table()
@@ -1040,7 +1078,8 @@ class KsStudioApp:
         if not self.connected:
             return
         try:
-            self.mgr.enqueue_ui(cmd, self.work_mode, FIXED_1VPP_INTERP, self.interp_ttl, self.pitch_nm)
+            self.mgr.enqueue_ui(cmd, self.work_mode, FIXED_1VPP_INTERP, self.interp_ttl, self.pitch_nm,
+                                lang_zh=(self.lang == "zh"))
             if cmd == "ENTER_DEBUG":
                 self.debug_entered = True
                 self.dots.clear()
@@ -1077,7 +1116,7 @@ class KsStudioApp:
         self.captured_dots.clear()
         self.capture_active = False
         self.last_dot_ts = 0.0
-        self.tb_cap.configure(text="Capture 5s")
+        self.tb_cap.configure(text=self.tr("tb_cap"))
 
     def on_capture_5s(self):
         if not self.acquiring:
@@ -1110,6 +1149,7 @@ class KsStudioApp:
 
         if self.connected:
             self._close_no_hw_modal()
+            self.last_stm_fw = int(st.get("stm_fw", 0))
             snap = st.get("snapshot")
             if snap:
                 self.last_snap = snap
@@ -1120,6 +1160,20 @@ class KsStudioApp:
                 self.lbl_pill_pwr.configure(bg=p_bg, fg=p_fg, text=f"5V: {vbat} mV")
                 self.lbl_setup_pwr.configure(text=self.tr("pwr_on") if snap["head_pwr"] else self.tr("pwr_off"))
 
+                if not self.lang_synced_on_connect:
+                    self.lang_synced_on_connect = True
+                    want_zh = (self.lang == "zh")
+                    if self.last_stm_fw >= 0x2D and bool(snap.get("lang_zh", True)) != want_zh:
+                        wm0, nt0, pm0 = self.work_mode, self.interp_ttl, self.pitch_nm
+
+                        def _init_lang_push():
+                            try:
+                                self.mgr.enqueue_ui("SET_LANG", wm0, FIXED_1VPP_INTERP, nt0, pm0, lang_zh=want_zh)
+                            except Exception:
+                                pass
+
+                        threading.Thread(target=_init_lang_push, daemon=True).start()
+
                 if snap["sync_seq"] != self.last_sync_seq:
                     self.last_sync_seq = snap["sync_seq"]
                     self.debug_entered = snap["debug_entered"]
@@ -1127,6 +1181,12 @@ class KsStudioApp:
                     self.work_mode = snap["work_mode"]
                     self.interp_ttl = snap["interp_ttl"]
                     self.pitch_nm = snap["pitch_nm"]
+                    if snap.get("origin") == 1 and self.last_stm_fw >= 0x2D:
+                        remote_lang = "zh" if snap.get("lang_zh", True) else "en"
+                        if remote_lang != self.lang:
+                            self.lang = remote_lang
+                            save_lang_pref(self.lang)
+                            self.apply_language()
                     self.render_presets()
                     if self.active_view == "debug" and not self.debug_entered:
                         self.navigate("setup")
@@ -1145,6 +1205,8 @@ class KsStudioApp:
         else:
             self.last_snap = None
             self.auto_routed = False
+            self.lang_synced_on_connect = False
+            self.last_stm_fw = 0
             if was_conn:
                 self.debug_entered = False
                 self.acquiring = False
