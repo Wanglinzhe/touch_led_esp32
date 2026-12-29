@@ -188,6 +188,8 @@ void printStat(const InterpEngine &engine, const Stm32InterpHal &hal) {
     b.str(" dir="); b.u32(cfg.invert_dir);
     b.str(" lpf="); b.u32(cfg.lpf_shift);
     b.str(" pwr="); b.str(hal.isHeadPowerOn() ? "ON" : "OFF");
+    b.str(" en_j1="); b.u32(((PIN_PWR_J1_PORT->ODR & PIN_PWR_J1_EN) != 0U) ? 1U : 0U);
+    b.str(" en_j3="); b.u32(((PIN_PWR_J3_PORT->ODR & PIN_PWR_J3_EN) != 0U) ? 1U : 0U);
     b.str(" v5_mv="); b.u32(t.v5_mv);
     b.str("\r\n");
 
@@ -366,6 +368,8 @@ int main() {
 
     /* Power on J1 (1Vpp input) and J3 (TTL diff output); J2 stays OFF */
     hal.setHeadPower(true);
+    HAL_Delay(25U);
+    hal.feedWatchdog();
     hal.startOutputTimer(true);
     hal.startAdc(true);
 

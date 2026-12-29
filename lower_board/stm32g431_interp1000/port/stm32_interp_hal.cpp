@@ -382,10 +382,38 @@ void Stm32InterpHal::pollUsb() {
 }
 
 void Stm32InterpHal::setHeadPower(bool enable) {
+    GPIO_InitTypeDef g{};
+    if (!enable) {
+        /* Isolate J1 UART pins FIRST to prevent ESD back-powering through R37/R38 */
+        g.Mode  = GPIO_MODE_INPUT;
+        g.Pull  = GPIO_PULLDOWN;
+        g.Speed = GPIO_SPEED_FREQ_LOW;
+        g.Pin   = PIN_J1_UART_TX;
+        HAL_GPIO_Init(PIN_J1_UART_PORT, &g);
+
+        HAL_GPIO_WritePin(PIN_J1_UART_PORT, PIN_J1_UART_RX, GPIO_PIN_RESET);
+        g.Mode = GPIO_MODE_OUTPUT_OD;
+        g.Pull = GPIO_NOPULL;
+        g.Pin  = PIN_J1_UART_RX;
+        HAL_GPIO_Init(PIN_J1_UART_PORT, &g);
+
+        HAL_GPIO_WritePin(PIN_PWR_J1_PORT, PIN_PWR_J1_EN, GPIO_PIN_RESET);
+        HAL_GPIO_WritePin(PIN_PWR_J2_PORT, PIN_PWR_J2_EN, GPIO_PIN_RESET);
+        HAL_GPIO_WritePin(PIN_PWR_J3_PORT, PIN_PWR_J3_EN, GPIO_PIN_RESET);
+    } else {
+        /* Enable J1 (1Vpp) & J3 (TTL diff out) 5V switches; J2 stays OFF */
+        HAL_GPIO_WritePin(PIN_PWR_J1_PORT, PIN_PWR_J1_EN, GPIO_PIN_SET);
+        HAL_GPIO_WritePin(PIN_PWR_J2_PORT, PIN_PWR_J2_EN, GPIO_PIN_RESET);
+        HAL_GPIO_WritePin(PIN_PWR_J3_PORT, PIN_PWR_J3_EN, GPIO_PIN_SET);
+
+        /* Release PB6/PB7 to high-Z input so PB7 does not sink current via R38=100R */
+        g.Mode  = GPIO_MODE_INPUT;
+        g.Pull  = GPIO_NOPULL;
+        g.Speed = GPIO_SPEED_FREQ_LOW;
+        g.Pin   = PIN_J1_UART_TX | PIN_J1_UART_RX;
+        HAL_GPIO_Init(PIN_J1_UART_PORT, &g);
+    }
     head_pwr_on_ = enable;
-    HAL_GPIO_WritePin(PIN_PWR_J1_PORT, PIN_PWR_J1_EN, enable ? GPIO_PIN_SET : GPIO_PIN_RESET);
-    HAL_GPIO_WritePin(PIN_PWR_J2_PORT, PIN_PWR_J2_EN, GPIO_PIN_RESET);  /* J2 always OFF */
-    HAL_GPIO_WritePin(PIN_PWR_J3_PORT, PIN_PWR_J3_EN, enable ? GPIO_PIN_SET : GPIO_PIN_RESET);
 }
 
 bool Stm32InterpHal::isOcpFault() const {
