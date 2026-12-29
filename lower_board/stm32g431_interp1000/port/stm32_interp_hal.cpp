@@ -181,6 +181,22 @@ void Stm32InterpHal::initGpio() {
     HAL_GPIO_Init(PIN_J1_Z_PORT, &g);
     HAL_NVIC_SetPriority(EXTI0_IRQn, 1, 0);
     HAL_NVIC_EnableIRQ(EXTI0_IRQn);
+
+    /* J2 loopback receiver inputs: PA15 (TIM2_CH1), PB3 (TIM2_CH2), PB9 (TIM4_CH4) */
+    g.Mode      = GPIO_MODE_AF_PP;
+    g.Pull      = GPIO_NOPULL;
+    g.Speed     = GPIO_SPEED_FREQ_HIGH;
+    g.Alternate = GPIO_AF1_TIM2;
+    g.Pin       = PIN_J2_A;
+    HAL_GPIO_Init(PIN_J2_A_PORT, &g);
+    g.Pin       = PIN_J2_B;
+    HAL_GPIO_Init(PIN_J2_B_PORT, &g);
+
+    g.Pull      = GPIO_PULLUP;
+    g.Speed     = GPIO_SPEED_FREQ_VERY_HIGH;
+    g.Alternate = GPIO_AF2_TIM4;
+    g.Pin       = PIN_J2_Z;
+    HAL_GPIO_Init(PIN_J2_Z_PORT, &g);
 }
 
 void Stm32InterpHal::initCordic() {
@@ -313,10 +329,49 @@ void Stm32InterpHal::initAnalog() {
 }
 
 void Stm32InterpHal::initTimers() {
+    TIM_Encoder_InitTypeDef enc{};
     TIM_MasterConfigTypeDef master{};
 
+    __HAL_RCC_TIM2_CLK_ENABLE();
+    __HAL_RCC_TIM4_CLK_ENABLE();
     __HAL_RCC_TIM6_CLK_ENABLE();
     __HAL_RCC_TIM7_CLK_ENABLE();
+
+    /* TIM2: 32-bit x4 hardware encoder for J2 loopback (IC2 inverted on PCB U7 Ch2) */
+    htim2_.Instance           = TIM2;
+    htim2_.Init.Prescaler     = 0U;
+    htim2_.Init.CounterMode   = TIM_COUNTERMODE_UP;
+    htim2_.Init.Period        = 0xFFFFFFFFU;
+    htim2_.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+    enc.EncoderMode           = TIM_ENCODERMODE_TI12;
+    enc.IC1Polarity           = TIM_ICPOLARITY_RISING;
+    enc.IC1Selection          = TIM_ICSELECTION_DIRECTTI;
+    enc.IC1Prescaler          = TIM_ICPSC_DIV1;
+    enc.IC1Filter             = 4U;
+    enc.IC2Polarity           = TIM_ICPOLARITY_FALLING;
+    enc.IC2Selection          = TIM_ICSELECTION_DIRECTTI;
+    enc.IC2Prescaler          = TIM_ICPSC_DIV1;
+    enc.IC2Filter             = 4U;
+    if (HAL_TIM_Encoder_Init(&htim2_, &enc) != HAL_OK) {
+        enterSafeFaultState();
+    }
+    TIM2->CNT = 0U;
+    (void)HAL_TIM_Encoder_Start(&htim2_, TIM_CHANNEL_ALL);
+
+    /* TIM4_CH4 (PB9 AF2): hardware falling-edge capture for active-LOW J2 Z loopback */
+    TIM4->CR1   = 0U;
+    TIM4->DIER  = 0U;
+    TIM4->CCER  = 0U;
+    TIM4->PSC   = 0U;
+    TIM4->ARR   = 0xFFFFU;
+    TIM4->CCMR2 = TIM_CCMR2_CC4S_0 | (1U << TIM_CCMR2_IC4F_Pos);
+    TIM4->CCER  = TIM_CCER_CC4E | TIM_CCER_CC4P;
+    TIM4->EGR   = TIM_EGR_UG;
+    TIM4->SR    = 0U;
+    TIM4->DIER  = TIM_DIER_CC4IE;
+    TIM4->CR1   = TIM_CR1_CEN;
+    HAL_NVIC_SetPriority(TIM4_IRQn, 3, 0);
+    HAL_NVIC_EnableIRQ(TIM4_IRQn);
 
     /* TIM6: 1 MHz tick -> ARR=9 gives 100 kHz TRGO (10 us per dual ADC sample) */
     htim6_.Instance         = TIM6;
@@ -433,6 +488,19 @@ void Stm32InterpHal::setJ3Limits(bool p_triggered, bool q_triggered) {
     /* Open-collector active-HIGH via 2N7002DW: gate LOW -> OFF -> pull-up HIGH */
     HAL_GPIO_WritePin(PIN_J3_P_PORT, PIN_J3_P, p_triggered ? GPIO_PIN_RESET : GPIO_PIN_SET);
     HAL_GPIO_WritePin(PIN_J3_Q_PORT, PIN_J3_Q, q_triggered ? GPIO_PIN_RESET : GPIO_PIN_SET);
+}
+
+int32_t Stm32InterpHal::readJ2Tim2Count() const {
+    return static_cast<int32_t>(TIM2->CNT);
+}
+
+uint32_t Stm32InterpHal::readJ2ZCount() const {
+    return j2_z_count_;
+}
+
+void Stm32InterpHal::zeroJ2Counters() {
+    TIM2->CNT   = 0U;
+    j2_z_count_ = 0U;
 }
 
 void Stm32InterpHal::setDriveMode(DriveMode mode) {
@@ -667,8 +735,25 @@ void Stm32InterpHal::irqTim7() {
             bool a = false, b = false, z = false;
             engine_->onTim7TickIsr(a, b, z);
             writeJ3Abz(a, b, z);
+            if (drive_mode_ == DriveMode::GpioPushPull) {
+                __DSB();
+                const uint32_t idr = GPIOA->IDR;
+                engine_->observeOutputAbIsr((idr & PIN_J3_A) != 0U, (idr & PIN_J3_B) != 0U);
+            } else {
+                engine_->observeOutputAbIsr(a, b);
+            }
         }
     }
+}
+
+void Stm32InterpHal::irqTim4() {
+    const uint32_t sr = TIM4->SR;
+    if ((sr & (TIM_SR_CC4IF | TIM_SR_CC4OF)) == 0U) {
+        return;
+    }
+    (void)TIM4->CCR4;  /* Clears CC4IF */
+    TIM4->SR = static_cast<uint32_t>(~TIM_SR_CC4OF);
+    j2_z_count_++;
 }
 
 void Stm32InterpHal::irqExti0() {

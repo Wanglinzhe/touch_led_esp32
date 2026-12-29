@@ -172,6 +172,10 @@ struct InterpTelemetry {
     int32_t         phase_deg_milli = 0;   /* -180000 .. +180000 (mdeg) */
     int64_t         target_edge_64  = 0;
     int64_t         emitted_edge_64 = 0;
+    int64_t         decoded_edge_64 = 0;
+    uint32_t        illegal_jumps   = 0U;
+    int32_t         j2_tim2_count   = 0;
+    uint32_t        j2_z_count      = 0U;
     int32_t         backlog         = 0;
     int32_t         peak_backlog    = 0;
     int32_t         vel_edges_s     = 0;

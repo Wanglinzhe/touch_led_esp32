@@ -43,6 +43,11 @@ public:
     bool readJ1Q() const;
     void setJ3Limits(bool p_triggered, bool q_triggered);
 
+    /* J2 hardware loopback counters (TIM2 32-bit x4 + TIM4_CH4 Z) */
+    int32_t  readJ2Tim2Count() const;
+    uint32_t readJ2ZCount() const;
+    void     zeroJ2Counters();
+
     /* Drive mode & pulse rate */
     void setDriveMode(DriveMode mode);
     DriveMode driveMode() const { return drive_mode_; }
@@ -83,6 +88,7 @@ public:
     /* Interrupt entry points */
     void irqDmaAdc();
     void irqTim7();
+    void irqTim4();
     void irqExti0();
 
     /* ST HAL callbacks */
@@ -113,16 +119,18 @@ private:
     ADC_HandleTypeDef hadc2_{};
     DAC_HandleTypeDef hdac1_{};
     DMA_HandleTypeDef hdma_adc1_{};
+    TIM_HandleTypeDef htim2_{};
     TIM_HandleTypeDef htim6_{};
     IWDG_HandleTypeDef hiwdg_{};
 
     alignas(4) uint32_t adc_cdr_[kAdcHalfWords * 2U]{};
 
-    volatile DriveMode drive_mode_      = DriveMode::DacSymmetric;
-    uint32_t           dac_low_trimmed_ = 0U;
+    volatile DriveMode drive_mode_       = DriveMode::DacSymmetric;
+    uint32_t           dac_low_trimmed_  = 0U;
     uint32_t           dac_high_trimmed_ = 3925U;
-    bool               head_pwr_on_     = false;
-    bool               dac_initialized_ = false;
+    bool               head_pwr_on_      = false;
+    bool               dac_initialized_  = false;
+    volatile uint32_t  j2_z_count_       = 0U;
 };
 
 }  // namespace grating::interp1000

@@ -176,6 +176,7 @@ void testInterpolationAndReversal() {
         for (int t = 0; t < synth_ticks; ++t) {
             bool a = false, b = false, z = false;
             eng.onTim7TickIsr(a, b, z);
+            eng.observeOutputAbIsr(a, b);
             dec.feed(a, b);
         }
     };
@@ -212,6 +213,8 @@ void testInterpolationAndReversal() {
     assertTrue(dec.illegal_jumps == 0, "illegal 2-bit Gray-code jump detected");
     assertTrue(std::llabs(tel.emitted_edge_64 - 4000LL) <= 1LL, "net emitted count != +4000 (+/-1)");
     assertTrue(dec.count == tel.emitted_edge_64, "decoder count mismatch vs emitted count");
+    assertTrue(tel.illegal_jumps == 0U, "self-decoder reported illegal jumps");
+    assertTrue(tel.decoded_edge_64 == tel.emitted_edge_64, "self-decoder count mismatch");
 }
 
 void testStandstillHysteresis() {
@@ -553,6 +556,7 @@ void testDirectionReversalQuality() {
         for (int t = 0; t < n_ticks; ++t) {
             bool a = false, b = false, z = false;
             eng.onTim7TickIsr(a, b, z);
+            eng.observeOutputAbIsr(a, b);
             dec.feed(a, b);
             if (!init) {
                 init = true;
@@ -606,6 +610,8 @@ void testDirectionReversalQuality() {
     assertTrue(min_b_ticks >= 2, "B channel produced runt pulse < 2*TMIN on reversal");
     assertTrue(tel.backlog == 0, "synthesizer failed to settle after reversals");
     assertTrue(dec.count == tel.emitted_edge_64, "decoder count mismatch after rapid reversals");
+    assertTrue(tel.illegal_jumps == 0U, "self-decoder illegal jumps during reversals");
+    assertTrue(tel.decoded_edge_64 == tel.emitted_edge_64, "self-decoder mismatch after reversals");
 }
 
 }  // namespace

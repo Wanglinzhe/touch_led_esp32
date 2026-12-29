@@ -229,6 +229,12 @@ void printStat(const InterpEngine &engine, const Stm32InterpHal &hal) {
     b.str(t.pwr_fault ? "OCP " : "");
     b.str("]\r\n");
 
+    b.str("CNT dec="); b.i64(t.decoded_edge_64);
+    b.str(" ill="); b.u32(t.illegal_jumps);
+    b.str(" j2="); b.i32(t.j2_tim2_count);
+    b.str(" j2z="); b.u32(t.j2_z_count);
+    b.str("\r\n");
+
     usbWrite(out, b.pos);
 }
 
@@ -238,7 +244,7 @@ void printCsvRow(const InterpEngine &engine, uint32_t now_ms) {
         IrqGuard lock;
         t = engine.telemetry();
     }
-    char out[192];
+    char out[256];
     Buf b{out, sizeof(out)};
     b.u32(now_ms); b.ch(',');
     b.i32(t.raw_sin); b.ch(',');
@@ -252,7 +258,15 @@ void printCsvRow(const InterpEngine &engine, uint32_t now_ms) {
     b.i32(t.backlog); b.ch(',');
     b.i32(t.vel_edges_s); b.ch(',');
     b.u32(t.z_out_count); b.ch(',');
-    b.u32((t.los_fault ? 1U : 0U) | (t.overspeed_fault ? 2U : 0U) | (t.pwr_fault ? 4U : 0U));
+    b.u32((t.los_fault ? 1U : 0U) | (t.overspeed_fault ? 2U : 0U) | (t.pwr_fault ? 4U : 0U)); b.ch(',');
+    b.i64(t.target_edge_64); b.ch(',');
+    b.i64(t.decoded_edge_64); b.ch(',');
+    b.u32(t.illegal_jumps); b.ch(',');
+    b.i32(t.j2_tim2_count); b.ch(',');
+    b.u32(t.j2_z_count); b.ch(',');
+    b.u32(t.cal.valid ? 1U : 0U); b.ch(',');
+    b.u32(t.still_locked ? 1U : 0U); b.ch(',');
+    b.u32(t.v5_mv);
     b.str("\r\n");
     usbWrite(out, b.pos);
 }
@@ -278,7 +292,7 @@ void handleCommand(char *line, InterpEngine &engine, Stm32InterpHal &hal,
         if (parseU32(line + 9, val) && (val >= 5U) && (val <= 5000U)) {
             stream_period_ms = val;
         }
-        usbWriteStr("ms,rs,rc,cs,cc,rr,cr,ph_deg,emit,lag,vel,z_out,flt\r\n");
+        usbWriteStr("ms,rs,rc,cs,cc,rr,cr,ph_deg,emit,lag,vel,z_out,flt,tgt,dec,ill,j2,j2z,cal_ok,lock,v5_mv\r\n");
     } else if (std::strcmp(line, "STREAM OFF") == 0) {
         stream_en = false;
         usbWriteStr("OK STREAM OFF\r\n");
@@ -338,6 +352,7 @@ void handleCommand(char *line, InterpEngine &engine, Stm32InterpHal &hal,
     } else if (std::strcmp(line, "ZERO") == 0) {
         IrqGuard lock;
         engine.zeroPosition();
+        hal.zeroJ2Counters();
         usbWriteStr("OK ZERO\r\n");
     } else if (std::strcmp(line, "PWR ON") == 0) {
         ocp_latched = false;
@@ -437,6 +452,7 @@ int main() {
                 ocp_latched = true;
                 hal.setHeadPower(false);
             }
+            engine.setJ2LoopbackStatus(hal.readJ2Tim2Count(), hal.readJ2ZCount());
             engine.setBoardStatus(v5_mv, ocp_latched, p, q);
         }
 

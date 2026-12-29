@@ -27,6 +27,8 @@ void InterpEngine::resetAll() {
     filt_sin_q8_    = 0;
     filt_cos_q8_    = 0;
     lpf_init_       = false;
+    j2_tim2_count_  = 0;
+    j2_z_count_     = 0U;
 }
 
 void InterpEngine::resetCalibration() {
@@ -64,8 +66,11 @@ void InterpEngine::setStillBandEdges(uint8_t edges) {
 void InterpEngine::zeroPosition() {
     interp_.zeroLogicalOrigin();
     synth_.syncToEdge(interp_.targetEdge32(), interp_.targetEdge64());
+    synth_.zeroSelfCount();
     synth_.clearPeakAndOverspeed();
-    last_vel_e64_ = synth_.emittedEdge64();
+    j2_tim2_count_ = 0;
+    j2_z_count_    = 0U;
+    last_vel_e64_  = synth_.emittedEdge64();
 }
 
 void InterpEngine::clearFaults() {
@@ -217,6 +222,10 @@ InterpTelemetry InterpEngine::telemetry() const {
         (static_cast<int64_t>(last_phase_q31_) * 180000LL) / 2147483648LL);
     t.target_edge_64  = interp_.logicalTargetEdge64();
     t.emitted_edge_64 = synth_.emittedEdge64() - interp_.logicalZeroOffset();
+    t.decoded_edge_64 = synth_.decodedCount();
+    t.illegal_jumps   = synth_.illegalJumps();
+    t.j2_tim2_count   = j2_tim2_count_;
+    t.j2_z_count      = j2_z_count_;
     t.backlog         = synth_.backlog();
     t.peak_backlog    = synth_.peakBacklog();
     t.vel_edges_s     = vel_edges_s_;

@@ -16,6 +16,17 @@
 #define PIN_J1_COS_P            GPIO_PIN_6
 #define PIN_J1_COS_N            GPIO_PIN_7
 
+/* J2 TTL/RS422 hardware loopback receiver inputs (U7 AM26LV32E, EN_J2_5V stays OFF):
+ *   Ch1 (PA15 AF1 TIM2_CH1): 1A=J2_A_P -> non-inverted
+ *   Ch2 (PB3  AF1 TIM2_CH2): 2A=J2_B_N -> INVERTED (use FALLING polarity on TIM2 IC2)
+ *   Ch3 (PB9  AF2 TIM4_CH4): 3A=J2_Z_N -> ACTIVE-LOW (falling edge capture) */
+#define PIN_J2_A_PORT           GPIOA
+#define PIN_J2_A                GPIO_PIN_15
+#define PIN_J2_B_PORT           GPIOB
+#define PIN_J2_B                GPIO_PIN_3
+#define PIN_J2_Z_PORT           GPIOB
+#define PIN_J2_Z                GPIO_PIN_9
+
 /* J1 Z+- (5V differential) via AM26LV32E Ch4 (active-HIGH) -> PB0 EXTI0 */
 #define PIN_J1_Z_PORT           GPIOB
 #define PIN_J1_Z                GPIO_PIN_0

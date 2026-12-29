@@ -40,6 +40,44 @@ public:
         prev_out_z_        = false;
         last_dir_          = 0;
         hold_ticks_        = 2U;
+        decoded_count_     = 0;
+        illegal_jumps_     = 0U;
+        dec_prev_ab_       = 0U;
+        dec_init_          = false;
+    }
+
+    /** Reset self-decoded & Z counters without breaking Gray-code state continuity. */
+    void zeroSelfCount() {
+        decoded_count_ = 0;
+        illegal_jumps_ = 0U;
+        z_in_count_    = 0U;
+        z_out_count_   = 0U;
+    }
+
+    /** Independent x4 quadrature self-decoder verifying emitted A/B pin levels. */
+    inline void observeOutputAb(bool a_lvl, bool b_lvl) {
+        const uint8_t cur = static_cast<uint8_t>((a_lvl ? 2U : 0U) | (b_lvl ? 1U : 0U));
+        if (!dec_init_) {
+            dec_init_    = true;
+            dec_prev_ab_ = cur;
+            return;
+        }
+        if (cur == dec_prev_ab_) {
+            return;
+        }
+        const uint8_t trans = static_cast<uint8_t>((dec_prev_ab_ << 2U) | cur);
+        switch (trans) {
+            case 0b0010: case 0b1011: case 0b1101: case 0b0100:
+                decoded_count_++;
+                break;
+            case 0b0001: case 0b0111: case 0b1110: case 0b1000:
+                decoded_count_--;
+                break;
+            default:
+                illegal_jumps_++;
+                break;
+        }
+        dec_prev_ab_ = cur;
     }
 
     /** Align synthesizer origin cleanly without emitting false edges (call while TIM7 stopped). */
@@ -175,6 +213,8 @@ public:
     uint32_t zInCount() const { return z_in_count_; }
     uint32_t zOutCount() const { return z_out_count_; }
     bool     zActive() const { return z_active_; }
+    int64_t  decodedCount() const { return decoded_count_; }
+    uint32_t illegalJumps() const { return illegal_jumps_; }
 
 private:
     volatile int32_t  emitted_edge_32_  = 0;
@@ -191,6 +231,10 @@ private:
     bool              prev_out_z_       = false;
     int8_t            last_dir_         = 0;
     uint8_t           hold_ticks_       = 2U;
+    volatile int64_t  decoded_count_    = 0;
+    volatile uint32_t illegal_jumps_    = 0U;
+    uint8_t           dec_prev_ab_      = 0U;
+    bool              dec_init_         = false;
 };
 
 }  // namespace grating::interp1000

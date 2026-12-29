@@ -62,6 +62,17 @@ public:
         synth_.stepTick(interp_.targetEdge32(), cfg_.z_width_edges, cfg_.z_mode, out_a, out_b, out_z);
     }
 
+    /** Feed actual J3 A/B output pad levels into independent x4 self-decoder. */
+    inline void observeOutputAbIsr(bool a_lvl, bool b_lvl) {
+        synth_.observeOutputAb(a_lvl, b_lvl);
+    }
+
+    /** Update hardware J2 loopback (TIM2/TIM4) counters from main loop. */
+    void setJ2LoopbackStatus(int32_t tim2_cnt, uint32_t j2_z_cnt) {
+        j2_tim2_count_ = tim2_cnt;
+        j2_z_count_    = j2_z_cnt;
+    }
+
     /** Called inside EXTI0 ISR (J1 Z rising edge). */
     inline void onJ1ZeroIsr() {
         synth_.triggerZ();
@@ -100,10 +111,12 @@ private:
     int64_t  last_vel_e64_ = 0;
     int32_t  vel_edges_s_  = 0;
 
-    uint16_t v5_mv_     = 0U;
-    bool     pwr_fault_ = false;
-    bool     j1_p_      = false;
-    bool     j1_q_      = false;
+    uint16_t v5_mv_         = 0U;
+    bool     pwr_fault_     = false;
+    bool     j1_p_          = false;
+    bool     j1_q_          = false;
+    int32_t  j2_tim2_count_ = 0;
+    uint32_t j2_z_count_    = 0U;
 
     int32_t  filt_sin_q8_ = 0;
     int32_t  filt_cos_q8_ = 0;
