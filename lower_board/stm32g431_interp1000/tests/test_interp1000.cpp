@@ -75,7 +75,7 @@ void assertTrue(bool cond, const char *msg) {
 }
 
 void testHeydemannCalibration() {
-    std::printf("[1/8] Testing 5-parameter Heydemann ellipse calibration...\n");
+    std::printf("[1/9] Testing 5-parameter Heydemann ellipse calibration...\n");
     constexpr double kOffS   = 240.0;
     constexpr double kOffC   = -195.0;
     constexpr double kAmpS   = 4400.0;
@@ -162,7 +162,7 @@ void testHeydemannCalibration() {
 }
 
 void testInterpolationAndReversal() {
-    std::printf("[2/8] Testing 1000x (4000 edge/cycle) interpolation & reversal...\n");
+    std::printf("[2/9] Testing 1000x (4000 edge/cycle) interpolation & reversal...\n");
     InterpEngine eng;
     eng.setCalMode(CalMode::Bypass);
     eng.setLpfShift(0U);
@@ -215,7 +215,7 @@ void testInterpolationAndReversal() {
 }
 
 void testStandstillHysteresis() {
-    std::printf("[3/8] Testing standstill anti-jitter hysteresis...\n");
+    std::printf("[3/9] Testing standstill anti-jitter hysteresis...\n");
     InterpEngine eng;
     eng.setCalMode(CalMode::Bypass);
     eng.setLpfShift(0U);
@@ -254,7 +254,7 @@ void testStandstillHysteresis() {
 }
 
 void testIndexZAlignmentAndWidth() {
-    std::printf("[4/8] Testing index Z pulse alignment & width...\n");
+    std::printf("[4/9] Testing index Z pulse alignment & width...\n");
     InterpEngine eng;
     eng.setCalMode(CalMode::Bypass);
     eng.setLpfShift(0U);
@@ -308,7 +308,7 @@ void testIndexZAlignmentAndWidth() {
 }
 
 void testLosAndOverspeed() {
-    std::printf("[5/8] Testing LOS freeze & overspeed pacing...\n");
+    std::printf("[5/9] Testing LOS freeze & overspeed pacing...\n");
     InterpEngine eng;
     eng.setCalMode(CalMode::Bypass);
     eng.setLpfShift(0U);
@@ -348,7 +348,7 @@ void testLosAndOverspeed() {
 }
 
 void testNvRecordCrc() {
-    std::printf("[6/8] Testing NV record CRC32 round-trip & corruption check...\n");
+    std::printf("[6/9] Testing NV record CRC32 round-trip & corruption check...\n");
     InterpEngine eng1;
     eng1.setDriveMode(DriveMode::DacSymmetric);
     eng1.setCalMode(CalMode::Frozen);
@@ -417,7 +417,7 @@ void testNvRecordCrc() {
 }
 
 void testStandstillVibrationLock() {
-    std::printf("[7/8] Testing adaptive standstill lock (+/-6 edges = +/-30 nm)...\n");
+    std::printf("[7/9] Testing adaptive standstill lock (+/-6 edges = +/-30 nm, 200ms)...\n");
     InterpEngine eng;
     eng.setCalMode(CalMode::Bypass);
     eng.setLpfShift(4U);
@@ -428,7 +428,7 @@ void testStandstillVibrationLock() {
     int64_t locked_edge_start = 0;
     int locked_toggles = 0;
 
-    for (int i = 0; i < 12000; ++i) {
+    for (int i = 0; i < 24000; ++i) {
         /* +/-4.5 edges (+/-22.5 nm) bench vibration */
         const double vib_edges = 4.5 * std::sin(i * 0.037);
         const double theta = base_theta + (vib_edges / 4000.0) * (2.0 * kPi);
@@ -436,10 +436,10 @@ void testStandstillVibrationLock() {
         const int16_t rc = static_cast<int16_t>(std::lround(4660.0 * std::cos(theta)));
         eng.onAdcSampleIsr(rs, rc, &swPhaseMod);
         eng.onTim7TickIsr(a, b, z);
-        if (i == 6000) {
-            assertTrue(eng.interpolator().isStillLocked(), "should be still-locked after 5000+ samples");
+        if (i == 21000) {
+            assertTrue(eng.interpolator().isStillLocked(), "should be still-locked after 20000+ samples");
             locked_edge_start = eng.synthesizer().emittedEdge64();
-        } else if (i > 6000) {
+        } else if (i > 21000) {
             if (eng.synthesizer().emittedEdge64() != locked_edge_start) {
                 locked_toggles++;
             }
@@ -466,7 +466,7 @@ void testStandstillVibrationLock() {
 }
 
 void testPerCycleZOutput() {
-    std::printf("[8/8] Testing phase-locked 1-Z-per-cycle output (4000 edges/cycle)...\n");
+    std::printf("[8/9] Testing phase-locked 1-Z-per-cycle output (4000 edges/cycle)...\n");
     InterpEngine eng;
     eng.setCalMode(CalMode::Bypass);
     eng.setLpfShift(0U);
@@ -533,6 +533,81 @@ void testPerCycleZOutput() {
     assertTrue(width_ok, "per-cycle Z width must be 2 edges");
 }
 
+void testDirectionReversalQuality() {
+    std::printf("[9/9] Testing rapid direction-reversal dwell & pulse widths...\n");
+    InterpEngine eng;
+    eng.setCalMode(CalMode::Bypass);
+    eng.setLpfShift(0U);
+    eng.setStillBandEdges(0U);
+
+    QuadDecoder dec;
+    bool prev_a = false, prev_b = false, init = false;
+    int a_run = 0, b_run = 0;
+    int min_a_ticks = 999999, min_b_ticks = 999999;
+    int a_pulses = 0, b_pulses = 0;
+
+    auto tick = [&](double theta, int n_ticks) {
+        const int16_t rs = static_cast<int16_t>(std::lround(4096.0 * std::sin(theta)));
+        const int16_t rc = static_cast<int16_t>(std::lround(4096.0 * std::cos(theta)));
+        eng.onAdcSampleIsr(rs, rc, &swPhaseMod);
+        for (int t = 0; t < n_ticks; ++t) {
+            bool a = false, b = false, z = false;
+            eng.onTim7TickIsr(a, b, z);
+            dec.feed(a, b);
+            if (!init) {
+                init = true;
+                prev_a = a; prev_b = b;
+                a_run = 1; b_run = 1;
+                continue;
+            }
+            if (a != prev_a) {
+                if (a_pulses > 0 && a_run < min_a_ticks) { min_a_ticks = a_run; }
+                a_pulses++;
+                a_run = 1;
+                prev_a = a;
+            } else {
+                a_run++;
+            }
+            if (b != prev_b) {
+                if (b_pulses > 0 && b_run < min_b_ticks) { min_b_ticks = b_run; }
+                b_pulses++;
+                b_run = 1;
+                prev_b = b;
+            } else {
+                b_run++;
+            }
+        }
+    };
+
+    /* Test reversals around 0 deg, +180/-180 deg wrap, and +90 deg with +/-1, +/-2, +/-15 edge swings */
+    const double centers[] = { 0.0, kPi, 0.5 * kPi };
+    const int amps[] = { 1, 2, 15 };
+    for (double base : centers) {
+        tick(base, 4);
+        for (int amp : amps) {
+            for (int rep = 0; rep < 100; ++rep) {
+                const double fwd = base + (static_cast<double>(amp) / 4000.0) * (2.0 * kPi);
+                const double rev = base - (static_cast<double>(amp) / 4000.0) * (2.0 * kPi);
+                tick(fwd, 1);
+                tick(rev, 1);
+            }
+        }
+        tick(base, 64);
+    }
+
+    const InterpTelemetry tel = eng.telemetry();
+    std::printf("  illegal_jumps=%d min_a_ticks=%d min_b_ticks=%d decoded=%lld emitted=%lld lag=%d\n",
+                dec.illegal_jumps, min_a_ticks, min_b_ticks,
+                static_cast<long long>(dec.count),
+                static_cast<long long>(tel.emitted_edge_64),
+                tel.backlog);
+    assertTrue(dec.illegal_jumps == 0, "illegal Gray-code jump during rapid reversals");
+    assertTrue(min_a_ticks >= 2, "A channel produced runt pulse < 2*TMIN on reversal");
+    assertTrue(min_b_ticks >= 2, "B channel produced runt pulse < 2*TMIN on reversal");
+    assertTrue(tel.backlog == 0, "synthesizer failed to settle after reversals");
+    assertTrue(dec.count == tel.emitted_edge_64, "decoder count mismatch after rapid reversals");
+}
+
 }  // namespace
 
 int main() {
@@ -544,6 +619,7 @@ int main() {
     testNvRecordCrc();
     testStandstillVibrationLock();
     testPerCycleZOutput();
-    std::printf("\nALL 8 TEST SUITES PASSED.\n");
+    testDirectionReversalQuality();
+    std::printf("\nALL 9 TEST SUITES PASSED.\n");
     return 0;
 }

@@ -32,7 +32,7 @@ constexpr uint16_t kDacLowCode        = 360U;
 constexpr uint16_t kDacHighCode       = 3740U;
 
 /* Default runtime tuning limits */
-constexpr uint16_t kMinEdgeUsDefault  = 6U;    /* 166.7 kEdges/s (~41.7 kHz A/B), safe for GPIO push-pull */
+constexpr uint16_t kMinEdgeUsDefault  = 10U;   /* 100 kEdges/s (25 kHz A/B), >=20 us reversal pulse width */
 constexpr uint16_t kMinEdgeUsMin      = 2U;    /* 500 kEdges/s (125 kHz A/B), for C30/C31 removed */
 constexpr uint16_t kMinEdgeUsMax      = 200U;
 
@@ -49,7 +49,7 @@ constexpr uint16_t kCalCollectMinRad  = 300U;
 constexpr uint8_t  kLpfShiftDefault   = 4U;    /* EMA alpha = 1/16 (~1 kHz @ 100 kHz fs) */
 constexpr uint8_t  kLpfShiftMax       = 6U;    /* 0 = bypass, 6 = alpha 1/64 */
 
-constexpr uint8_t  kStillBandDefault  = 6U;    /* +/-6 edges (+/-30 nm) standstill lock deadband */
+constexpr uint8_t  kStillBandDefault  = 8U;    /* +/-8 edges (+/-40 nm) standstill lock deadband */
 constexpr uint8_t  kStillBandMax      = 32U;   /* 0 = disabled */
 
 /* IEEE 802.3 CRC32 (portable, zero-table-RAM bit-by-bit) */

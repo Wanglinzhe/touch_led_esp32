@@ -38,6 +38,8 @@ public:
         z_in_count_        = 0U;
         z_out_count_       = 0U;
         prev_out_z_        = false;
+        last_dir_          = 0;
+        hold_ticks_        = 2U;
     }
 
     /** Align synthesizer origin cleanly without emitting false edges (call while TIM7 stopped). */
@@ -45,6 +47,8 @@ public:
         emitted_edge_32_ = edge32;
         emitted_edge_64_ = edge64;
         backlog_         = 0;
+        last_dir_        = 0;
+        hold_ticks_      = 2U;
     }
 
     void clearPeakAndOverspeed() {
@@ -73,15 +77,30 @@ public:
             overspeed_flag_ = true;
         }
 
+        if (hold_ticks_ < 255U) {
+            hold_ticks_++;
+        }
+        const int8_t want_dir = (diff > 0) ? 1 : ((diff < 0) ? -1 : 0);
+
         bool moved = false;
-        if (diff > 0) {
-            emitted_edge_32_++;
-            emitted_edge_64_++;
-            moved = true;
-        } else if (diff < 0) {
-            emitted_edge_32_--;
-            emitted_edge_64_--;
-            moved = true;
+        /* Enforce >= 2 * TMIN minimum same-channel pulse width on direction reversal
+         * to prevent narrow runt glitches through PCB RC filters and downstream counters. */
+        const bool reversal_dwell = (want_dir != 0) && (last_dir_ != 0) &&
+                                    (want_dir != last_dir_) && (hold_ticks_ < 2U);
+        if (!reversal_dwell) {
+            if (want_dir > 0) {
+                emitted_edge_32_++;
+                emitted_edge_64_++;
+                last_dir_   = 1;
+                hold_ticks_ = 0U;
+                moved       = true;
+            } else if (want_dir < 0) {
+                emitted_edge_32_--;
+                emitted_edge_64_--;
+                last_dir_   = -1;
+                hold_ticks_ = 0U;
+                moved       = true;
+            }
         }
 
         const uint8_t state = static_cast<uint8_t>(static_cast<uint32_t>(emitted_edge_32_) & 3U);
@@ -170,6 +189,8 @@ private:
     volatile uint32_t z_in_count_       = 0U;
     volatile uint32_t z_out_count_      = 0U;
     bool              prev_out_z_       = false;
+    int8_t            last_dir_         = 0;
+    uint8_t           hold_ticks_       = 2U;
 };
 
 }  // namespace grating::interp1000

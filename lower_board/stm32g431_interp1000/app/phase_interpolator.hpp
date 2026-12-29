@@ -14,7 +14,7 @@ namespace grating::interp1000 {
  */
 class PhaseInterpolator {
 public:
-    static constexpr uint32_t kStillEnterSamples = 5000U;  /* 50 ms @ 100 kHz ADC rate */
+    static constexpr uint32_t kStillEnterSamples = 20000U;  /* 200 ms @ 100 kHz ADC rate */
 
     PhaseInterpolator() { reset(); }
 
