@@ -85,13 +85,13 @@ class StreamSample:
 class StatSnapshot:
     mode: str = "AUTO"
     drive: str = "GPIO"
-    tmin_us: int = 10
-    hyst: int = 90
+    tmin_us: int = 4
+    hyst: int = 64
     zwidth: int = 1
     zmode: str = "CYCLE"
     dir_inv: int = 0
-    lpf: int = 4
-    still: int = 12
+    lpf: int = 1
+    still: int = 0
     lock: int = 0
     pwr: str = "OFF"
     en_j1: int = 0
@@ -587,10 +587,10 @@ class Interp1000MonitorApp:
         self.v_drv = tk.StringVar(value="GPIO")
         self.v_zmode = tk.StringVar(value="CYCLE")
         self.v_zw = tk.IntVar(value=1)
-        self.v_tmin = tk.IntVar(value=10)
-        self.v_lpf = tk.IntVar(value=4)
-        self.v_still = tk.IntVar(value=12)
-        self.v_hyst = tk.IntVar(value=90)
+        self.v_tmin = tk.IntVar(value=4)
+        self.v_lpf = tk.IntVar(value=1)
+        self.v_still = tk.IntVar(value=0)
+        self.v_hyst = tk.IntVar(value=64)
         self.v_dir = tk.IntVar(value=0)
 
         def add_combo(label, var, values, w=7):
@@ -609,7 +609,7 @@ class Interp1000MonitorApp:
         add_combo("驱动:", self.v_drv, ["GPIO", "DAC"], 5)
         add_combo("Z模式:", self.v_zmode, ["CYCLE", "HEAD"], 6)
         add_spin("Z宽:", self.v_zw, 1, 4, 3)
-        add_spin("TMIN(us):", self.v_tmin, 2, 200, 4)
+        add_spin("TMIN(us):", self.v_tmin, 1, 200, 4)
         add_spin("LPF:", self.v_lpf, 0, 6, 3)
         add_spin("STILL:", self.v_still, 0, 32, 3)
         add_spin("HYST:", self.v_hyst, 0, 120, 4)
@@ -620,6 +620,12 @@ class Interp1000MonitorApp:
             bg="#2563EB", fg="#FFFFFF", relief=tk.FLAT,
             font=("Microsoft YaHei UI", 9, "bold"), padx=10, pady=2,
         ).pack(side=tk.LEFT, padx=(10, 4))
+
+        tk.Button(
+            row1, text="极低时延", command=self._cmd_fast,
+            bg="#0D9488", fg="#FFFFFF", relief=tk.FLAT,
+            font=("Microsoft YaHei UI", 8, "bold"), padx=8, pady=2,
+        ).pack(side=tk.LEFT, padx=3)
 
         self.btn_pwr = tk.Button(
             row1, text="供电: ON/OFF", command=self._toggle_pwr,
@@ -760,6 +766,12 @@ class Interp1000MonitorApp:
         for c in cmds:
             self._send(c)
         self._set_status("已下发全部参数（如需掉电保存请点击“保存至 Flash”）。")
+
+    def _cmd_fast(self):
+        self._controls_synced = False
+        self._send("FAST")
+        self._send("STAT")
+        self._set_status("已下发极低时延预设: TMIN=4µs LPF=1 STILL=0 HYST=64（拆C30/C31后可手动设TMIN=1）。")
 
     def _toggle_pwr(self):
         next_state = "OFF" if self.stat.pwr == "ON" else "ON"

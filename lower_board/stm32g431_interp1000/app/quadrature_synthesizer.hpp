@@ -92,6 +92,17 @@ public:
         backlog_         = 0;
         last_dir_        = 0;
         hold_ticks_      = 2U;
+        dec_init_        = false;
+    }
+
+    /** True when synthesizer is fully caught up and dwell interval has elapsed. */
+    inline bool isIdle() const {
+        return (backlog_ == 0) && (hold_ticks_ >= 2U) && !z_active_ && !z_pending_;
+    }
+
+    /** True when target edge moved or a Z pulse needs servicing immediately. */
+    inline bool hasPendingWork(int32_t target_edge_32) const {
+        return (target_edge_32 != emitted_edge_32_) || z_pending_ || z_active_;
     }
 
     void clearPeakAndOverspeed() {

@@ -36,12 +36,12 @@ constexpr uint16_t kNvVersion         = 1U;
 constexpr uint16_t kDacLowCode        = 360U;
 constexpr uint16_t kDacHighCode       = 3740U;
 
-/* Default runtime tuning limits */
-constexpr uint16_t kMinEdgeUsDefault  = 10U;   /* 100 kEdges/s (25 kHz A/B), >=20 us reversal pulse width */
-constexpr uint16_t kMinEdgeUsMin      = 2U;    /* 500 kEdges/s (125 kHz A/B), for C30/C31 removed */
+/* Default runtime tuning limits (ultra-low-latency profile) */
+constexpr uint16_t kMinEdgeUsDefault  = 4U;    /* 250 kEdges/s (1.25 mm/s @ 5 nm/edge) */
+constexpr uint16_t kMinEdgeUsMin      = 1U;    /* 1.0 MEdges/s (5.0 mm/s), for C30/C31 removed */
 constexpr uint16_t kMinEdgeUsMax      = 200U;
 
-constexpr uint16_t kHystQ8Default     = 90U;   /* 90/256 = 0.352 edge hysteresis deadband */
+constexpr uint16_t kHystQ8Default     = 64U;   /* 64/256 = 0.250 edge (1.25 nm) hysteresis */
 constexpr uint16_t kHystQ8Max         = 120U;  /* <= 0.469 edge */
 
 constexpr uint8_t  kZWidthDefault     = 1U;
@@ -51,10 +51,10 @@ constexpr uint8_t  kZWidthMax         = 4U;
 constexpr uint16_t kLosMinRadiusDef   = 400U;  /* ~40 mVpp input-referred LOS threshold */
 constexpr uint16_t kCalCollectMinRad  = 300U;
 
-constexpr uint8_t  kLpfShiftDefault   = 4U;    /* EMA alpha = 1/16 (~1 kHz @ 100 kHz fs) */
+constexpr uint8_t  kLpfShiftDefault   = 1U;    /* EMA alpha = 1/2 (ultra-low latency @ 200 kHz) */
 constexpr uint8_t  kLpfShiftMax       = 6U;    /* 0 = bypass, 6 = alpha 1/64 */
 
-constexpr uint8_t  kStillBandDefault  = 8U;    /* +/-8 edges (+/-40 nm) standstill lock deadband */
+constexpr uint8_t  kStillBandDefault  = 0U;    /* 0 = disabled (zero breakout deadband by default) */
 constexpr uint8_t  kStillBandMax      = 32U;   /* 0 = disabled */
 
 /* IEEE 802.3 CRC32 (portable, zero-table-RAM bit-by-bit) */

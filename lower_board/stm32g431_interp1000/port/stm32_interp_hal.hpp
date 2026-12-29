@@ -53,6 +53,7 @@ public:
     DriveMode driveMode() const { return drive_mode_; }
     void setMinEdgeUs(uint16_t us);
     void startOutputTimer(bool enable);
+    void kickOutputTimerIfIdle();
     void startAdc(bool enable);
 
     /* Inline atomic J3 A/B/Z output update called from Priority-0 TIM7 ISR */
@@ -99,7 +100,7 @@ public:
 private:
     Stm32InterpHal() = default;
 
-    static constexpr size_t kAdcDmaHalfLen = 2U;  /* 2 samples @ 100 kHz = 50 kHz ISR (20 us latency) */
+    static constexpr size_t kAdcDmaHalfLen = 1U;  /* 1 sample @ 200 kHz = 200 kHz ISR (0 us batching lag) */
     static constexpr size_t kAdcHalfWords  = kAdcDmaHalfLen * 2U;
 
     static uint16_t applyBoardDacTrim(uint16_t code);
@@ -130,6 +131,7 @@ private:
     uint32_t           dac_high_trimmed_ = 3925U;
     bool               head_pwr_on_      = false;
     bool               dac_initialized_  = false;
+    volatile bool      output_enabled_   = false;
     volatile uint32_t  j2_z_count_       = 0U;
 };
 

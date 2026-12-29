@@ -155,14 +155,15 @@ void printHelp() {
         "  STREAM OFF         Stop CSV telemetry\r\n"
         "  CAL AUTO|FREEZE|BYPASS|RESET\r\n"
         "  DRIVE DAC|GPIO     J3 PA4/PA5 drive mode (default GPIO)\r\n"
-        "  TMIN <2..200>      Min edge spacing in us (default 10)\r\n"
-        "  HYST <0..120>      Hysteresis in 1/256 edge (default 90)\r\n"
+        "  TMIN <1..200>      Min edge spacing in us (default 4; 1=C30/C31 removed)\r\n"
+        "  HYST <0..120>      Hysteresis in 1/256 edge (default 64)\r\n"
         "  ZWIDTH <1..4>      Z pulse width in edges (default 1)\r\n"
         "  ZMODE HEAD|CYCLE   Z source: J1 index or 1/cycle (def CYCLE)\r\n"
         "  DIR <0|1>          Direction normal / inverted\r\n"
         "  LOS <100..4000>    LOS min radius in ADC counts\r\n"
-        "  LPF <0..6>         EMA pre-filter shift (0=off, 4=1/16)\r\n"
-        "  STILL <0..32>      Standstill lock band in edges (0=off, def 8)\r\n"
+        "  LPF <0..6>         Phase-domain EMA shift (0=off, default 1)\r\n"
+        "  STILL <0..32>      Standstill lock band in edges (default 0=off)\r\n"
+        "  FAST               Apply ultra-low-latency preset (keep cal)\r\n"
         "  ZERO               Zero logical counter & clear overspeed\r\n"
         "  PWR ON|OFF         Toggle J1+J3 5V power (clears OCP)\r\n"
         "  SAVE               Save config+calibration to Flash P61\r\n"
@@ -356,6 +357,13 @@ void handleCommand(char *line, InterpEngine &engine, Stm32InterpHal &hal,
     } else if ((std::strncmp(line, "STILL ", 6U) == 0) && parseU32(line + 6, val)) {
         engine.setStillBandEdges(static_cast<uint8_t>(val));
         usbWriteStr("OK STILL\r\n");
+    } else if (std::strcmp(line, "FAST") == 0) {
+        engine.setMinEdgeUs(4U);
+        hal.setMinEdgeUs(4U);
+        engine.setLpfShift(1U);
+        engine.setStillBandEdges(0U);
+        engine.setHystQ8(64U);
+        usbWriteStr("OK FAST (TMIN=4 LPF=1 STILL=0 HYST=64)\r\n");
     } else if (std::strcmp(line, "ZERO") == 0) {
         IrqGuard lock;
         engine.zeroPosition();

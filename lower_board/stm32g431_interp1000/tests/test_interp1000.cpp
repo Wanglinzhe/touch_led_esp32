@@ -704,6 +704,40 @@ void testHighSpeedCalibrationStability() {
     assertTrue(p.fit_rms_pct < 1.0f, "fit RMS degraded during high-speed sweep + glitches");
 }
 
+void testZeroLagSteadyMotion() {
+    std::printf("[11/11] Testing zero-lag steady motion tracking (0.5 mm/s @ 200 kHz)...\n");
+    for (uint8_t lpf : { uint8_t{1U}, uint8_t{4U} }) {
+        InterpEngine eng;
+        eng.setCalMode(CalMode::Bypass);
+        eng.setLpfShift(lpf);
+        eng.setStillBandEdges(0U);
+        eng.setHystQ8(64U);
+
+        /* Prime at theta = 0 */
+        eng.onAdcSampleIsr(0, 4914, &swPhaseMod);
+
+        /* Steady 0.5 mm/s = 100 kEdges/s = 0.5 edge/sample @ 200 kHz fs */
+        int64_t lag_at_10 = 0;
+        int64_t final_lag = 0;
+        for (int i = 1; i <= 200; ++i) {
+            const double ideal_edge = 0.5 * static_cast<double>(i);
+            const double theta = (ideal_edge / 4000.0) * (2.0 * kPi);
+            const int16_t rs = static_cast<int16_t>(std::lround(4914.0 * std::sin(theta)));
+            const int16_t rc = static_cast<int16_t>(std::lround(4914.0 * std::cos(theta)));
+            eng.onAdcSampleIsr(rs, rc, &swPhaseMod);
+            const int64_t cur_lag = std::llabs(std::llround(ideal_edge) - eng.interpolator().logicalTargetEdge64());
+            if (i == 10) { lag_at_10 = cur_lag; }
+            if (i == 200) { final_lag = cur_lag; }
+        }
+        std::printf("  lpf=%u: lag@10_samples(50us)=%lld edges, lag@200_samples(1ms)=%lld edges\n",
+                    lpf, static_cast<long long>(lag_at_10), static_cast<long long>(final_lag));
+        if (lpf == 1U) {
+            assertTrue(lag_at_10 <= 1LL, "lpf=1 dynamic lag after 10 samples (50 us) exceeded 1 edge (5 nm)");
+        }
+        assertTrue(final_lag <= 1LL, "steady-state dynamic lag exceeded 1 edge (5 nm)");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -717,6 +751,7 @@ int main() {
     testPerCycleZOutput();
     testDirectionReversalQuality();
     testHighSpeedCalibrationStability();
-    std::printf("\nALL 10 TEST SUITES PASSED.\n");
+    testZeroLagSteadyMotion();
+    std::printf("\nALL 11 TEST SUITES PASSED.\n");
     return 0;
 }

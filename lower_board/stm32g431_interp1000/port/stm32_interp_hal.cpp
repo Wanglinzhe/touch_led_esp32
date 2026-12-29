@@ -275,7 +275,7 @@ void Stm32InterpHal::initAnalog() {
         enterSafeFaultState();
     }
 
-    ch.SamplingTime = ADC_SAMPLETIME_12CYCLES_5;
+    ch.SamplingTime = ADC_SAMPLETIME_6CYCLES_5;  /* 2*4*19 cyc / 42.5 MHz = 3.58 us < 5.0 us (200 kHz) */
     ch.SingleDiff   = ADC_SINGLE_ENDED;
     ch.OffsetNumber = ADC_OFFSET_NONE;
 
@@ -373,11 +373,11 @@ void Stm32InterpHal::initTimers() {
     HAL_NVIC_SetPriority(TIM4_IRQn, 3, 0);
     HAL_NVIC_EnableIRQ(TIM4_IRQn);
 
-    /* TIM6: 1 MHz tick -> ARR=9 gives 100 kHz TRGO (10 us per dual ADC sample) */
+    /* TIM6: 1 MHz tick -> ARR=4 gives 200 kHz TRGO (5 us per dual ADC sample) */
     htim6_.Instance         = TIM6;
     htim6_.Init.Prescaler   = 169U;
     htim6_.Init.CounterMode = TIM_COUNTERMODE_UP;
-    htim6_.Init.Period      = 9U;
+    htim6_.Init.Period      = 4U;
     if (HAL_TIM_Base_Init(&htim6_) != HAL_OK) {
         enterSafeFaultState();
     }
@@ -387,11 +387,11 @@ void Stm32InterpHal::initTimers() {
         enterSafeFaultState();
     }
 
-    /* TIM7: Priority-0 1 MHz pulse synthesizer timer (default min_edge_us = 12 us) */
+    /* TIM7: Priority-0 10 MHz (0.1 us tick) on-demand pulse synthesizer timer */
     TIM7->CR1  = 0U;
     TIM7->DIER = 0U;
-    TIM7->PSC  = 169U;
-    TIM7->ARR  = kMinEdgeUsDefault - 1U;
+    TIM7->PSC  = 16U;
+    TIM7->ARR  = static_cast<uint32_t>(kMinEdgeUsDefault) * 10U - 1U;
     TIM7->EGR  = TIM_EGR_UG;
     TIM7->SR   = 0U;
     TIM7->DIER = TIM_DIER_UIE;
@@ -508,7 +508,6 @@ void Stm32InterpHal::setDriveMode(DriveMode mode) {
         drive_mode_ = mode;
         return;
     }
-    const bool tim7_was_en = (TIM7->CR1 & TIM_CR1_CEN) != 0U;
     TIM7->CR1 &= ~TIM_CR1_CEN;
 
     GPIO_InitTypeDef g{};
@@ -534,7 +533,7 @@ void Stm32InterpHal::setDriveMode(DriveMode mode) {
     }
     drive_mode_ = mode;
 
-    if (tim7_was_en) {
+    if (output_enabled_) {
         TIM7->SR = 0U;
         TIM7->CR1 |= TIM_CR1_CEN;
     }
@@ -543,18 +542,41 @@ void Stm32InterpHal::setDriveMode(DriveMode mode) {
 void Stm32InterpHal::setMinEdgeUs(uint16_t us) {
     if (us < kMinEdgeUsMin) { us = kMinEdgeUsMin; }
     if (us > kMinEdgeUsMax) { us = kMinEdgeUsMax; }
-    TIM7->ARR = static_cast<uint32_t>(us - 1U);
+    TIM7->ARR = static_cast<uint32_t>(us) * 10U - 1U;
     if (TIM7->CNT > TIM7->ARR) {
         TIM7->CNT = 0U;
     }
 }
 
 void Stm32InterpHal::startOutputTimer(bool enable) {
+    output_enabled_ = enable;
     if (enable) {
         TIM7->SR  = 0U;
+        TIM7->CNT = 0U;
         TIM7->CR1 |= TIM_CR1_CEN;
+        TIM7->EGR = TIM_EGR_UG;  /* Sync initial A/B/Z pin state immediately */
     } else {
         TIM7->CR1 &= ~TIM_CR1_CEN;
+    }
+}
+
+void Stm32InterpHal::kickOutputTimerIfIdle() {
+    if (!output_enabled_ || (engine_ == nullptr)) {
+        return;
+    }
+    if (!engine_->synthesizer().hasPendingWork(engine_->interpolator().targetEdge32())) {
+        return;
+    }
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    if ((TIM7->CR1 & TIM_CR1_CEN) == 0U) {
+        TIM7->SR  = 0U;
+        TIM7->CNT = 0U;
+        TIM7->CR1 |= TIM_CR1_CEN;
+        TIM7->EGR = TIM_EGR_UG;  /* Fire Priority-0 TIM7 immediately (<0.2 us) */
+    }
+    if (primask == 0U) {
+        __enable_irq();
     }
 }
 
@@ -672,8 +694,10 @@ bool Stm32InterpHal::saveNvRecord(const InterpNvRecord &rec) {
     __ISB();
     FLASH->CR |= FLASH_CR_LOCK;
 
-    TIM7->SR = 0U;
-    TIM7->CR1 |= TIM_CR1_CEN;
+    if (output_enabled_) {
+        TIM7->SR = 0U;
+        TIM7->CR1 |= TIM_CR1_CEN;
+    }
     __HAL_TIM_ENABLE(&htim6_);
     if (primask == 0U) {
         __enable_irq();
@@ -722,10 +746,28 @@ void Stm32InterpHal::processAdcBlock(const uint32_t *buf, unsigned count) {
         const int16_t raw_cos = static_cast<int16_t>((cd >= 0) ? ((cd + 1) / 2) : ((cd - 1) / 2));
         engine_->onAdcSampleIsr(raw_sin, raw_cos, &Stm32InterpHal::cordicPhaseModulus);
     }
+    kickOutputTimerIfIdle();
 }
 
 void Stm32InterpHal::irqDmaAdc() {
-    HAL_DMA_IRQHandler(&hdma_adc1_);
+    const uint32_t isr = DMA1->ISR;
+    if ((isr & DMA_ISR_HTIF1) != 0U) {
+        DMA1->IFCR = DMA_IFCR_CHTIF1;
+        processAdcBlock(&adc_cdr_[0], kAdcDmaHalfLen);
+    }
+    if ((isr & DMA_ISR_TCIF1) != 0U) {
+        DMA1->IFCR = DMA_IFCR_CTCIF1;
+        processAdcBlock(&adc_cdr_[kAdcHalfWords], kAdcDmaHalfLen);
+    }
+    if ((isr & DMA_ISR_TEIF1) != 0U) {
+        DMA1->IFCR = DMA_IFCR_CTEIF1;
+    }
+    if ((ADC1->ISR & ADC_ISR_OVR) != 0U) {
+        ADC1->ISR = ADC_ISR_OVR;
+    }
+    if ((ADC2->ISR & ADC_ISR_OVR) != 0U) {
+        ADC2->ISR = ADC_ISR_OVR;
+    }
 }
 
 void Stm32InterpHal::irqTim7() {
@@ -741,6 +783,9 @@ void Stm32InterpHal::irqTim7() {
                 engine_->observeOutputAbIsr((idr & PIN_J3_A) != 0U, (idr & PIN_J3_B) != 0U);
             } else {
                 engine_->observeOutputAbIsr(a, b);
+            }
+            if (engine_->synthesizer().isIdle()) {
+                TIM7->CR1 &= ~TIM_CR1_CEN;  /* Park TIM7 cleanly so next edge wakes immediately */
             }
         }
     }
@@ -761,6 +806,7 @@ void Stm32InterpHal::irqExti0() {
         EXTI->PR1 = PIN_J1_Z;
         if (engine_ != nullptr) {
             engine_->onJ1ZeroIsr();
+            kickOutputTimerIfIdle();
         }
     }
 }
