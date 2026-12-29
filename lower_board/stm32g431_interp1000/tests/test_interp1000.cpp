@@ -75,7 +75,7 @@ void assertTrue(bool cond, const char *msg) {
 }
 
 void testHeydemannCalibration() {
-    std::printf("[1/6] Testing 5-parameter Heydemann ellipse calibration...\n");
+    std::printf("[1/8] Testing 5-parameter Heydemann ellipse calibration...\n");
     constexpr double kOffS   = 240.0;
     constexpr double kOffC   = -195.0;
     constexpr double kAmpS   = 4400.0;
@@ -147,13 +147,26 @@ void testHeydemannCalibration() {
                 max_rad_err_pct, max_ang_err_deg);
     assertTrue(max_rad_err_pct < 0.5, "post-cal radial ripple >= 0.5%");
     assertTrue(max_ang_err_deg < 0.15, "post-cal angle error >= 0.15 deg");
+
+    /* Confirm staying in a single sector does NOT trigger repeated refits */
+    for (int i = 0; i < 2000; ++i) {
+        const double theta = 0.5 + 0.002 * std::sin(i * 0.1);
+        const int16_t rs = static_cast<int16_t>(std::lround(kOffS + kAmpS * std::sin(theta)));
+        const int16_t rc = static_cast<int16_t>(std::lround(kOffC + kAmpC * std::cos(theta + kDeltaR)));
+        int32_t ph = 0;
+        uint16_t rad = 0U;
+        swPhaseMod(rc, rs, ph, rad);
+        cal.feedSample(rs, rc, ph, rad, CalMode::AutoOnline);
+    }
+    assertTrue(!cal.fitReady(), "stationary samples in one sector must not re-trigger fit");
 }
 
 void testInterpolationAndReversal() {
-    std::printf("[2/6] Testing 1000x (4000 edge/cycle) interpolation & reversal...\n");
+    std::printf("[2/8] Testing 1000x (4000 edge/cycle) interpolation & reversal...\n");
     InterpEngine eng;
     eng.setCalMode(CalMode::Bypass);
     eng.setLpfShift(0U);
+    eng.setStillBandEdges(0U);
     QuadDecoder dec;
 
     auto feedTheta = [&](double theta, int synth_ticks) {
@@ -202,10 +215,11 @@ void testInterpolationAndReversal() {
 }
 
 void testStandstillHysteresis() {
-    std::printf("[3/6] Testing standstill anti-jitter hysteresis...\n");
+    std::printf("[3/8] Testing standstill anti-jitter hysteresis...\n");
     InterpEngine eng;
     eng.setCalMode(CalMode::Bypass);
     eng.setLpfShift(0U);
+    eng.setStillBandEdges(0U);
     eng.setHystQ8(90U);  /* 0.352 edge deadband */
 
     /* Place right on an edge boundary: 0.5 edges = 0.5 / 4000 * 2pi */
@@ -240,10 +254,12 @@ void testStandstillHysteresis() {
 }
 
 void testIndexZAlignmentAndWidth() {
-    std::printf("[4/6] Testing index Z pulse alignment & width...\n");
+    std::printf("[4/8] Testing index Z pulse alignment & width...\n");
     InterpEngine eng;
     eng.setCalMode(CalMode::Bypass);
     eng.setLpfShift(0U);
+    eng.setStillBandEdges(0U);
+    eng.setZMode(ZMode::HeadIndex);
     eng.setZWidthEdges(2U);
 
     int z_high_edges = 0;
@@ -292,10 +308,11 @@ void testIndexZAlignmentAndWidth() {
 }
 
 void testLosAndOverspeed() {
-    std::printf("[5/6] Testing LOS freeze & overspeed pacing...\n");
+    std::printf("[5/8] Testing LOS freeze & overspeed pacing...\n");
     InterpEngine eng;
     eng.setCalMode(CalMode::Bypass);
     eng.setLpfShift(0U);
+    eng.setStillBandEdges(0U);
     eng.setLosMinRadius(400U);
 
     eng.onAdcSampleIsr(0, 4096, &swPhaseMod);
@@ -331,7 +348,7 @@ void testLosAndOverspeed() {
 }
 
 void testNvRecordCrc() {
-    std::printf("[6/6] Testing NV record CRC32 round-trip & corruption check...\n");
+    std::printf("[6/8] Testing NV record CRC32 round-trip & corruption check...\n");
     InterpEngine eng1;
     eng1.setDriveMode(DriveMode::DacSymmetric);
     eng1.setCalMode(CalMode::Frozen);
@@ -341,6 +358,8 @@ void testNvRecordCrc() {
     eng1.setInvertDir(true);
     eng1.setLosMinRadius(650U);
     eng1.setLpfShift(5U);
+    eng1.setStillBandEdges(8U);
+    eng1.setZMode(ZMode::HeadIndex);
 
     InterpNvRecord rec{};
     eng1.exportNvRecord(rec);
@@ -356,6 +375,8 @@ void testNvRecordCrc() {
     assertTrue(eng2.config().invert_dir == 1U, "invert_dir mismatch");
     assertTrue(eng2.config().los_min_radius == 650U, "los_min_radius mismatch");
     assertTrue(eng2.config().lpf_shift == 5U, "lpf_shift mismatch");
+    assertTrue(eng2.config().still_band_edges == 8U, "still_band_edges mismatch");
+    assertTrue(eng2.config().z_mode == ZMode::HeadIndex, "z_mode mismatch");
 
     rec.min_edge_us ^= 0x01U;
     assertTrue(!rec.isValid(), "corrupted NV record should be rejected");
@@ -395,6 +416,123 @@ void testNvRecordCrc() {
     assertTrue(jit_lpf * 2 <= jit_raw, "LPF should cut standstill jitter by at least 2x");
 }
 
+void testStandstillVibrationLock() {
+    std::printf("[7/8] Testing adaptive standstill lock (+/-6 edges = +/-30 nm)...\n");
+    InterpEngine eng;
+    eng.setCalMode(CalMode::Bypass);
+    eng.setLpfShift(4U);
+    eng.setStillBandEdges(6U);
+
+    const double base_theta = 1.64;  /* ~94 deg, worst-case COS slope */
+    bool a = false, b = false, z = false;
+    int64_t locked_edge_start = 0;
+    int locked_toggles = 0;
+
+    for (int i = 0; i < 12000; ++i) {
+        /* +/-4.5 edges (+/-22.5 nm) bench vibration */
+        const double vib_edges = 4.5 * std::sin(i * 0.037);
+        const double theta = base_theta + (vib_edges / 4000.0) * (2.0 * kPi);
+        const int16_t rs = static_cast<int16_t>(std::lround(4660.0 * std::sin(theta)));
+        const int16_t rc = static_cast<int16_t>(std::lround(4660.0 * std::cos(theta)));
+        eng.onAdcSampleIsr(rs, rc, &swPhaseMod);
+        eng.onTim7TickIsr(a, b, z);
+        if (i == 6000) {
+            assertTrue(eng.interpolator().isStillLocked(), "should be still-locked after 5000+ samples");
+            locked_edge_start = eng.synthesizer().emittedEdge64();
+        } else if (i > 6000) {
+            if (eng.synthesizer().emittedEdge64() != locked_edge_start) {
+                locked_toggles++;
+            }
+        }
+    }
+    std::printf("  locked=%d toggles_while_vibrating=%d\n",
+                eng.interpolator().isStillLocked() ? 1 : 0, locked_toggles);
+    assertTrue(locked_toggles == 0, "expected 0 output pulses while bench vibrates within +/-6 edges");
+
+    /* Sweep +100 edges -> must immediately unlock and track accurately */
+    for (int i = 1; i <= 480; ++i) {
+        const double move_edges = (i <= 400) ? ((static_cast<double>(i) / 400.0) * 100.0) : 100.0;
+        const double theta = base_theta + (move_edges / 4000.0) * (2.0 * kPi);
+        const int16_t rs = static_cast<int16_t>(std::lround(4660.0 * std::sin(theta)));
+        const int16_t rc = static_cast<int16_t>(std::lround(4660.0 * std::cos(theta)));
+        eng.onAdcSampleIsr(rs, rc, &swPhaseMod);
+        eng.onTim7TickIsr(a, b, z);
+    }
+    const int64_t delta_e = eng.synthesizer().emittedEdge64() - locked_edge_start;
+    std::printf("  unlocked=%d delta_after_100_move=%lld\n",
+                eng.interpolator().isStillLocked() ? 0 : 1, static_cast<long long>(delta_e));
+    assertTrue(!eng.interpolator().isStillLocked(), "must unlock on +100 edge motion");
+    assertTrue(std::llabs(delta_e - 100LL) <= 5LL, "tracking mismatch after unlock");
+}
+
+void testPerCycleZOutput() {
+    std::printf("[8/8] Testing phase-locked 1-Z-per-cycle output (4000 edges/cycle)...\n");
+    InterpEngine eng;
+    eng.setCalMode(CalMode::Bypass);
+    eng.setLpfShift(0U);
+    eng.setStillBandEdges(0U);
+    eng.setZMode(ZMode::PerCycle);
+    eng.setZWidthEdges(2U);
+
+    int64_t last_z_rise_e = 0;
+    bool have_last = false;
+    bool prev_z = false;
+    int z_pulses = 0;
+    int z_width_cur = 0;
+    int64_t prev_e = 0;
+    bool ab_ok = true;
+    bool spacing_ok = true;
+    bool width_ok = true;
+
+    auto step = [&](double theta, bool is_fwd) {
+        const int16_t rs = static_cast<int16_t>(std::lround(4096.0 * std::sin(theta)));
+        const int16_t rc = static_cast<int16_t>(std::lround(4096.0 * std::cos(theta)));
+        eng.onAdcSampleIsr(rs, rc, &swPhaseMod);
+        for (int t = 0; t < 4; ++t) {
+            bool a = false, b = false, z = false;
+            eng.onTim7TickIsr(a, b, z);
+            const int64_t cur_e = eng.synthesizer().emittedEdge64();
+            if (z && !prev_z) {
+                z_pulses++;
+                if (is_fwd) {
+                    if (!(a && b)) { ab_ok = false; }
+                    if (have_last && (std::llabs(cur_e - last_z_rise_e) != 4000LL)) {
+                        spacing_ok = false;
+                    }
+                    last_z_rise_e = cur_e;
+                    have_last = true;
+                }
+                z_width_cur = 1;
+            } else if (z && prev_z) {
+                if (cur_e != prev_e) { z_width_cur++; }
+            } else if (!z && prev_z) {
+                if (z_width_cur != 2) { width_ok = false; }
+            }
+            prev_z = z;
+            prev_e = cur_e;
+        }
+    };
+
+    /* Forward 3 full cycles = 12,000 edges */
+    step(0.0, true);
+    for (int i = 1; i <= 12000; ++i) {
+        step((static_cast<double>(i) / 4000.0) * (2.0 * kPi), true);
+    }
+    const int fwd_pulses = z_pulses;
+
+    /* Reverse 2 full cycles = -8,000 edges */
+    for (int i = 1; i <= 8000; ++i) {
+        step((static_cast<double>(12000 - i) / 4000.0) * (2.0 * kPi), false);
+    }
+    std::printf("  fwd_z=%d total_z=%d ab_11=%d spacing_4000=%d width_2=%d\n",
+                fwd_pulses, z_pulses, ab_ok ? 1 : 0, spacing_ok ? 1 : 0, width_ok ? 1 : 0);
+    assertTrue(fwd_pulses == 3, "expected exactly 3 Z pulses in 3 forward cycles");
+    assertTrue(z_pulses == 5, "expected 5 total Z pulses after 3 fwd + 2 rev cycles");
+    assertTrue(ab_ok, "per-cycle Z rising edge must align to A=1, B=1");
+    assertTrue(spacing_ok, "per-cycle Z spacing must be 4000 edges");
+    assertTrue(width_ok, "per-cycle Z width must be 2 edges");
+}
+
 }  // namespace
 
 int main() {
@@ -404,6 +542,8 @@ int main() {
     testIndexZAlignmentAndWidth();
     testLosAndOverspeed();
     testNvRecordCrc();
-    std::printf("\nALL 6 TEST SUITES PASSED.\n");
+    testStandstillVibrationLock();
+    testPerCycleZOutput();
+    std::printf("\nALL 8 TEST SUITES PASSED.\n");
     return 0;
 }

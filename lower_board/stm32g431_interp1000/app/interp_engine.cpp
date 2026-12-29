@@ -56,8 +56,14 @@ void InterpEngine::setLpfShift(uint8_t s) {
     lpf_init_ = false;
 }
 
+void InterpEngine::setStillBandEdges(uint8_t edges) {
+    if (edges > kStillBandMax) { edges = kStillBandMax; }
+    cfg_.still_band_edges = edges;
+}
+
 void InterpEngine::zeroPosition() {
     interp_.zeroLogicalOrigin();
+    synth_.syncToEdge(interp_.targetEdge32(), interp_.targetEdge64());
     synth_.clearPeakAndOverspeed();
     last_vel_e64_ = synth_.emittedEdge64();
 }
@@ -76,9 +82,11 @@ void InterpEngine::applyNvRecord(const InterpNvRecord &rec) {
     cfg_.hyst_q8        = rec.hyst_q8;
     cfg_.z_width_edges  = rec.z_width_edges;
     cfg_.invert_dir     = rec.invert_dir;
-    cfg_.los_min_radius = rec.los_min_radius;
-    cfg_.lpf_shift      = rec.lpf_shift;
-    lpf_init_           = false;
+    cfg_.los_min_radius   = rec.los_min_radius;
+    cfg_.lpf_shift        = rec.lpf_shift;
+    cfg_.still_band_edges = rec.still_band_edges;
+    cfg_.z_mode           = static_cast<ZMode>(rec.z_mode);
+    lpf_init_             = false;
     if (rec.cal_valid != 0U) {
         cal_.loadParams(rec.offset_sin, rec.offset_cos,
                         rec.gain_sin_q14, rec.gain_cos_q14,
@@ -104,8 +112,10 @@ void InterpEngine::exportNvRecord(InterpNvRecord &rec) const {
     rec.gain_sin_q14 = p.gain_sin_q14;
     rec.gain_cos_q14 = p.gain_cos_q14;
     rec.phase_k_q14  = p.phase_k_q14;
-    rec.cal_valid    = p.valid ? 1U : 0U;
-    rec.lpf_shift    = cfg_.lpf_shift;
+    rec.cal_valid        = p.valid ? 1U : 0U;
+    rec.lpf_shift        = cfg_.lpf_shift;
+    rec.still_band_edges = cfg_.still_band_edges;
+    rec.z_mode           = static_cast<uint8_t>(cfg_.z_mode);
     rec.updateCrc();
 }
 
@@ -156,7 +166,7 @@ void InterpEngine::onAdcSampleIsr(int16_t raw_sin, int16_t raw_cos, PhaseModFn p
 
     const bool was_init = interp_.isInitialized();
     interp_.update(cal_phase, cal_rad, cfg_.hyst_q8, cfg_.los_min_radius,
-                   cfg_.invert_dir != 0U);
+                   cfg_.invert_dir != 0U, cfg_.still_band_edges);
     if (!was_init && interp_.isInitialized()) {
         synth_.syncToEdge(interp_.targetEdge32(), interp_.targetEdge64());
         last_vel_e64_ = synth_.emittedEdge64();
@@ -218,6 +228,7 @@ InterpTelemetry InterpEngine::telemetry() const {
     t.los_fault       = interp_.losFault();
     t.overspeed_fault = synth_.overspeedFlag();
     t.pwr_fault       = pwr_fault_;
+    t.still_locked    = interp_.isStillLocked();
     t.j1_p            = j1_p_;
     t.j1_q            = j1_q_;
     t.cal             = cal_.params();

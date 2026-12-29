@@ -33,7 +33,7 @@ class OnlineLissajousCalibrator {
 public:
     static constexpr uint32_t kNumSectors       = 32U;
     static constexpr uint32_t kFullSectorMask   = 0xFFFFFFFFU;
-    static constexpr uint32_t kRefitHitInterval = 64U;
+    static constexpr uint32_t kRefitHitInterval = 32U;
 
     OnlineLissajousCalibrator() { reset(); }
 
@@ -42,6 +42,7 @@ public:
         sector_mask_ = 0U;
         sector_updates_ = 0U;
         last_fit_updates_ = 0U;
+        last_sector_bin_ = 0xFFU;
         fit_ready_ = false;
         std::memset(sector_sin_q3_, 0, sizeof(sector_sin_q3_));
         std::memset(sector_cos_q3_, 0, sizeof(sector_cos_q3_));
@@ -51,6 +52,7 @@ public:
         sector_mask_ = 0U;
         sector_updates_ = 0U;
         last_fit_updates_ = 0U;
+        last_sector_bin_ = 0xFFU;
         fit_ready_ = false;
         std::memset(sector_sin_q3_, 0, sizeof(sector_sin_q3_));
         std::memset(sector_cos_q3_, 0, sizeof(sector_cos_q3_));
@@ -103,24 +105,30 @@ public:
             return;
         }
         const uint32_t bin = static_cast<uint32_t>(rough_phase_q31) >> 27U;  /* 0..31 */
-        const int32_t s_q3 = static_cast<int32_t>(raw_sin) * 8;
-        const int32_t c_q3 = static_cast<int32_t>(raw_cos) * 8;
         const uint32_t bit = (1U << bin);
+        const bool is_first = (sector_mask_ & bit) == 0U;
+        const bool is_new_sector = (static_cast<uint8_t>(bin) != last_sector_bin_);
 
-        if ((sector_mask_ & bit) == 0U) {
-            sector_sin_q3_[bin] = s_q3;
-            sector_cos_q3_[bin] = c_q3;
-            sector_mask_ |= bit;
-        } else {
-            /* EMA alpha = 1/8 */
-            sector_sin_q3_[bin] += (s_q3 - sector_sin_q3_[bin]) >> 3;
-            sector_cos_q3_[bin] += (c_q3 - sector_cos_q3_[bin]) >> 3;
-        }
-
-        sector_updates_++;
-        if (sector_mask_ == kFullSectorMask) {
-            if (!params_.valid || ((sector_updates_ - last_fit_updates_) >= kRefitHitInterval)) {
-                fit_ready_ = true;
+        if (is_first || is_new_sector) {
+            const int32_t s_q3 = static_cast<int32_t>(raw_sin) * 8;
+            const int32_t c_q3 = static_cast<int32_t>(raw_cos) * 8;
+            if (is_first) {
+                sector_sin_q3_[bin] = s_q3;
+                sector_cos_q3_[bin] = c_q3;
+                sector_mask_ |= bit;
+            } else {
+                /* EMA alpha = 1/8 */
+                sector_sin_q3_[bin] += (s_q3 - sector_sin_q3_[bin]) >> 3;
+                sector_cos_q3_[bin] += (c_q3 - sector_cos_q3_[bin]) >> 3;
+            }
+            if (is_new_sector) {
+                last_sector_bin_ = static_cast<uint8_t>(bin);
+                sector_updates_++;
+                if (sector_mask_ == kFullSectorMask) {
+                    if (!params_.valid || ((sector_updates_ - last_fit_updates_) >= kRefitHitInterval)) {
+                        fit_ready_ = true;
+                    }
+                }
             }
         }
     }
@@ -331,6 +339,7 @@ private:
     uint32_t sector_mask_      = 0U;
     uint32_t sector_updates_   = 0U;
     uint32_t last_fit_updates_ = 0U;
+    uint8_t  last_sector_bin_  = 0xFFU;
     bool     fit_ready_        = false;
 };
 

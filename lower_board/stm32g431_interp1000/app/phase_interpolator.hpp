@@ -14,6 +14,8 @@ namespace grating::interp1000 {
  */
 class PhaseInterpolator {
 public:
+    static constexpr uint32_t kStillEnterSamples = 5000U;  /* 50 ms @ 100 kHz ADC rate */
+
     PhaseInterpolator() { reset(); }
 
     void reset() {
@@ -25,6 +27,11 @@ public:
         target_edge_32_      = 0;
         logical_zero_offset_ = 0;
         los_fault_           = false;
+        still_locked_        = false;
+        still_center_q16_    = 0;
+        still_min_q16_       = 0;
+        still_max_q16_       = 0;
+        still_timer_samples_ = 0U;
     }
 
     void zeroLogicalOrigin() {
@@ -38,7 +45,7 @@ public:
      */
     inline void update(int32_t phase_q31, uint16_t radius,
                        uint16_t hyst_q8, uint16_t los_min_radius,
-                       bool invert_dir) {
+                       bool invert_dir, uint8_t still_band_edges = 0U) {
         if (radius < los_min_radius) {
             los_fault_ = true;
             return;
@@ -47,14 +54,19 @@ public:
 
         const int32_t p = invert_dir ? (0 - phase_q31) : phase_q31;
         if (!initialized_) {
-            initialized_        = true;
-            prev_phase_q31_     = p;
-            unwrapped_cycles_   = 0;
-            unwrapped_frac_q32_ = static_cast<uint32_t>(p);
+            initialized_         = true;
+            prev_phase_q31_      = p;
+            unwrapped_cycles_    = 0;
+            unwrapped_frac_q32_  = static_cast<uint32_t>(p);
             const int64_t init_edge = computeRoundedEdge();
             target_edge_64_      = init_edge;
             logical_zero_offset_ = init_edge;
             target_edge_32_      = static_cast<int32_t>(init_edge);
+            still_center_q16_    = init_edge * 65536LL;
+            still_min_q16_       = still_center_q16_;
+            still_max_q16_       = still_center_q16_;
+            still_timer_samples_ = 0U;
+            still_locked_        = false;
             return;
         }
 
@@ -82,6 +94,26 @@ public:
             (unwrapped_cycles_ * static_cast<int64_t>(kEdgesPerCycle)) * 65536LL +
             static_cast<int64_t>((static_cast<uint64_t>(unwrapped_frac_q32_) * kEdgesPerCycle) >> 16U);
 
+        /* Adaptive standstill lock: suppress nano-scale bench vibration while stationary */
+        if (still_band_edges == 0U) {
+            still_locked_        = false;
+            still_timer_samples_ = 0U;
+        } else {
+            const int64_t band_q16 = static_cast<int64_t>(still_band_edges) * 65536LL;
+            if (still_locked_) {
+                const int64_t diff_lock = frac_q16 - still_center_q16_;
+                if ((diff_lock <= band_q16) && (diff_lock >= -band_q16)) {
+                    return;
+                }
+                /* Real motion broke out of lock band -> unlock immediately */
+                still_locked_        = false;
+                still_timer_samples_ = 0U;
+                still_min_q16_       = frac_q16;
+                still_max_q16_       = frac_q16;
+                still_center_q16_    = frac_q16;
+            }
+        }
+
         const uint16_t h_clamped = (hyst_q8 > kHystQ8Max) ? kHystQ8Max : hyst_q8;
         const int64_t hyst_q16   = static_cast<int64_t>(h_clamped) << 8U;
         const int64_t thresh_q16 = 32768LL + hyst_q16;
@@ -105,6 +137,23 @@ public:
                 target_edge_32_ = static_cast<int32_t>(next_e);
             }
         }
+
+        if ((still_band_edges > 0U) && !still_locked_) {
+            const int64_t band_q16 = static_cast<int64_t>(still_band_edges) * 65536LL;
+            if (frac_q16 < still_min_q16_) { still_min_q16_ = frac_q16; }
+            if (frac_q16 > still_max_q16_) { still_max_q16_ = frac_q16; }
+            if ((still_max_q16_ - still_min_q16_) <= (2LL * band_q16)) {
+                if (++still_timer_samples_ >= kStillEnterSamples) {
+                    still_center_q16_ = (still_min_q16_ + still_max_q16_) / 2LL;
+                    still_locked_     = true;
+                }
+            } else {
+                still_min_q16_       = frac_q16;
+                still_max_q16_       = frac_q16;
+                still_center_q16_    = frac_q16;
+                still_timer_samples_ = 0U;
+            }
+        }
     }
 
     int32_t targetEdge32() const { return target_edge_32_; }
@@ -113,6 +162,7 @@ public:
     int64_t logicalZeroOffset() const { return logical_zero_offset_; }
     bool    losFault() const { return los_fault_; }
     bool    isInitialized() const { return initialized_; }
+    bool    isStillLocked() const { return still_locked_; }
 
 private:
     static inline int64_t floorDiv65536(int64_t x) {
@@ -144,6 +194,11 @@ private:
     volatile int32_t target_edge_32_      = 0;
     int64_t          logical_zero_offset_ = 0;
     bool             los_fault_           = false;
+    bool             still_locked_        = false;
+    int64_t          still_center_q16_    = 0;
+    int64_t          still_min_q16_       = 0;
+    int64_t          still_max_q16_       = 0;
+    uint32_t         still_timer_samples_ = 0U;
 };
 
 }  // namespace grating::interp1000

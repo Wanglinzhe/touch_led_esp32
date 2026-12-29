@@ -30,6 +30,7 @@ using grating::interp1000::InterpNvRecord;
 using grating::interp1000::InterpTelemetry;
 using grating::interp1000::OnlineLissajousCalibrator;
 using grating::interp1000::Stm32InterpHal;
+using grating::interp1000::ZMode;
 
 class IrqGuard {
 public:
@@ -154,12 +155,14 @@ void printHelp() {
         "  STREAM OFF         Stop CSV telemetry\r\n"
         "  CAL AUTO|FREEZE|BYPASS|RESET\r\n"
         "  DRIVE DAC|GPIO     J3 PA4/PA5 drive mode (default GPIO)\r\n"
-        "  TMIN <2..200>      Min edge spacing in us (default 12)\r\n"
+        "  TMIN <2..200>      Min edge spacing in us (default 6)\r\n"
         "  HYST <0..120>      Hysteresis in 1/256 edge (default 90)\r\n"
         "  ZWIDTH <1..4>      Z pulse width in edges (default 1)\r\n"
+        "  ZMODE HEAD|CYCLE   Z source: J1 index or 1/cycle (def CYCLE)\r\n"
         "  DIR <0|1>          Direction normal / inverted\r\n"
         "  LOS <100..4000>    LOS min radius in ADC counts\r\n"
         "  LPF <0..6>         EMA pre-filter shift (0=off, 4=1/16)\r\n"
+        "  STILL <0..32>      Standstill lock band in edges (0=off, def 6)\r\n"
         "  ZERO               Zero logical counter & clear overspeed\r\n"
         "  PWR ON|OFF         Toggle J1+J3 5V power (clears OCP)\r\n"
         "  SAVE               Save config+calibration to Flash P61\r\n"
@@ -185,8 +188,11 @@ void printStat(const InterpEngine &engine, const Stm32InterpHal &hal) {
     b.str(" tmin_us="); b.u32(cfg.min_edge_us);
     b.str(" hyst="); b.u32(cfg.hyst_q8);
     b.str(" zwidth="); b.u32(cfg.z_width_edges);
+    b.str(" zmode="); b.str((cfg.z_mode == ZMode::PerCycle) ? "CYCLE" : "HEAD");
     b.str(" dir="); b.u32(cfg.invert_dir);
     b.str(" lpf="); b.u32(cfg.lpf_shift);
+    b.str(" still="); b.u32(cfg.still_band_edges);
+    b.str(" lock="); b.u32(t.still_locked ? 1U : 0U);
     b.str(" pwr="); b.str(hal.isHeadPowerOn() ? "ON" : "OFF");
     b.str(" en_j1="); b.u32(((PIN_PWR_J1_PORT->ODR & PIN_PWR_J1_EN) != 0U) ? 1U : 0U);
     b.str(" en_j3="); b.u32(((PIN_PWR_J3_PORT->ODR & PIN_PWR_J3_EN) != 0U) ? 1U : 0U);
@@ -307,6 +313,12 @@ void handleCommand(char *line, InterpEngine &engine, Stm32InterpHal &hal,
     } else if ((std::strncmp(line, "ZWIDTH ", 7U) == 0) && parseU32(line + 7, val)) {
         engine.setZWidthEdges(static_cast<uint8_t>(val));
         usbWriteStr("OK ZWIDTH\r\n");
+    } else if (std::strcmp(line, "ZMODE HEAD") == 0) {
+        engine.setZMode(ZMode::HeadIndex);
+        usbWriteStr("OK ZMODE HEAD\r\n");
+    } else if (std::strcmp(line, "ZMODE CYCLE") == 0) {
+        engine.setZMode(ZMode::PerCycle);
+        usbWriteStr("OK ZMODE CYCLE\r\n");
     } else if ((std::strncmp(line, "DIR ", 4U) == 0) && parseU32(line + 4, val)) {
         engine.setInvertDir(val != 0U);
         usbWriteStr("OK DIR\r\n");
@@ -320,6 +332,9 @@ void handleCommand(char *line, InterpEngine &engine, Stm32InterpHal &hal,
     } else if ((std::strncmp(line, "LPF ", 4U) == 0) && parseU32(line + 4, val)) {
         engine.setLpfShift(static_cast<uint8_t>(val));
         usbWriteStr("OK LPF\r\n");
+    } else if ((std::strncmp(line, "STILL ", 6U) == 0) && parseU32(line + 6, val)) {
+        engine.setStillBandEdges(static_cast<uint8_t>(val));
+        usbWriteStr("OK STILL\r\n");
     } else if (std::strcmp(line, "ZERO") == 0) {
         IrqGuard lock;
         engine.zeroPosition();

@@ -37,6 +37,7 @@ public:
         z_stationary_cnt_  = 0U;
         z_in_count_        = 0U;
         z_out_count_       = 0U;
+        prev_out_z_        = false;
     }
 
     /** Align synthesizer origin cleanly without emitting false edges (call while TIM7 stopped). */
@@ -58,7 +59,7 @@ public:
     }
 
     /** Step at most +/-1 Gray-code state toward target_edge_32. */
-    inline void stepTick(int32_t target_edge_32, uint8_t z_width_edges,
+    inline void stepTick(int32_t target_edge_32, uint8_t z_width_edges, ZMode z_mode,
                          bool &out_a, bool &out_b, bool &out_z) {
         const int32_t diff = static_cast<int32_t>(
             static_cast<uint32_t>(target_edge_32) - static_cast<uint32_t>(emitted_edge_32_));
@@ -89,45 +90,62 @@ public:
         out_b = (state == 2U) || (state == 3U);
 
         /* Index Z pulse management */
-        if (z_pending_) {
-            if (state == 2U) {
-                z_pending_        = false;
-                z_active_         = true;
-                z_start_edge_     = emitted_edge_32_;
-                z_stationary_cnt_ = 0U;
+        if (z_mode == ZMode::PerCycle) {
+            /* Phase-locked: 1 Z pulse per 4000 quadrature edges (1000 A/B cycles = 1 1Vpp period),
+             * aligned to exact Gray-code state A=1, B=1 (m == 2). */
+            z_pending_ = false;
+            z_active_  = false;
+            constexpr int64_t kMod = static_cast<int64_t>(kEdgesPerCycle);
+            int64_t m = emitted_edge_64_ % kMod;
+            if (m < 0) { m += kMod; }
+            const int64_t w = (z_width_edges < kZWidthMin) ? 1LL : static_cast<int64_t>(z_width_edges);
+            out_z = (m >= 2LL) && (m < (2LL + w));
+            if (out_z && !prev_out_z_) {
                 z_out_count_++;
-            } else if (!moved) {
-                z_stationary_cnt_++;
-                if (z_stationary_cnt_ >= 2U) {
+            }
+            prev_out_z_ = out_z;
+        } else {
+            if (z_pending_) {
+                if (state == 2U) {
                     z_pending_        = false;
                     z_active_         = true;
                     z_start_edge_     = emitted_edge_32_;
                     z_stationary_cnt_ = 0U;
                     z_out_count_++;
+                } else if (!moved) {
+                    z_stationary_cnt_++;
+                    if (z_stationary_cnt_ >= 2U) {
+                        z_pending_        = false;
+                        z_active_         = true;
+                        z_start_edge_     = emitted_edge_32_;
+                        z_stationary_cnt_ = 0U;
+                        z_out_count_++;
+                    }
+                } else {
+                    z_stationary_cnt_ = 0U;
                 }
-            } else {
-                z_stationary_cnt_ = 0U;
             }
-        }
 
-        if (z_active_) {
-            const int32_t zd = static_cast<int32_t>(
-                static_cast<uint32_t>(emitted_edge_32_) - static_cast<uint32_t>(z_start_edge_));
-            const int32_t abs_zd = (zd < 0) ? (0 - zd) : zd;
-            const int32_t w = (z_width_edges < kZWidthMin) ? 1 : static_cast<int32_t>(z_width_edges);
-            if (abs_zd >= w) {
-                z_active_ = false;
-            } else if (!moved) {
-                z_stationary_cnt_++;
-                if (z_stationary_cnt_ >= kZStationaryTicks) {
+            if (z_active_) {
+                const int32_t zd = static_cast<int32_t>(
+                    static_cast<uint32_t>(emitted_edge_32_) - static_cast<uint32_t>(z_start_edge_));
+                const int32_t abs_zd = (zd < 0) ? (0 - zd) : zd;
+                const int32_t w = (z_width_edges < kZWidthMin) ? 1 : static_cast<int32_t>(z_width_edges);
+                if (abs_zd >= w) {
                     z_active_ = false;
+                } else if (!moved) {
+                    z_stationary_cnt_++;
+                    if (z_stationary_cnt_ >= kZStationaryTicks) {
+                        z_active_ = false;
+                    }
+                } else {
+                    z_stationary_cnt_ = 0U;
                 }
-            } else {
-                z_stationary_cnt_ = 0U;
             }
-        }
 
-        out_z = z_active_;
+            out_z = z_active_;
+            prev_out_z_ = out_z;
+        }
     }
 
     int32_t  emittedEdge32() const { return emitted_edge_32_; }
@@ -151,6 +169,7 @@ private:
     uint32_t          z_stationary_cnt_ = 0U;
     volatile uint32_t z_in_count_       = 0U;
     volatile uint32_t z_out_count_      = 0U;
+    bool              prev_out_z_       = false;
 };
 
 }  // namespace grating::interp1000

@@ -41,6 +41,8 @@ public:
     void setInvertDir(bool inv) { cfg_.invert_dir = inv ? 1U : 0U; }
     void setLosMinRadius(uint16_t r) { cfg_.los_min_radius = r; }
     void setLpfShift(uint8_t s);
+    void setStillBandEdges(uint8_t edges);
+    void setZMode(ZMode m) { cfg_.z_mode = m; }
 
     void zeroPosition();
     void clearFaults();
@@ -57,7 +59,7 @@ public:
 
     /** Called inside Priority-0 TIM7 ISR (period = min_edge_us). */
     inline void onTim7TickIsr(bool &out_a, bool &out_b, bool &out_z) {
-        synth_.stepTick(interp_.targetEdge32(), cfg_.z_width_edges, out_a, out_b, out_z);
+        synth_.stepTick(interp_.targetEdge32(), cfg_.z_width_edges, cfg_.z_mode, out_a, out_b, out_z);
     }
 
     /** Called inside EXTI0 ISR (J1 Z rising edge). */

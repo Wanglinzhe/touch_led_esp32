@@ -32,7 +32,7 @@ constexpr uint16_t kDacLowCode        = 360U;
 constexpr uint16_t kDacHighCode       = 3740U;
 
 /* Default runtime tuning limits */
-constexpr uint16_t kMinEdgeUsDefault  = 12U;   /* 83.3 kEdges/s (~20.8 kHz A/B), safe for stock 1k+10nF */
+constexpr uint16_t kMinEdgeUsDefault  = 6U;    /* 166.7 kEdges/s (~41.7 kHz A/B), safe for GPIO push-pull */
 constexpr uint16_t kMinEdgeUsMin      = 2U;    /* 500 kEdges/s (125 kHz A/B), for C30/C31 removed */
 constexpr uint16_t kMinEdgeUsMax      = 200U;
 
@@ -48,6 +48,9 @@ constexpr uint16_t kCalCollectMinRad  = 300U;
 
 constexpr uint8_t  kLpfShiftDefault   = 4U;    /* EMA alpha = 1/16 (~1 kHz @ 100 kHz fs) */
 constexpr uint8_t  kLpfShiftMax       = 6U;    /* 0 = bypass, 6 = alpha 1/64 */
+
+constexpr uint8_t  kStillBandDefault  = 6U;    /* +/-6 edges (+/-30 nm) standstill lock deadband */
+constexpr uint8_t  kStillBandMax      = 32U;   /* 0 = disabled */
 
 /* IEEE 802.3 CRC32 (portable, zero-table-RAM bit-by-bit) */
 inline uint32_t calcCrc32(const uint8_t *data, size_t len) {
@@ -73,15 +76,22 @@ enum class CalMode : uint8_t {
     Bypass     = 2U
 };
 
+enum class ZMode : uint8_t {
+    HeadIndex = 0U,  /* Forward physical J1 Z+- index mark */
+    PerCycle  = 1U   /* Emit 1 phase-locked Z pulse per 1Vpp electrical cycle (4000 edges) */
+};
+
 struct RuntimeConfig {
-    DriveMode drive_mode     = DriveMode::GpioPushPull;
-    CalMode   cal_mode       = CalMode::AutoOnline;
-    uint16_t  min_edge_us    = kMinEdgeUsDefault;
-    uint16_t  hyst_q8        = kHystQ8Default;
-    uint8_t   z_width_edges  = kZWidthDefault;
-    uint8_t   invert_dir     = 0U;
-    uint16_t  los_min_radius = kLosMinRadiusDef;
-    uint8_t   lpf_shift      = kLpfShiftDefault;
+    DriveMode drive_mode       = DriveMode::GpioPushPull;
+    CalMode   cal_mode         = CalMode::AutoOnline;
+    uint16_t  min_edge_us      = kMinEdgeUsDefault;
+    uint16_t  hyst_q8          = kHystQ8Default;
+    uint8_t   z_width_edges    = kZWidthDefault;
+    uint8_t   invert_dir       = 0U;
+    uint16_t  los_min_radius   = kLosMinRadiusDef;
+    uint8_t   lpf_shift        = kLpfShiftDefault;
+    uint8_t   still_band_edges = kStillBandDefault;
+    ZMode     z_mode           = ZMode::PerCycle;
 };
 
 struct HeydemannParams {
@@ -116,7 +126,9 @@ struct alignas(8) InterpNvRecord {
     int32_t  phase_k_q14;      /* 28..31 */
     uint8_t  cal_valid;        /* 32     */
     uint8_t  lpf_shift;        /* 33     */
-    uint8_t  reserved[26];     /* 34..59 */
+    uint8_t  still_band_edges; /* 34     */
+    uint8_t  z_mode;           /* 35     */
+    uint8_t  reserved[24];     /* 36..59 */
     uint32_t crc32;            /* 60..63 */
 
     void updateCrc() {
@@ -138,7 +150,9 @@ struct alignas(8) InterpNvRecord {
             (min_edge_us < kMinEdgeUsMin) || (min_edge_us > kMinEdgeUsMax) ||
             (hyst_q8 > kHystQ8Max) ||
             (z_width_edges < kZWidthMin) || (z_width_edges > kZWidthMax) ||
-            (invert_dir > 1U) || (lpf_shift > kLpfShiftMax)) {
+            (invert_dir > 1U) || (lpf_shift > kLpfShiftMax) ||
+            (still_band_edges > kStillBandMax) ||
+            (z_mode > static_cast<uint8_t>(ZMode::PerCycle))) {
             return false;
         }
         return true;
@@ -169,6 +183,7 @@ struct InterpTelemetry {
     bool            los_fault       = false;
     bool            overspeed_fault = false;
     bool            pwr_fault       = false;
+    bool            still_locked    = false;
     bool            j1_p            = false;
     bool            j1_q            = false;
     HeydemannParams cal{};
