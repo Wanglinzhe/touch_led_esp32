@@ -153,6 +153,7 @@ void testInterpolationAndReversal() {
     std::printf("[2/6] Testing 1000x (4000 edge/cycle) interpolation & reversal...\n");
     InterpEngine eng;
     eng.setCalMode(CalMode::Bypass);
+    eng.setLpfShift(0U);
     QuadDecoder dec;
 
     auto feedTheta = [&](double theta, int synth_ticks) {
@@ -204,6 +205,7 @@ void testStandstillHysteresis() {
     std::printf("[3/6] Testing standstill anti-jitter hysteresis...\n");
     InterpEngine eng;
     eng.setCalMode(CalMode::Bypass);
+    eng.setLpfShift(0U);
     eng.setHystQ8(90U);  /* 0.352 edge deadband */
 
     /* Place right on an edge boundary: 0.5 edges = 0.5 / 4000 * 2pi */
@@ -241,6 +243,7 @@ void testIndexZAlignmentAndWidth() {
     std::printf("[4/6] Testing index Z pulse alignment & width...\n");
     InterpEngine eng;
     eng.setCalMode(CalMode::Bypass);
+    eng.setLpfShift(0U);
     eng.setZWidthEdges(2U);
 
     int z_high_edges = 0;
@@ -292,6 +295,7 @@ void testLosAndOverspeed() {
     std::printf("[5/6] Testing LOS freeze & overspeed pacing...\n");
     InterpEngine eng;
     eng.setCalMode(CalMode::Bypass);
+    eng.setLpfShift(0U);
     eng.setLosMinRadius(400U);
 
     eng.onAdcSampleIsr(0, 4096, &swPhaseMod);
@@ -336,6 +340,7 @@ void testNvRecordCrc() {
     eng1.setZWidthEdges(3U);
     eng1.setInvertDir(true);
     eng1.setLosMinRadius(650U);
+    eng1.setLpfShift(5U);
 
     InterpNvRecord rec{};
     eng1.exportNvRecord(rec);
@@ -350,9 +355,44 @@ void testNvRecordCrc() {
     assertTrue(eng2.config().z_width_edges == 3U, "z_width_edges mismatch");
     assertTrue(eng2.config().invert_dir == 1U, "invert_dir mismatch");
     assertTrue(eng2.config().los_min_radius == 650U, "los_min_radius mismatch");
+    assertTrue(eng2.config().lpf_shift == 5U, "lpf_shift mismatch");
 
     rec.min_edge_us ^= 0x01U;
     assertTrue(!rec.isValid(), "corrupted NV record should be rejected");
+
+    /* Verify EMA pre-filter attenuates wideband standstill noise */
+    InterpEngine eng_raw, eng_lpf;
+    eng_raw.setCalMode(CalMode::Bypass);
+    eng_raw.setLpfShift(0U);
+    eng_lpf.setCalMode(CalMode::Bypass);
+    eng_lpf.setLpfShift(4U);
+    std::mt19937 rng(7U);
+    std::uniform_int_distribution<int> n(-60, 60);
+    int64_t span_raw_min = 0, span_raw_max = 0, span_lpf_min = 0, span_lpf_max = 0;
+    for (int i = 0; i < 400; ++i) {
+        const int16_t s = static_cast<int16_t>(-1800 + n(rng));
+        const int16_t c = static_cast<int16_t>(6300 + n(rng));
+        eng_raw.onAdcSampleIsr(s, c, &swPhaseMod);
+        eng_lpf.onAdcSampleIsr(s, c, &swPhaseMod);
+        if (i >= 50) {
+            const int64_t er = eng_raw.interpolator().logicalTargetEdge64();
+            const int64_t el = eng_lpf.interpolator().logicalTargetEdge64();
+            if (i == 50) {
+                span_raw_min = span_raw_max = er;
+                span_lpf_min = span_lpf_max = el;
+            } else {
+                if (er < span_raw_min) { span_raw_min = er; }
+                if (er > span_raw_max) { span_raw_max = er; }
+                if (el < span_lpf_min) { span_lpf_min = el; }
+                if (el > span_lpf_max) { span_lpf_max = el; }
+            }
+        }
+    }
+    const int64_t jit_raw = span_raw_max - span_raw_min;
+    const int64_t jit_lpf = span_lpf_max - span_lpf_min;
+    std::printf("  LPF noise jitter span: raw=%lld edges -> lpf4=%lld edges\n",
+                static_cast<long long>(jit_raw), static_cast<long long>(jit_lpf));
+    assertTrue(jit_lpf * 2 <= jit_raw, "LPF should cut standstill jitter by at least 2x");
 }
 
 }  // namespace

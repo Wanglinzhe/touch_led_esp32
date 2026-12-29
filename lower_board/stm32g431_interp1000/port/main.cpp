@@ -159,6 +159,7 @@ void printHelp() {
         "  ZWIDTH <1..4>      Z pulse width in edges (default 1)\r\n"
         "  DIR <0|1>          Direction normal / inverted\r\n"
         "  LOS <100..4000>    LOS min radius in ADC counts\r\n"
+        "  LPF <0..6>         EMA pre-filter shift (0=off, 4=1/16)\r\n"
         "  ZERO               Zero logical counter & clear overspeed\r\n"
         "  PWR ON|OFF         Toggle J1+J3 5V power (clears OCP)\r\n"
         "  SAVE               Save config+calibration to Flash P61\r\n"
@@ -185,6 +186,7 @@ void printStat(const InterpEngine &engine, const Stm32InterpHal &hal) {
     b.str(" hyst="); b.u32(cfg.hyst_q8);
     b.str(" zwidth="); b.u32(cfg.z_width_edges);
     b.str(" dir="); b.u32(cfg.invert_dir);
+    b.str(" lpf="); b.u32(cfg.lpf_shift);
     b.str(" pwr="); b.str(hal.isHeadPowerOn() ? "ON" : "OFF");
     b.str(" v5_mv="); b.u32(t.v5_mv);
     b.str("\r\n");
@@ -313,6 +315,9 @@ void handleCommand(char *line, InterpEngine &engine, Stm32InterpHal &hal,
         } else {
             usbWriteStr("ERR LOS RANGE 100..4000\r\n");
         }
+    } else if ((std::strncmp(line, "LPF ", 4U) == 0) && parseU32(line + 4, val)) {
+        engine.setLpfShift(static_cast<uint8_t>(val));
+        usbWriteStr("OK LPF\r\n");
     } else if (std::strcmp(line, "ZERO") == 0) {
         IrqGuard lock;
         engine.zeroPosition();

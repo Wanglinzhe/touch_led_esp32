@@ -40,6 +40,7 @@ public:
     void setZWidthEdges(uint8_t w);
     void setInvertDir(bool inv) { cfg_.invert_dir = inv ? 1U : 0U; }
     void setLosMinRadius(uint16_t r) { cfg_.los_min_radius = r; }
+    void setLpfShift(uint8_t s);
 
     void zeroPosition();
     void clearFaults();
@@ -101,6 +102,10 @@ private:
     bool     pwr_fault_ = false;
     bool     j1_p_      = false;
     bool     j1_q_      = false;
+
+    int32_t  filt_sin_q8_ = 0;
+    int32_t  filt_cos_q8_ = 0;
+    bool     lpf_init_    = false;
 };
 
 }  // namespace grating::interp1000

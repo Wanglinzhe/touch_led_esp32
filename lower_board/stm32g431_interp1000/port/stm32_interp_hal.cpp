@@ -411,8 +411,8 @@ void Stm32InterpHal::setDriveMode(DriveMode mode) {
         drive_mode_ = mode;
         return;
     }
-    const uint32_t primask = __get_PRIMASK();
-    __disable_irq();
+    const bool tim7_was_en = (TIM7->CR1 & TIM_CR1_CEN) != 0U;
+    TIM7->CR1 &= ~TIM_CR1_CEN;
 
     GPIO_InitTypeDef g{};
     if (mode == DriveMode::DacSymmetric) {
@@ -420,12 +420,14 @@ void Stm32InterpHal::setDriveMode(DriveMode mode) {
         g.Pull = GPIO_NOPULL;
         g.Pin  = PIN_J3_A | PIN_J3_B;
         HAL_GPIO_Init(GPIOA, &g);
-        (void)HAL_DAC_Start(&hdac1_, DAC_CHANNEL_1);
-        (void)HAL_DAC_Start(&hdac1_, DAC_CHANNEL_2);
+        DAC1->CR |= (DAC_CR_EN1 | DAC_CR_EN2);
+        /* ~15 us wakeup settling @ 170 MHz without HAL_Delay / SysTick dependency */
+        for (volatile uint32_t i = 0U; i < 2600U; ++i) {
+            __NOP();
+        }
         DAC1->DHR12RD = (dac_low_trimmed_ << 16U) | dac_low_trimmed_;
     } else {
-        (void)HAL_DAC_Stop(&hdac1_, DAC_CHANNEL_1);
-        (void)HAL_DAC_Stop(&hdac1_, DAC_CHANNEL_2);
+        DAC1->CR &= ~(DAC_CR_EN1 | DAC_CR_EN2);
         GPIOA->BSRR = (static_cast<uint32_t>(PIN_J3_A | PIN_J3_B) << 16U);
         g.Mode  = GPIO_MODE_OUTPUT_PP;
         g.Pull  = GPIO_NOPULL;
@@ -435,8 +437,9 @@ void Stm32InterpHal::setDriveMode(DriveMode mode) {
     }
     drive_mode_ = mode;
 
-    if (primask == 0U) {
-        __enable_irq();
+    if (tim7_was_en) {
+        TIM7->SR = 0U;
+        TIM7->CR1 |= TIM_CR1_CEN;
     }
 }
 
@@ -488,8 +491,8 @@ bool Stm32InterpHal::sample5vRailMv(uint16_t &out_mv) {
     if (HAL_ADCEx_InjectedPollForConversion(&hadc1_, 2U) != HAL_OK) {
         return false;
     }
-    const uint32_t raw14 = HAL_ADCEx_InjectedGetValue(&hadc1_, ADC_INJECTED_RANK_1);
-    const uint32_t vpin_mv = (raw14 * VREF_MV + 8190U) / 16380U;
+    const uint32_t raw12 = HAL_ADCEx_InjectedGetValue(&hadc1_, ADC_INJECTED_RANK_1);
+    const uint32_t vpin_mv = (raw12 * VREF_MV + 2048U) / 4095U;
     out_mv = static_cast<uint16_t>((vpin_mv * RAIL_DIV_RATIO_MILLI + 500U) / 1000U);
     return true;
 }

@@ -45,6 +45,9 @@ constexpr uint8_t  kZWidthMax         = 4U;
 constexpr uint16_t kLosMinRadiusDef   = 400U;  /* ~40 mVpp input-referred LOS threshold */
 constexpr uint16_t kCalCollectMinRad  = 300U;
 
+constexpr uint8_t  kLpfShiftDefault   = 4U;    /* EMA alpha = 1/16 (~1 kHz @ 100 kHz fs) */
+constexpr uint8_t  kLpfShiftMax       = 6U;    /* 0 = bypass, 6 = alpha 1/64 */
+
 /* IEEE 802.3 CRC32 (portable, zero-table-RAM bit-by-bit) */
 inline uint32_t calcCrc32(const uint8_t *data, size_t len) {
     uint32_t crc = 0xFFFFFFFFU;
@@ -77,6 +80,7 @@ struct RuntimeConfig {
     uint8_t   z_width_edges  = kZWidthDefault;
     uint8_t   invert_dir     = 0U;
     uint16_t  los_min_radius = kLosMinRadiusDef;
+    uint8_t   lpf_shift      = kLpfShiftDefault;
 };
 
 struct HeydemannParams {
@@ -110,7 +114,8 @@ struct alignas(8) InterpNvRecord {
     int32_t  gain_cos_q14;     /* 24..27 */
     int32_t  phase_k_q14;      /* 28..31 */
     uint8_t  cal_valid;        /* 32     */
-    uint8_t  reserved[27];     /* 33..59 */
+    uint8_t  lpf_shift;        /* 33     */
+    uint8_t  reserved[26];     /* 34..59 */
     uint32_t crc32;            /* 60..63 */
 
     void updateCrc() {
@@ -132,7 +137,7 @@ struct alignas(8) InterpNvRecord {
             (min_edge_us < kMinEdgeUsMin) || (min_edge_us > kMinEdgeUsMax) ||
             (hyst_q8 > kHystQ8Max) ||
             (z_width_edges < kZWidthMin) || (z_width_edges > kZWidthMax) ||
-            (invert_dir > 1U)) {
+            (invert_dir > 1U) || (lpf_shift > kLpfShiftMax)) {
             return false;
         }
         return true;
