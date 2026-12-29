@@ -22,6 +22,7 @@ void InterpEngine::resetAll() {
     last_phase_q31_ = 0;
     adc_sample_cnt_ = 0U;
     last_vel_ms_    = 0U;
+    last_fit_ms_    = 0U;
     last_vel_e64_   = 0;
     vel_edges_s_    = 0;
     j2_tim2_count_  = 0;
@@ -30,6 +31,7 @@ void InterpEngine::resetAll() {
 
 void InterpEngine::resetCalibration() {
     cal_.reset();
+    last_fit_ms_ = 0U;
 }
 
 void InterpEngine::setMinEdgeUs(uint16_t us) {
@@ -60,8 +62,9 @@ void InterpEngine::setStillBandEdges(uint8_t edges) {
 }
 
 void InterpEngine::zeroPosition() {
-    interp_.zeroLogicalOrigin();
-    synth_.syncToEdge(interp_.targetEdge32(), interp_.targetEdge64());
+    /* Keep Gray-code output phase continuous (do not jump emitted_edge_32_) so ZERO
+     * mid-motion never injects an illegal 2-bit transition or J2 mismatch. */
+    interp_.setLogicalOrigin(synth_.emittedEdge64());
     synth_.zeroSelfCount();
     synth_.clearPeakAndOverspeed();
     j2_tim2_count_ = 0;
@@ -163,7 +166,9 @@ bool InterpEngine::serviceMainLoop(uint32_t now_ms,
                                                        OnlineLissajousCalibrator &cal),
                                    void *ctx) {
     bool fitted = false;
-    if (cal_.fitReady() && (cfg_.cal_mode == CalMode::AutoOnline)) {
+    const bool need_fit = !cal_.params().valid || ((now_ms - last_fit_ms_) >= 250U);
+    if (cal_.fitReady() && (cfg_.cal_mode == CalMode::AutoOnline) && need_fit) {
+        last_fit_ms_ = now_ms;
         HeydemannParams next_p{};
         if (cal_.runFit(next_p)) {
             if (irq_lock_fn != nullptr) {

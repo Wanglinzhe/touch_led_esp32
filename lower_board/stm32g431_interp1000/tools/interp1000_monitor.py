@@ -71,6 +71,11 @@ class StreamSample:
     ill: int = 0
     j2: int = 0
     j2z: int = 0
+    usb_rst: int = 0
+    usb_err: int = 0
+    usb_susp: int = 0
+    usb_drop: int = 0
+    usb_pma: int = 0
     cal_ok: int = 0
     lock: int = 0
     v5_mv: int = 0
@@ -110,6 +115,11 @@ class StatSnapshot:
     ill: int = 0
     j2: int = 0
     j2z: int = 0
+    usb_rst: int = 0
+    usb_err: int = 0
+    usb_susp: int = 0
+    usb_drop: int = 0
+    usb_pma: int = 0
 
 
 def parse_stream_line(line: str) -> Optional[StreamSample]:
@@ -152,55 +162,66 @@ def parse_stream_line(line: str) -> Optional[StreamSample]:
 def update_stat_from_line(stat: StatSnapshot, line: str) -> bool:
     ln = line.strip()
     changed = False
-    if ln.startswith("STAT "):
-        for k, v in re.findall(r"(\w+)=([^\s]+)", ln):
-            if k == "mode": stat.mode = v
-            elif k == "drive": stat.drive = v
-            elif k == "tmin_us": stat.tmin_us = int(v)
-            elif k == "hyst": stat.hyst = int(v)
-            elif k == "zwidth": stat.zwidth = int(v)
-            elif k == "zmode": stat.zmode = v
-            elif k == "dir": stat.dir_inv = int(v)
-            elif k == "lpf": stat.lpf = int(v)
-            elif k == "still": stat.still = int(v)
-            elif k == "lock": stat.lock = int(v)
-            elif k == "pwr": stat.pwr = v
-            elif k == "en_j1": stat.en_j1 = int(v)
-            elif k == "en_j3": stat.en_j3 = int(v)
-            elif k == "v5_mv": stat.v5_mv = int(v)
-        changed = True
-    elif ln.startswith("CAL "):
-        m = re.search(r"off=\((-?\d+),(-?\d+)\)", ln)
-        if m:
-            stat.off_s, stat.off_c = int(m.group(1)), int(m.group(2))
-        for k, v in re.findall(r"(\w+)=([^\s()]+)", ln):
-            if k == "valid": stat.cal_valid = int(v)
-            elif k == "fits": stat.fits = int(v)
-            elif k == "sectors": stat.sectors = int(v, 16)
-            elif k == "gs": stat.gs = int(v)
-            elif k == "gc": stat.gc = int(v)
-            elif k == "pk": stat.pk = int(v)
-            elif k == "dphi_deg": stat.dphi_deg = float(v)
-            elif k == "rms_pct": stat.rms_pct = float(v)
-        changed = True
-    elif ln.startswith("OUT "):
-        m_z = re.search(r"Z=(\d+)/(\d+)", ln)
-        if m_z:
-            stat.z_in, stat.z_out = int(m_z.group(1)), int(m_z.group(2))
-        m_pl = re.search(r"peak_lag=(\d+)", ln)
-        if m_pl:
-            stat.peak_lag = int(m_pl.group(1))
-        m_f = re.search(r"flt=\[(.*?)\]", ln)
-        if m_f:
-            stat.flt_text = m_f.group(1).strip()
-        changed = True
-    elif ln.startswith("CNT "):
-        for k, v in re.findall(r"(\w+)=(-?\d+)", ln):
-            if k == "dec": stat.dec = int(v)
-            elif k == "ill": stat.ill = int(v)
-            elif k == "j2": stat.j2 = int(v)
-            elif k == "j2z": stat.j2z = int(v)
-        changed = True
+    try:
+        if ln.startswith("STAT "):
+            for k, v in re.findall(r"(\w+)=([^\s]+)", ln):
+                if k == "mode": stat.mode = v
+                elif k == "drive": stat.drive = v
+                elif k == "tmin_us": stat.tmin_us = int(v)
+                elif k == "hyst": stat.hyst = int(v)
+                elif k == "zwidth": stat.zwidth = int(v)
+                elif k == "zmode": stat.zmode = v
+                elif k == "dir": stat.dir_inv = int(v)
+                elif k == "lpf": stat.lpf = int(v)
+                elif k == "still": stat.still = int(v)
+                elif k == "lock": stat.lock = int(v)
+                elif k == "pwr": stat.pwr = v
+                elif k == "en_j1": stat.en_j1 = int(v)
+                elif k == "en_j3": stat.en_j3 = int(v)
+                elif k == "v5_mv": stat.v5_mv = int(v)
+            changed = True
+        elif ln.startswith("CAL "):
+            m = re.search(r"off=\((-?\d+),(-?\d+)\)", ln)
+            if m:
+                stat.off_s, stat.off_c = int(m.group(1)), int(m.group(2))
+            for k, v in re.findall(r"(\w+)=([^\s()]+)", ln):
+                if k == "valid": stat.cal_valid = int(v)
+                elif k == "fits": stat.fits = int(v)
+                elif k == "sectors": stat.sectors = int(v, 16)
+                elif k == "gs": stat.gs = int(v)
+                elif k == "gc": stat.gc = int(v)
+                elif k == "pk": stat.pk = int(v)
+                elif k == "dphi_deg": stat.dphi_deg = float(v)
+                elif k == "rms_pct": stat.rms_pct = float(v)
+            changed = True
+        elif ln.startswith("OUT "):
+            m_z = re.search(r"Z=(\d+)/(\d+)", ln)
+            if m_z:
+                stat.z_in, stat.z_out = int(m_z.group(1)), int(m_z.group(2))
+            m_pl = re.search(r"peak_lag=(\d+)", ln)
+            if m_pl:
+                stat.peak_lag = int(m_pl.group(1))
+            m_f = re.search(r"flt=\[(.*?)\]", ln)
+            if m_f:
+                stat.flt_text = m_f.group(1).strip()
+            changed = True
+        elif ln.startswith("CNT "):
+            for k, v in re.findall(r"(\w+)=(-?\d+)", ln):
+                if k == "dec": stat.dec = int(v)
+                elif k == "ill": stat.ill = int(v)
+                elif k == "j2": stat.j2 = int(v)
+                elif k == "j2z": stat.j2z = int(v)
+            changed = True
+        elif ln.startswith("USB "):
+            for k, v in re.findall(r"(\w+)=(\d+)", ln):
+                if k == "rst": stat.usb_rst = int(v)
+                elif k == "err": stat.usb_err = int(v)
+                elif k == "susp": stat.usb_susp = int(v)
+                elif k == "drop": stat.usb_drop = int(v)
+                elif k == "pma": stat.usb_pma = int(v)
+            changed = True
+    except ValueError:
+        return False
     return changed
 
 
@@ -245,7 +266,7 @@ class SerialWorker:
     def start(self):
         if serial is None:
             raise RuntimeError("未安装 pyserial，请执行 pip install pyserial")
-        self._ser = serial.Serial(self.port, baudrate=self.baud, timeout=0.04, write_timeout=0.5)
+        self._ser = serial.Serial(self.port, baudrate=self.baud, timeout=0.03, write_timeout=1.5)
         self._ser.reset_input_buffer()
         self._ser.dtr = True
         self._stop.clear()
@@ -256,19 +277,14 @@ class SerialWorker:
         self.tx_q.put(cmd)
 
     def stop(self):
+        """Signal worker thread to send STREAM OFF and close handle on its own thread."""
         self._stop.set()
-        ser = self._ser
-        if ser is not None:
-            try:
-                ser.write(b"STREAM OFF\r\n")
-                ser.flush()
-            except Exception:
-                pass
         if self._thread is not None:
-            self._thread.join(timeout=0.8)
-        if ser is not None:
+            self._thread.join(timeout=1.2)
+            self._thread = None
+        if self._ser is not None:
             try:
-                ser.close()
+                self._ser.close()
             except Exception:
                 pass
             self._ser = None
@@ -276,48 +292,74 @@ class SerialWorker:
     def _run(self):
         buf = bytearray()
         last_stat_t = 0.0
+        timeout_streak = 0
+        ser = self._ser
         try:
-            self._ser.write(b"STAT\r\nSTREAM ON 25\r\n")
+            if ser is None:
+                return
+            ser.write(b"STAT\r\nSTREAM ON 25\r\n")
             last_stat_t = time.time()
             while not self._stop.is_set():
-                # Drain outgoing commands
-                while True:
-                    try:
-                        cmd = self.tx_q.get_nowait()
-                    except queue.Empty:
-                        break
-                    self._ser.write((cmd.strip() + "\r\n").encode("ascii", errors="ignore"))
-                    self._ser.flush()
-
-                # Poll STAT every 1.0 s for Heydemann details
-                now = time.time()
-                if (now - last_stat_t) >= 1.0:
-                    last_stat_t = now
-                    self._ser.write(b"STAT\r\n")
-
-                data = self._ser.read(1024)
-                if data:
-                    buf.extend(data)
+                try:
+                    # Drain outgoing commands without cross-thread flush/races
                     while True:
-                        idx = buf.find(b"\n")
-                        if idx < 0:
+                        try:
+                            cmd = self.tx_q.get_nowait()
+                        except queue.Empty:
                             break
-                        line = buf[:idx].decode("ascii", errors="replace").strip()
-                        del buf[:idx + 1]
-                        if not line:
-                            continue
-                        if line.startswith(("STAT ", "SIG ", "CAL ", "OUT ", "CNT ")):
-                            self.rx_q.put(("stat", line))
-                        elif line.startswith(("OK ", "ERR ")):
-                            self.rx_q.put(("msg", line))
-                        else:
-                            s = parse_stream_line(line)
-                            if s is not None:
-                                self.rx_q.put(("sample", s))
-                else:
-                    time.sleep(0.005)
+                        ser.write((cmd.strip() + "\r\n").encode("ascii", errors="ignore"))
+                        timeout_streak = 0
+
+                    # Poll STAT every 1.0 s for Heydemann & USB diagnostics
+                    now = time.time()
+                    if (now - last_stat_t) >= 1.0:
+                        last_stat_t = now
+                        ser.write(b"STAT\r\n")
+                        timeout_streak = 0
+
+                    n_wait = ser.in_waiting
+                    data = ser.read(min(max(n_wait, 1), 2048))
+                    if data:
+                        timeout_streak = 0
+                        buf.extend(data)
+                        while True:
+                            idx = buf.find(b"\n")
+                            if idx < 0:
+                                break
+                            line = buf[:idx].decode("ascii", errors="replace").strip()
+                            del buf[:idx + 1]
+                            if not line:
+                                continue
+                            if line.startswith(("STAT ", "SIG ", "CAL ", "OUT ", "CNT ", "USB ")):
+                                self.rx_q.put(("stat", line))
+                            elif line.startswith(("OK ", "ERR ")):
+                                self.rx_q.put(("msg", line))
+                            else:
+                                s = parse_stream_line(line)
+                                if s is not None:
+                                    self.rx_q.put(("sample", s))
+                    else:
+                        time.sleep(0.005)
+                except serial.SerialTimeoutException as e:
+                    timeout_streak += 1
+                    self.rx_q.put(("warn", f"串口写超时 ({timeout_streak}/3): {e}"))
+                    if timeout_streak >= 3:
+                        self.rx_q.put(("error", f"连续写超时: {e}"))
+                        break
+                    time.sleep(0.05)
         except Exception as e:
             self.rx_q.put(("error", str(e)))
+        finally:
+            if ser is not None:
+                try:
+                    ser.write(b"STREAM OFF\r\n")
+                except Exception:
+                    pass
+                try:
+                    ser.close()
+                except Exception:
+                    pass
+                self._ser = None
 
 
 class Interp1000MonitorApp:
@@ -336,6 +378,9 @@ class Interp1000MonitorApp:
         self.stat = StatSnapshot()
         self.latest: Optional[StreamSample] = None
         self.connected = False
+        self._user_disconnected = False
+        self._reconnect_job: Optional[str] = None
+        self._reconnect_attempts = 0
         self._controls_synced = False
         self._last_msg = "就绪"
 
@@ -604,36 +649,83 @@ class Interp1000MonitorApp:
         elif names and self.port_var.get() not in names:
             self.port_var.set(names[0])
 
+    def _cancel_reconnect(self):
+        if self._reconnect_job is not None:
+            try:
+                self.root.after_cancel(self._reconnect_job)
+            except Exception:
+                pass
+            self._reconnect_job = None
+
     def _toggle_connect(self):
-        if self.connected:
-            self._disconnect()
+        if self.connected or (self._reconnect_job is not None):
+            self._user_disconnect()
         else:
+            self._user_disconnected = False
             self._connect()
 
-    def _connect(self):
+    def _user_disconnect(self):
+        self._user_disconnected = True
+        self._cancel_reconnect()
+        self._reconnect_attempts = 0
+        self._disconnect()
+
+    def _connect(self, silent: bool = False) -> bool:
         port = self.port_var.get().strip()
         if not port:
-            messagebox.showwarning("提示", "未检测到可用串口，请插上 STM32 USB 后点击刷新。")
-            return
+            if not silent:
+                messagebox.showwarning("提示", "未检测到可用串口，请插上 STM32 USB 后点击刷新。")
+            return False
         try:
-            self.worker = SerialWorker(port)
-            self.worker.start()
+            self._cancel_reconnect()
+            worker = SerialWorker(port)
+            worker.start()
+            self.worker = worker
             self.connected = True
+            self._user_disconnected = False
+            recovered = self._reconnect_attempts > 0
+            self._reconnect_attempts = 0
             self._controls_synced = False
             self.btn_conn.configure(text="断开", bg="#DC2626")
             self.badge_conn.configure(text=f"● 已连接 {port}", bg="#15803D", fg="#FFFFFF")
-            self._set_status(f"已连接 {port}，实时采样中...")
+            if recovered:
+                self._set_status(f"已自动恢复连接 {port}。")
+            else:
+                self._set_status(f"已连接 {port}，实时采样中...")
+            return True
         except Exception as e:
             self.worker = None
-            messagebox.showerror("连接失败", f"无法打开 {port}:\n{e}")
+            if not silent:
+                messagebox.showerror("连接失败", f"无法打开 {port}:\n{e}")
+            return False
+
+    def _schedule_reconnect(self, reason: str):
+        if self._user_disconnected:
+            return
+        self._cancel_reconnect()
+        self._reconnect_attempts += 1
+        self.btn_conn.configure(text="取消重连", bg="#B45309")
+        self.badge_conn.configure(text=f"● 重连中 ({self._reconnect_attempts})", bg="#D97706", fg="#FFFFFF")
+        self._set_status(f"串口异常 ({reason})，1秒后自动重连...")
+        self._reconnect_job = self.root.after(1000, self._try_reconnect)
+
+    def _try_reconnect(self):
+        self._reconnect_job = None
+        if self._user_disconnected or self.connected:
+            return
+        self._refresh_ports()
+        if self._connect(silent=True):
+            return
+        self._schedule_reconnect("等待设备就绪")
 
     def _disconnect(self):
         if self.worker is not None:
             self.worker.stop()
             self.worker = None
         self.connected = False
-        self.btn_conn.configure(text="连接", bg="#2563EB")
-        self.badge_conn.configure(text="● 未连接", bg="#334155", fg="#E2E8F0")
+        if self._reconnect_job is None:
+            self.btn_conn.configure(text="连接", bg="#2563EB")
+            self.badge_conn.configure(text="● 未连接", bg="#334155", fg="#E2E8F0")
         self._set_status("已断开串口。")
 
     def _send(self, cmd: str):
@@ -678,7 +770,7 @@ class Interp1000MonitorApp:
             return
         if messagebox.askyesno("确认重启", "将安全关闭 J1/J3 供电并重启进入 USB Bootloader (0x08000000)，是否继续？"):
             self._send("BOOT")
-            self.root.after(200, self._disconnect)
+            self.root.after(200, self._user_disconnect)
 
     def _clear_plots(self):
         self.lissajous_pts.clear()
@@ -724,9 +816,15 @@ class Interp1000MonitorApp:
                             self._controls_synced = True
                 elif kind == "msg":
                     self._set_status(f"设备回复: {payload}")
+                elif kind == "warn":
+                    self._set_status(f"串口提示: {payload}")
                 elif kind == "error":
+                    reason = str(payload)
                     self._disconnect()
-                    self._set_status(f"串口断开: {payload}")
+                    if not self._user_disconnected:
+                        self._schedule_reconnect(reason)
+                    else:
+                        self._set_status(f"串口断开: {reason}")
                     break
 
         self._update_readouts()
@@ -902,6 +1000,8 @@ class Interp1000MonitorApp:
         cv.create_text(w - pad_r + 4, h - pad_b, anchor="sw", text=f"-{v_abs}", fill="#F97316", font=("Consolas", 8))
 
     def _on_close(self):
+        self._user_disconnected = True
+        self._cancel_reconnect()
         self._disconnect()
         self.root.destroy()
 
@@ -924,16 +1024,20 @@ def run_self_test() -> int:
     assert sample is not None
     assert sample.dec == 4000 and sample.j2 == 4000 and sample.ill == 0 and sample.v5_mv == 4420
 
-    # 2. Parse 5-line STAT
+    # 2. Parse 6-line STAT (incl. USB diagnostics) & malformed-line resilience
     st = StatSnapshot()
     for ln in (
         "STAT mode=AUTO drive=GPIO tmin_us=10 hyst=90 zwidth=1 zmode=CYCLE dir=0 lpf=4 still=12 lock=1 pwr=ON en_j1=1 en_j3=1 v5_mv=4420",
         "CAL valid=1 fits=20 sectors=0xFFFFFFFF off=(-54,147) gs=13546 gc=14437 pk=-614 dphi_deg=-2.32 rms_pct=1.27",
         "OUT tgt=-893 emit=-893 lag=0 peak_lag=12 vel_e/s=0 Z=1/22 flt=[]",
         "CNT dec=-893 ill=0 j2=-893 j2z=22",
+        "USB rst=1 err=2 susp=3 drop=4 pma=5",
     ):
         assert update_stat_from_line(st, ln)
     assert st.dec == -893 and st.j2 == -893 and st.cal_valid == 1 and st.sectors == 0xFFFFFFFF
+    assert st.usb_rst == 1 and st.usb_err == 2 and st.usb_susp == 3 and st.usb_drop == 4 and st.usb_pma == 5
+    assert not update_stat_from_line(st, "STAT v5_mv=CORRUPT tmin_us=abc")
+    assert not update_stat_from_line(st, "CAL rms_pct=not_a_float")
 
     # 3. Unit conversion (including standard 1.000 Vpp = 4914 counts)
     um_s, mm_s, cyc_s = format_displacement(4000)

@@ -45,6 +45,7 @@ public:
         sector_updates_ = 0U;
         last_fit_updates_ = 0U;
         last_sector_bin_ = 0xFFU;
+        prev_sector_bin_ = 0xFFU;
         last_sample_phase_q31_ = 0;
         has_last_sample_ = false;
         running_rad_q4_ = 0U;
@@ -58,6 +59,7 @@ public:
         sector_updates_ = 0U;
         last_fit_updates_ = 0U;
         last_sector_bin_ = 0xFFU;
+        prev_sector_bin_ = 0xFFU;
         last_sample_phase_q31_ = 0;
         has_last_sample_ = false;
         running_rad_q4_ = 0U;
@@ -161,12 +163,18 @@ public:
                 sector_cos_q3_[bin] += (c_q3 - sector_cos_q3_[bin]) >> 3;
             }
             if (is_new_sector) {
+                const bool moved_past_prev = (static_cast<uint8_t>(bin) != prev_sector_bin_);
+                prev_sector_bin_ = last_sector_bin_;
                 last_sector_bin_ = static_cast<uint8_t>(bin);
-                sector_updates_++;
-                if (sector_mask_ == kFullSectorMask) {
-                    if (!params_.valid || ((sector_updates_ - last_fit_updates_) >= kRefitHitInterval)) {
-                        fit_ready_ = true;
+                if (moved_past_prev) {
+                    sector_updates_++;
+                    if (sector_mask_ == kFullSectorMask) {
+                        if (!params_.valid || ((sector_updates_ - last_fit_updates_) >= kRefitHitInterval)) {
+                            fit_ready_ = true;
+                        }
                     }
+                } else if ((sector_mask_ == kFullSectorMask) && !params_.valid) {
+                    fit_ready_ = true;
                 }
             }
         }
@@ -391,6 +399,7 @@ private:
     uint32_t sector_updates_        = 0U;
     uint32_t last_fit_updates_      = 0U;
     uint8_t  last_sector_bin_       = 0xFFU;
+    uint8_t  prev_sector_bin_       = 0xFFU;
     int32_t  last_sample_phase_q31_ = 0;
     bool     has_last_sample_       = false;
     uint32_t running_rad_q4_        = 0U;

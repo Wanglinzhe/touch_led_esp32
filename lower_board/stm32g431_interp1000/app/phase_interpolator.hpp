@@ -41,6 +41,10 @@ public:
         logical_zero_offset_ = target_edge_64_;
     }
 
+    void setLogicalOrigin(int64_t edge64) {
+        logical_zero_offset_ = edge64;
+    }
+
     /**
      * Update unwrapped phase and target quadrature edge count.
      * phase_q31: Q1.31 in [-2^31, +2^31-1] representing [-pi, +pi).

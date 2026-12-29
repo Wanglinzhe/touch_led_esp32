@@ -177,7 +177,7 @@ void printStat(const InterpEngine &engine, const Stm32InterpHal &hal) {
         IrqGuard lock;
         t = engine.telemetry();
     }
-    char out[512];
+    char out[640];
     Buf b{out, sizeof(out)};
     b.str("STAT mode=");
     if (cfg.cal_mode == CalMode::AutoOnline) { b.str("AUTO"); }
@@ -233,6 +233,13 @@ void printStat(const InterpEngine &engine, const Stm32InterpHal &hal) {
     b.str(" ill="); b.u32(t.illegal_jumps);
     b.str(" j2="); b.i32(t.j2_tim2_count);
     b.str(" j2z="); b.u32(t.j2_z_count);
+    b.str("\r\n");
+
+    b.str("USB rst="); b.u32(g_usb_stats.reset_cnt);
+    b.str(" err="); b.u32(g_usb_stats.err_cnt);
+    b.str(" susp="); b.u32(g_usb_stats.suspend_cnt);
+    b.str(" drop="); b.u32(g_usb_stats.tx_drop);
+    b.str(" pma="); b.u32(g_usb_stats.pmaovr_cnt);
     b.str("\r\n");
 
     usbWrite(out, b.pos);
@@ -412,9 +419,18 @@ int main() {
     uint32_t next_pwr_ms = 0U;
     uint16_t v5_mv = 0U;
     bool ocp_latched = false;
+    uint32_t prev_dtr = 0U;
 
     while (true) {
         hal.pollUsb();
+
+        /* Stop periodic telemetry stream when host closes COM port (DTR 1 -> 0).
+         * Do NOT gate usbWrite on dtr so WinSerial / bootloader tools keep working. */
+        const uint32_t cur_dtr = g_usb_stats.dtr;
+        if ((prev_dtr != 0U) && (cur_dtr == 0U)) {
+            stream_en = false;
+        }
+        prev_dtr = cur_dtr;
 
         /* Process USB CDC CLI lines */
         uint8_t rx[32];

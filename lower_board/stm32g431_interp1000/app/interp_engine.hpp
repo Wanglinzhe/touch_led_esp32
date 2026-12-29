@@ -108,6 +108,7 @@ private:
     volatile uint32_t adc_sample_cnt_ = 0U;
 
     uint32_t last_vel_ms_  = 0U;
+    uint32_t last_fit_ms_  = 0U;
     int64_t  last_vel_e64_ = 0;
     int32_t  vel_edges_s_  = 0;
 

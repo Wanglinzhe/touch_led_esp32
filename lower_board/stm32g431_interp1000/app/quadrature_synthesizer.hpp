@@ -28,6 +28,7 @@ public:
     void reset() {
         emitted_edge_32_   = 0;
         emitted_edge_64_   = 0;
+        cycle_pos_         = 0;
         backlog_           = 0;
         peak_backlog_      = 0;
         overspeed_flag_    = false;
@@ -84,6 +85,10 @@ public:
     void syncToEdge(int32_t edge32, int64_t edge64) {
         emitted_edge_32_ = edge32;
         emitted_edge_64_ = edge64;
+        constexpr int64_t kMod = static_cast<int64_t>(kEdgesPerCycle);
+        int64_t m = edge64 % kMod;
+        if (m < 0) { m += kMod; }
+        cycle_pos_       = static_cast<int32_t>(m);
         backlog_         = 0;
         last_dir_        = 0;
         hold_ticks_      = 2U;
@@ -129,12 +134,18 @@ public:
             if (want_dir > 0) {
                 emitted_edge_32_++;
                 emitted_edge_64_++;
+                if (++cycle_pos_ >= static_cast<int32_t>(kEdgesPerCycle)) {
+                    cycle_pos_ = 0;
+                }
                 last_dir_   = 1;
                 hold_ticks_ = 0U;
                 moved       = true;
             } else if (want_dir < 0) {
                 emitted_edge_32_--;
                 emitted_edge_64_--;
+                if (--cycle_pos_ < 0) {
+                    cycle_pos_ = static_cast<int32_t>(kEdgesPerCycle) - 1;
+                }
                 last_dir_   = -1;
                 hold_ticks_ = 0U;
                 moved       = true;
@@ -149,14 +160,12 @@ public:
         /* Index Z pulse management */
         if (z_mode == ZMode::PerCycle) {
             /* Phase-locked: 1 Z pulse per 4000 quadrature edges (1000 A/B cycles = 1 1Vpp period),
-             * aligned to exact Gray-code state A=1, B=1 (m == 2). */
+             * aligned to exact Gray-code state A=1, B=1 (m == 2). Zero 64-bit modulo in Priority-0 ISR. */
             z_pending_ = false;
             z_active_  = false;
-            constexpr int64_t kMod = static_cast<int64_t>(kEdgesPerCycle);
-            int64_t m = emitted_edge_64_ % kMod;
-            if (m < 0) { m += kMod; }
-            const int64_t w = (z_width_edges < kZWidthMin) ? 1LL : static_cast<int64_t>(z_width_edges);
-            out_z = (m >= 2LL) && (m < (2LL + w));
+            const int32_t m = cycle_pos_;
+            const int32_t w = (z_width_edges < kZWidthMin) ? 1 : static_cast<int32_t>(z_width_edges);
+            out_z = (m >= 2) && (m < (2 + w));
             if (out_z && !prev_out_z_) {
                 z_out_count_++;
             }
@@ -219,6 +228,7 @@ public:
 private:
     volatile int32_t  emitted_edge_32_  = 0;
     volatile int64_t  emitted_edge_64_  = 0;
+    int32_t           cycle_pos_        = 0;
     volatile int32_t  backlog_          = 0;
     volatile int32_t  peak_backlog_     = 0;
     volatile bool     overspeed_flag_   = false;

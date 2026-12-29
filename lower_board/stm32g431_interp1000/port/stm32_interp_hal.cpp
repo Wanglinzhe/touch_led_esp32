@@ -147,10 +147,10 @@ void Stm32InterpHal::initGpio() {
     g.Pin  = PIN_J1_UART_RX | PIN_J2_UART_RX;
     HAL_GPIO_Init(GPIOB, &g);
 
-    /* Push-pull outputs: power switches, J3 Z, J3 P/Q open-drain gates */
+    /* Push-pull outputs: power switches, J3 Z (LOW slew to cut EMI near PA11/PA12 USB), J3 P/Q */
     g.Mode  = GPIO_MODE_OUTPUT_PP;
     g.Pull  = GPIO_NOPULL;
-    g.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
+    g.Speed = GPIO_SPEED_FREQ_LOW;
     g.Pin   = PIN_J3_Z;
     HAL_GPIO_Init(GPIOA, &g);
 
@@ -528,7 +528,7 @@ void Stm32InterpHal::setDriveMode(DriveMode mode) {
         GPIOA->BSRR = (static_cast<uint32_t>(PIN_J3_A | PIN_J3_B) << 16U);
         g.Mode  = GPIO_MODE_OUTPUT_PP;
         g.Pull  = GPIO_NOPULL;
-        g.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
+        g.Speed = GPIO_SPEED_FREQ_LOW;
         g.Pin   = PIN_J3_A | PIN_J3_B;
         HAL_GPIO_Init(GPIOA, &g);
     }

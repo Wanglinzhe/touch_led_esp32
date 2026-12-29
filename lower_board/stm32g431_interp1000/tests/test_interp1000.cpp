@@ -159,6 +159,20 @@ void testHeydemannCalibration() {
         cal.feedSample(rs, rc, ph, rad, CalMode::AutoOnline);
     }
     assertTrue(!cal.fitReady(), "stationary samples in one sector must not re-trigger fit");
+
+    /* Confirm oscillating 5000 times right across a sector boundary (k <-> k+1)
+     * does NOT trigger a refit storm */
+    const double boundary_theta = kPi / 16.0;  /* 11.25 deg boundary */
+    for (int i = 0; i < 5000; ++i) {
+        const double theta = boundary_theta + ((i & 1) ? 0.015 : -0.015);
+        const int16_t rs = static_cast<int16_t>(std::lround(kOffS + kAmpS * std::sin(theta)));
+        const int16_t rc = static_cast<int16_t>(std::lround(kOffC + kAmpC * std::cos(theta + kDeltaR)));
+        int32_t ph = 0;
+        uint16_t rad = 0U;
+        swPhaseMod(rc, rs, ph, rad);
+        cal.feedSample(rs, rc, ph, rad, CalMode::AutoOnline);
+    }
+    assertTrue(!cal.fitReady(), "boundary oscillation (k <-> k+1) must not re-trigger fit");
 }
 
 void testInterpolationAndReversal() {
@@ -215,6 +229,30 @@ void testInterpolationAndReversal() {
     assertTrue(dec.count == tel.emitted_edge_64, "decoder count mismatch vs emitted count");
     assertTrue(tel.illegal_jumps == 0U, "self-decoder reported illegal jumps");
     assertTrue(tel.decoded_edge_64 == tel.emitted_edge_64, "self-decoder count mismatch");
+
+    /* Verify ZERO pressed while lag != 0 keeps Gray-code phase continuous (0 illegal jumps) */
+    for (int i = 1; i <= 50; ++i) {
+        const double theta = 2.0 * kPi + (static_cast<double>(i) / 200.0) * (2.0 * kPi);
+        const int16_t rs = static_cast<int16_t>(std::lround(4096.0 * std::sin(theta)));
+        const int16_t rc = static_cast<int16_t>(std::lround(4096.0 * std::cos(theta)));
+        eng.onAdcSampleIsr(rs, rc, &swPhaseMod);
+    }
+    assertTrue(eng.synthesizer().backlog() != 0 ||
+               eng.interpolator().targetEdge32() != eng.synthesizer().emittedEdge32(),
+               "expected nonzero lag before mid-motion ZERO");
+    eng.zeroPosition();
+    for (int t = 0; t < 2000; ++t) {
+        bool a = false, b = false, z = false;
+        eng.onTim7TickIsr(a, b, z);
+        eng.observeOutputAbIsr(a, b);
+        dec.feed(a, b);
+    }
+    const InterpTelemetry tel_z = eng.telemetry();
+    assertTrue(dec.illegal_jumps == 0, "illegal Gray-code jump after mid-motion ZERO");
+    assertTrue(tel_z.illegal_jumps == 0U, "self-decoder illegal jump after mid-motion ZERO");
+    assertTrue(tel_z.decoded_edge_64 == tel_z.emitted_edge_64,
+               "self-decoder mismatch vs logical emitted count after mid-motion ZERO");
+    assertTrue(tel_z.backlog == 0, "synthesizer failed to settle after mid-motion ZERO");
 }
 
 void testStandstillHysteresis() {
