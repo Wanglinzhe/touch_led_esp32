@@ -50,6 +50,7 @@ void Stm32InterpHal::init(InterpEngine &engine) {
     initGpio();
     initCordic();
     initAnalog();
+    setDriveMode(engine.config().drive_mode);
     initTimers();
     initUsb();
     initWatchdog();

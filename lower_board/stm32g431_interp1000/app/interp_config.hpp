@@ -23,12 +23,13 @@ constexpr uint32_t kBkpBootMagic      = 0xB007C0DEU;
 constexpr uint32_t kNvMagic           = 0x4B53314BU;  /* "KS1K" */
 constexpr uint16_t kNvVersion         = 1U;
 
-/* J3 DAC symmetric levels (PA4/PA5 -> R55/R62=1k -> THS4521 U4/U5 with VOCM_1V25=1.25V)
- * Applied board zero-offset trim in HAL is -57 counts, so:
- *   low_raw  = 0    -> clamped 0    (0.000 V)
- *   high_raw = 3982 -> trimmed 3925 (~2.396 V, symmetric around ~1.20 V) */
-constexpr uint16_t kDacLowCode        = 0U;
-constexpr uint16_t kDacHighCode       = 3982U;
+/* J3 DAC symmetric levels (PA4/PA5 -> R55/R62 -> THS4521 U4/U5 with VOCM_1V25=1.25V)
+ * Kept inside STM32G4 DAC output-buffer linear range [0.20 V, 2.30 V] to avoid
+ * bottom-rail NMOS pull-down saturation. With -57 board trim:
+ *   low_raw  = 360  -> trimmed 303  (~0.19 V)
+ *   high_raw = 3740 -> trimmed 3683 (~2.25 V) */
+constexpr uint16_t kDacLowCode        = 360U;
+constexpr uint16_t kDacHighCode       = 3740U;
 
 /* Default runtime tuning limits */
 constexpr uint16_t kMinEdgeUsDefault  = 12U;   /* 83.3 kEdges/s (~20.8 kHz A/B), safe for stock 1k+10nF */
@@ -73,7 +74,7 @@ enum class CalMode : uint8_t {
 };
 
 struct RuntimeConfig {
-    DriveMode drive_mode     = DriveMode::DacSymmetric;
+    DriveMode drive_mode     = DriveMode::GpioPushPull;
     CalMode   cal_mode       = CalMode::AutoOnline;
     uint16_t  min_edge_us    = kMinEdgeUsDefault;
     uint16_t  hyst_q8        = kHystQ8Default;

@@ -333,7 +333,7 @@ void testLosAndOverspeed() {
 void testNvRecordCrc() {
     std::printf("[6/6] Testing NV record CRC32 round-trip & corruption check...\n");
     InterpEngine eng1;
-    eng1.setDriveMode(DriveMode::GpioPushPull);
+    eng1.setDriveMode(DriveMode::DacSymmetric);
     eng1.setCalMode(CalMode::Frozen);
     eng1.setMinEdgeUs(4U);
     eng1.setHystQ8(64U);
@@ -348,7 +348,7 @@ void testNvRecordCrc() {
 
     InterpEngine eng2;
     eng2.applyNvRecord(rec);
-    assertTrue(eng2.config().drive_mode == DriveMode::GpioPushPull, "drive_mode mismatch");
+    assertTrue(eng2.config().drive_mode == DriveMode::DacSymmetric, "drive_mode mismatch");
     assertTrue(eng2.config().cal_mode == CalMode::Frozen, "cal_mode mismatch");
     assertTrue(eng2.config().min_edge_us == 4U, "min_edge_us mismatch");
     assertTrue(eng2.config().hyst_q8 == 64U, "hyst_q8 mismatch");

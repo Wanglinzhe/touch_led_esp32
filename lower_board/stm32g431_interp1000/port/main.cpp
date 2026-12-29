@@ -153,7 +153,7 @@ void printHelp() {
         "  STREAM ON [ms]     Start CSV telemetry (default 100ms)\r\n"
         "  STREAM OFF         Stop CSV telemetry\r\n"
         "  CAL AUTO|FREEZE|BYPASS|RESET\r\n"
-        "  DRIVE DAC|GPIO     J3 PA4/PA5 drive mode (default DAC)\r\n"
+        "  DRIVE DAC|GPIO     J3 PA4/PA5 drive mode (default GPIO)\r\n"
         "  TMIN <2..200>      Min edge spacing in us (default 12)\r\n"
         "  HYST <0..120>      Hysteresis in 1/256 edge (default 90)\r\n"
         "  ZWIDTH <1..4>      Z pulse width in edges (default 1)\r\n"
