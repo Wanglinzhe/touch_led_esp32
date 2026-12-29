@@ -1,0 +1,685 @@
+#include "stm32_interp_hal.hpp"
+
+#include <cstring>
+#include <new>
+
+#include "interp_engine.hpp"
+#include "usb_cdc.h"
+
+namespace grating::interp1000 {
+
+Stm32InterpHal &Stm32InterpHal::instance() {
+    alignas(Stm32InterpHal) static unsigned char s_storage[sizeof(Stm32InterpHal)];
+    static Stm32InterpHal *const s_instance = new (s_storage) Stm32InterpHal();
+    return *s_instance;
+}
+
+uint16_t Stm32InterpHal::applyBoardDacTrim(uint16_t code) {
+#if defined(BOARD_J3_AUTO_ZERO_COMP) && (BOARD_J3_AUTO_ZERO_COMP != 0)
+    int32_t v = static_cast<int32_t>(code) + BOARD_J3_DAC_ZERO_OFFSET_COUNTS;
+    if (v < 0) { v = 0; }
+    if (v > 4095) { v = 4095; }
+    return static_cast<uint16_t>(v);
+#else
+    return code;
+#endif
+}
+
+[[noreturn]] void Stm32InterpHal::enterSafeFaultState() {
+    __disable_irq();
+    TIM6->CR1 &= ~TIM_CR1_CEN;
+    TIM7->CR1 &= ~TIM_CR1_CEN;
+    HAL_GPIO_WritePin(PIN_PWR_J1_PORT, PIN_PWR_J1_EN, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(PIN_PWR_J2_PORT, PIN_PWR_J2_EN, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(PIN_PWR_J3_PORT, PIN_PWR_J3_EN, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(PIN_J3_Z_PORT, PIN_J3_Z, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(PIN_J3_P_PORT, PIN_J3_P, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(PIN_J3_Q_PORT, PIN_J3_Q, GPIO_PIN_SET);
+    while (true) {
+        /* Halt safely (IWDG resets MCU when enabled). */
+    }
+}
+
+void Stm32InterpHal::init(InterpEngine &engine) {
+    engine_ = &engine;
+    dac_low_trimmed_  = applyBoardDacTrim(kDacLowCode);
+    dac_high_trimmed_ = applyBoardDacTrim(kDacHighCode);
+
+    HAL_Init();
+    initClocksAndVref();
+    initGpio();
+    initCordic();
+    initAnalog();
+    initTimers();
+    initUsb();
+    initWatchdog();
+}
+
+void Stm32InterpHal::initClocksAndVref() {
+    RCC_OscInitTypeDef osc{};
+    RCC_ClkInitTypeDef clk{};
+
+    HAL_PWREx_ControlVoltageScaling(PWR_REGULATOR_VOLTAGE_SCALE1_BOOST);
+
+    osc.OscillatorType = RCC_OSCILLATORTYPE_HSE;
+    osc.HSEState       = RCC_HSE_ON;
+    osc.PLL.PLLState   = RCC_PLL_ON;
+    osc.PLL.PLLSource  = RCC_PLLSOURCE_HSE;
+    osc.PLL.PLLM       = RCC_PLLM_DIV6; /* 24 MHz / 6 = 4 MHz PFD */
+    osc.PLL.PLLN       = 85U;           /* 340 MHz VCO */
+    osc.PLL.PLLP       = RCC_PLLP_DIV6;
+    osc.PLL.PLLQ       = RCC_PLLQ_DIV2;
+    osc.PLL.PLLR       = RCC_PLLR_DIV2; /* 170 MHz SYSCLK */
+
+    if (HAL_RCC_OscConfig(&osc) != HAL_OK) {
+        /* Fallback to 16 MHz internal HSI -> 170 MHz PLL */
+        std::memset(&osc, 0, sizeof(osc));
+        osc.OscillatorType      = RCC_OSCILLATORTYPE_HSI;
+        osc.HSIState            = RCC_HSI_ON;
+        osc.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+        osc.PLL.PLLState        = RCC_PLL_ON;
+        osc.PLL.PLLSource       = RCC_PLLSOURCE_HSI;
+        osc.PLL.PLLM            = RCC_PLLM_DIV4;
+        osc.PLL.PLLN            = 85U;
+        osc.PLL.PLLP            = RCC_PLLP_DIV6;
+        osc.PLL.PLLQ            = RCC_PLLQ_DIV2;
+        osc.PLL.PLLR            = RCC_PLLR_DIV2;
+        if (HAL_RCC_OscConfig(&osc) != HAL_OK) {
+            enterSafeFaultState();
+        }
+    }
+
+    clk.ClockType      = RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK |
+                         RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2;
+    clk.SYSCLKSource   = RCC_SYSCLKSOURCE_PLLCLK;
+    clk.AHBCLKDivider  = RCC_SYSCLK_DIV1;
+    clk.APB1CLKDivider = RCC_HCLK_DIV1;
+    clk.APB2CLKDivider = RCC_HCLK_DIV1;
+    if (HAL_RCC_ClockConfig(&clk, FLASH_LATENCY_4) != HAL_OK) {
+        enterSafeFaultState();
+    }
+
+    /* Internal 2.500 V reference on VREF+ */
+    __HAL_RCC_SYSCFG_CLK_ENABLE();
+    HAL_SYSCFG_VREFBUF_VoltageScalingConfig(SYSCFG_VREFBUF_VOLTAGE_SCALE1);
+    HAL_SYSCFG_VREFBUF_HighImpedanceConfig(SYSCFG_VREFBUF_HIGH_IMPEDANCE_DISABLE);
+    if (HAL_SYSCFG_EnableVREFBUF() != HAL_OK) {
+        enterSafeFaultState();
+    }
+}
+
+void Stm32InterpHal::initGpio() {
+    GPIO_InitTypeDef g{};
+
+    __HAL_RCC_GPIOA_CLK_ENABLE();
+    __HAL_RCC_GPIOB_CLK_ENABLE();
+    __HAL_RCC_GPIOC_CLK_ENABLE();
+    __HAL_RCC_GPIOF_CLK_ENABLE();
+
+    /* Safe pre-loaded output states */
+    HAL_GPIO_WritePin(PIN_PWR_J1_PORT, PIN_PWR_J1_EN, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(PIN_PWR_J2_PORT, PIN_PWR_J2_EN, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(PIN_PWR_J3_PORT, PIN_PWR_J3_EN, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(PIN_J3_Z_PORT, PIN_J3_Z, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(PIN_J3_P_PORT, PIN_J3_P, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(PIN_J3_Q_PORT, PIN_J3_Q, GPIO_PIN_SET);
+
+    /* Analog inputs: J1 SIN/COS (PA0,1,6,7), 5V monitor (PB1), J3 DAC (PA4,5) */
+    g.Mode = GPIO_MODE_ANALOG;
+    g.Pull = GPIO_NOPULL;
+    g.Pin  = PIN_J1_SIN_P | PIN_J1_SIN_N | PIN_J1_COS_P | PIN_J1_COS_N |
+             PIN_J3_A | PIN_J3_B | PIN_HOST_I2C_SDA | PIN_HOST_I2C_SCL | PIN_HOST_DRDY;
+    HAL_GPIO_Init(GPIOA, &g);
+
+    g.Pin = PIN_RAIL_5V;
+    HAL_GPIO_Init(GPIOB, &g);
+
+    /* Isolate J1/J2 UART pins to prevent back-powering */
+    g.Mode  = GPIO_MODE_INPUT;
+    g.Pull  = GPIO_PULLDOWN;
+    g.Speed = GPIO_SPEED_FREQ_LOW;
+    g.Pin   = PIN_J1_UART_TX | PIN_J2_UART_TX;
+    HAL_GPIO_Init(GPIOB, &g);
+    HAL_GPIO_WritePin(GPIOB, PIN_J1_UART_RX | PIN_J2_UART_RX, GPIO_PIN_RESET);
+    g.Mode = GPIO_MODE_OUTPUT_OD;
+    g.Pull = GPIO_NOPULL;
+    g.Pin  = PIN_J1_UART_RX | PIN_J2_UART_RX;
+    HAL_GPIO_Init(GPIOB, &g);
+
+    /* Push-pull outputs: power switches, J3 Z, J3 P/Q open-drain gates */
+    g.Mode  = GPIO_MODE_OUTPUT_PP;
+    g.Pull  = GPIO_NOPULL;
+    g.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
+    g.Pin   = PIN_J3_Z;
+    HAL_GPIO_Init(GPIOA, &g);
+
+    g.Speed = GPIO_SPEED_FREQ_MEDIUM;
+    g.Pin   = PIN_PWR_J3_EN;
+    HAL_GPIO_Init(GPIOA, &g);
+
+    g.Pin = PIN_PWR_J1_EN | PIN_PWR_J2_EN;
+    HAL_GPIO_Init(GPIOB, &g);
+
+    g.Pin = PIN_J3_P | PIN_J3_Q;
+    HAL_GPIO_Init(GPIOC, &g);
+
+    /* Digital inputs: OCP fault (active-LOW, pull-up) and J1 P/Q limits */
+    g.Mode = GPIO_MODE_INPUT;
+    g.Pull = GPIO_PULLUP;
+    g.Pin  = PIN_PWR_FLT;
+    HAL_GPIO_Init(PIN_PWR_FLT_PORT, &g);
+
+    g.Pull = GPIO_NOPULL;
+    g.Pin  = PIN_J1_P | PIN_J1_Q;
+    HAL_GPIO_Init(GPIOB, &g);
+
+    /* J1 Z (PB0 EXTI0 rising-edge active-HIGH from AM26LV32E Ch4) */
+    g.Mode = GPIO_MODE_IT_RISING;
+    g.Pull = GPIO_NOPULL;
+    g.Pin  = PIN_J1_Z;
+    HAL_GPIO_Init(PIN_J1_Z_PORT, &g);
+    HAL_NVIC_SetPriority(EXTI0_IRQn, 1, 0);
+    HAL_NVIC_EnableIRQ(EXTI0_IRQn);
+}
+
+void Stm32InterpHal::initCordic() {
+    __HAL_RCC_CORDIC_CLK_ENABLE();
+    /* FUNC=PHASE (2), PRECISION=6 (24 iters ~20-bit, ~35 ns @ 170 MHz), NRES=1, NARGS=1 */
+    CORDIC->CSR = CORDIC_CSR_FUNC_1
+                | CORDIC_CSR_PRECISION_2 | CORDIC_CSR_PRECISION_1
+                | CORDIC_CSR_NRES
+                | CORDIC_CSR_NARGS;
+}
+
+void Stm32InterpHal::initAnalog() {
+    ADC_ChannelConfTypeDef ch{};
+    ADC_InjectionConfTypeDef inj{};
+    ADC_MultiModeTypeDef multi{};
+    DAC_ChannelConfTypeDef dch{};
+
+    __HAL_RCC_ADC12_CLK_ENABLE();
+    __HAL_RCC_DAC1_CLK_ENABLE();
+    __HAL_RCC_DMA1_CLK_ENABLE();
+    __HAL_RCC_DMAMUX1_CLK_ENABLE();
+
+    /* DMA1 Ch1: dual ADC CDR -> circular buffer (2 samples per half -> 50 kHz ISR @ 100 kHz fs) */
+    hdma_adc1_.Instance                 = DMA1_Channel1;
+    hdma_adc1_.Init.Request             = DMA_REQUEST_ADC1;
+    hdma_adc1_.Init.Direction           = DMA_PERIPH_TO_MEMORY;
+    hdma_adc1_.Init.PeriphInc           = DMA_PINC_DISABLE;
+    hdma_adc1_.Init.MemInc              = DMA_MINC_ENABLE;
+    hdma_adc1_.Init.PeriphDataAlignment = DMA_PDATAALIGN_WORD;
+    hdma_adc1_.Init.MemDataAlignment    = DMA_MDATAALIGN_WORD;
+    hdma_adc1_.Init.Mode                = DMA_CIRCULAR;
+    hdma_adc1_.Init.Priority            = DMA_PRIORITY_HIGH;
+    if (HAL_DMA_Init(&hdma_adc1_) != HAL_OK) {
+        enterSafeFaultState();
+    }
+    __HAL_LINKDMA(&hadc1_, DMA_Handle, hdma_adc1_);
+    HAL_NVIC_SetPriority(DMA1_Channel1_IRQn, 2, 0);
+    HAL_NVIC_EnableIRQ(DMA1_Channel1_IRQn);
+
+    /* ADC1 (master): 42.5 MHz sync clock, 2-rank scan, 4x HW oversampling (14-bit 0..16380), TIM6 TRGO */
+    hadc1_.Instance                             = ADC1;
+    hadc1_.Init.ClockPrescaler                  = ADC_CLOCK_SYNC_PCLK_DIV4;
+    hadc1_.Init.Resolution                      = ADC_RESOLUTION_12B;
+    hadc1_.Init.DataAlign                       = ADC_DATAALIGN_RIGHT;
+    hadc1_.Init.ScanConvMode                    = ADC_SCAN_ENABLE;
+    hadc1_.Init.EOCSelection                    = ADC_EOC_SINGLE_CONV;
+    hadc1_.Init.ContinuousConvMode              = DISABLE;
+    hadc1_.Init.NbrOfConversion                 = 2U;
+    hadc1_.Init.ExternalTrigConv                = ADC_EXTERNALTRIG_T6_TRGO;
+    hadc1_.Init.ExternalTrigConvEdge            = ADC_EXTERNALTRIGCONVEDGE_RISING;
+    hadc1_.Init.DMAContinuousRequests           = ENABLE;
+    hadc1_.Init.Overrun                         = ADC_OVR_DATA_OVERWRITTEN;
+    hadc1_.Init.OversamplingMode                = ENABLE;
+    hadc1_.Init.Oversampling.Ratio              = ADC_OVERSAMPLING_RATIO_4;
+    hadc1_.Init.Oversampling.RightBitShift      = ADC_RIGHTBITSHIFT_NONE;
+    hadc1_.Init.Oversampling.TriggeredMode      = ADC_TRIGGEREDMODE_SINGLE_TRIGGER;
+    hadc1_.Init.Oversampling.OversamplingStopReset = ADC_REGOVERSAMPLING_CONTINUED_MODE;
+    if (HAL_ADC_Init(&hadc1_) != HAL_OK) {
+        enterSafeFaultState();
+    }
+
+    /* ADC2 (slave) */
+    hadc2_.Instance                   = ADC2;
+    hadc2_.Init                       = hadc1_.Init;
+    hadc2_.Init.ExternalTrigConv      = ADC_SOFTWARE_START;
+    hadc2_.Init.ExternalTrigConvEdge  = ADC_EXTERNALTRIGCONVEDGE_NONE;
+    hadc2_.Init.DMAContinuousRequests = DISABLE;
+    if (HAL_ADC_Init(&hadc2_) != HAL_OK) {
+        enterSafeFaultState();
+    }
+
+    multi.Mode             = ADC_DUALMODE_REGSIMULT;
+    multi.DMAAccessMode    = ADC_DMAACCESSMODE_12_10_BITS;
+    multi.TwoSamplingDelay = ADC_TWOSAMPLINGDELAY_1CYCLE;
+    if (HAL_ADCEx_MultiModeConfigChannel(&hadc1_, &multi) != HAL_OK) {
+        enterSafeFaultState();
+    }
+
+    ch.SamplingTime = ADC_SAMPLETIME_12CYCLES_5;
+    ch.SingleDiff   = ADC_SINGLE_ENDED;
+    ch.OffsetNumber = ADC_OFFSET_NONE;
+
+    ch.Channel = ADC_CHANNEL_1;  /* PA0 = SIN+ */
+    ch.Rank    = ADC_REGULAR_RANK_1;
+    if (HAL_ADC_ConfigChannel(&hadc1_, &ch) != HAL_OK) { enterSafeFaultState(); }
+    ch.Channel = ADC_CHANNEL_2;  /* PA1 = SIN- */
+    ch.Rank    = ADC_REGULAR_RANK_2;
+    if (HAL_ADC_ConfigChannel(&hadc1_, &ch) != HAL_OK) { enterSafeFaultState(); }
+
+    ch.Channel = ADC_CHANNEL_3;  /* PA6 = COS+ */
+    ch.Rank    = ADC_REGULAR_RANK_1;
+    if (HAL_ADC_ConfigChannel(&hadc2_, &ch) != HAL_OK) { enterSafeFaultState(); }
+    ch.Channel = ADC_CHANNEL_4;  /* PA7 = COS- */
+    ch.Rank    = ADC_REGULAR_RANK_2;
+    if (HAL_ADC_ConfigChannel(&hadc2_, &ch) != HAL_OK) { enterSafeFaultState(); }
+
+    /* ADC1 Injected IN12 (PB1) for 5V rail monitoring */
+    inj.InjectedChannel       = ADC_CHANNEL_12;
+    inj.InjectedRank          = ADC_INJECTED_RANK_1;
+    inj.InjectedSamplingTime  = ADC_SAMPLETIME_92CYCLES_5;
+    inj.InjectedSingleDiff    = ADC_SINGLE_ENDED;
+    inj.InjectedNbrOfConversion = 1U;
+    inj.ExternalTrigInjecConv = ADC_INJECTED_SOFTWARE_START;
+    if (HAL_ADCEx_InjectedConfigChannel(&hadc1_, &inj) != HAL_OK) {
+        enterSafeFaultState();
+    }
+
+    /* Calibrate BOTH ADC1 & ADC2 single-ended before starting dual DMA */
+    (void)HAL_ADCEx_Calibration_Start(&hadc1_, ADC_SINGLE_ENDED);
+    (void)HAL_ADCEx_Calibration_Start(&hadc2_, ADC_SINGLE_ENDED);
+
+    (void)HAL_ADC_Start(&hadc2_);
+    (void)HAL_ADCEx_MultiModeStart_DMA(&hadc1_, adc_cdr_, kAdcHalfWords * 2U);
+
+    /* DAC1 dual CH1/CH2 (PA4/PA5) for symmetric J3 A/B square-wave drive */
+    hdac1_.Instance = DAC1;
+    if (HAL_DAC_Init(&hdac1_) != HAL_OK) {
+        enterSafeFaultState();
+    }
+    dch.DAC_Trigger                 = DAC_TRIGGER_NONE;
+    dch.DAC_OutputBuffer            = DAC_OUTPUTBUFFER_ENABLE;
+    dch.DAC_ConnectOnChipPeripheral = DAC_CHIPCONNECT_EXTERNAL;
+    dch.DAC_UserTrimming            = DAC_TRIMMING_FACTORY;
+    (void)HAL_DAC_ConfigChannel(&hdac1_, &dch, DAC_CHANNEL_1);
+    (void)HAL_DAC_ConfigChannel(&hdac1_, &dch, DAC_CHANNEL_2);
+    (void)HAL_DAC_Start(&hdac1_, DAC_CHANNEL_1);
+    (void)HAL_DAC_Start(&hdac1_, DAC_CHANNEL_2);
+    dac_initialized_ = true;
+    DAC1->DHR12RD = (dac_low_trimmed_ << 16U) | dac_low_trimmed_;
+}
+
+void Stm32InterpHal::initTimers() {
+    TIM_MasterConfigTypeDef master{};
+
+    __HAL_RCC_TIM6_CLK_ENABLE();
+    __HAL_RCC_TIM7_CLK_ENABLE();
+
+    /* TIM6: 1 MHz tick -> ARR=9 gives 100 kHz TRGO (10 us per dual ADC sample) */
+    htim6_.Instance         = TIM6;
+    htim6_.Init.Prescaler   = 169U;
+    htim6_.Init.CounterMode = TIM_COUNTERMODE_UP;
+    htim6_.Init.Period      = 9U;
+    if (HAL_TIM_Base_Init(&htim6_) != HAL_OK) {
+        enterSafeFaultState();
+    }
+    master.MasterOutputTrigger = TIM_TRGO_UPDATE;
+    master.MasterSlaveMode     = TIM_MASTERSLAVEMODE_DISABLE;
+    if (HAL_TIMEx_MasterConfigSynchronization(&htim6_, &master) != HAL_OK) {
+        enterSafeFaultState();
+    }
+
+    /* TIM7: Priority-0 1 MHz pulse synthesizer timer (default min_edge_us = 12 us) */
+    TIM7->CR1  = 0U;
+    TIM7->DIER = 0U;
+    TIM7->PSC  = 169U;
+    TIM7->ARR  = kMinEdgeUsDefault - 1U;
+    TIM7->EGR  = TIM_EGR_UG;
+    TIM7->SR   = 0U;
+    TIM7->DIER = TIM_DIER_UIE;
+    HAL_NVIC_SetPriority(TIM7_IRQn, 0, 0);
+    HAL_NVIC_EnableIRQ(TIM7_IRQn);
+}
+
+void Stm32InterpHal::initUsb() {
+    RCC->CRRCR |= RCC_CRRCR_HSI48ON;
+    uint32_t wait = 50000U;
+    while (((RCC->CRRCR & RCC_CRRCR_HSI48RDY) == 0U) && (wait > 0U)) {
+        wait--;
+    }
+    if ((RCC->CRRCR & RCC_CRRCR_HSI48RDY) == 0U) {
+        return;
+    }
+    /* CLK48SEL = 00 -> HSI48 (keeps 170 MHz SYSCLK untouched) */
+    RCC->CCIPR &= ~RCC_CCIPR_CLK48SEL_Msk;
+    RCC->APB1ENR1 |= RCC_APB1ENR1_CRSEN;
+    (void)RCC->APB1ENR1;
+    CRS->CR |= CRS_CR_AUTOTRIMEN | CRS_CR_CEN;
+    usb_cdc_init();
+}
+
+void Stm32InterpHal::initWatchdog() {
+#if defined(ENABLE_IWDG) && (ENABLE_IWDG != 0)
+    DBGMCU->APB1FZR1 |= DBGMCU_APB1FZR1_DBG_IWDG_STOP;
+    hiwdg_.Instance       = IWDG;
+    hiwdg_.Init.Prescaler = IWDG_PRESCALER_32;
+    hiwdg_.Init.Window    = 1000U;
+    hiwdg_.Init.Reload    = 1000U;
+    (void)HAL_IWDG_Init(&hiwdg_);
+#endif
+}
+
+void Stm32InterpHal::feedWatchdog() {
+#if defined(ENABLE_IWDG) && (ENABLE_IWDG != 0)
+    (void)HAL_IWDG_Refresh(&hiwdg_);
+#endif
+}
+
+void Stm32InterpHal::pollUsb() {
+    usb_cdc_poll();
+}
+
+void Stm32InterpHal::setHeadPower(bool enable) {
+    head_pwr_on_ = enable;
+    HAL_GPIO_WritePin(PIN_PWR_J1_PORT, PIN_PWR_J1_EN, enable ? GPIO_PIN_SET : GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(PIN_PWR_J2_PORT, PIN_PWR_J2_EN, GPIO_PIN_RESET);  /* J2 always OFF */
+    HAL_GPIO_WritePin(PIN_PWR_J3_PORT, PIN_PWR_J3_EN, enable ? GPIO_PIN_SET : GPIO_PIN_RESET);
+}
+
+bool Stm32InterpHal::isOcpFault() const {
+    return HAL_GPIO_ReadPin(PIN_PWR_FLT_PORT, PIN_PWR_FLT) == GPIO_PIN_RESET;
+}
+
+bool Stm32InterpHal::readJ1P() const {
+    return HAL_GPIO_ReadPin(PIN_J1_P_PORT, PIN_J1_P) == GPIO_PIN_SET;
+}
+
+bool Stm32InterpHal::readJ1Q() const {
+    return HAL_GPIO_ReadPin(PIN_J1_Q_PORT, PIN_J1_Q) == GPIO_PIN_SET;
+}
+
+void Stm32InterpHal::setJ3Limits(bool p_triggered, bool q_triggered) {
+    /* Open-collector active-HIGH via 2N7002DW: gate LOW -> OFF -> pull-up HIGH */
+    HAL_GPIO_WritePin(PIN_J3_P_PORT, PIN_J3_P, p_triggered ? GPIO_PIN_RESET : GPIO_PIN_SET);
+    HAL_GPIO_WritePin(PIN_J3_Q_PORT, PIN_J3_Q, q_triggered ? GPIO_PIN_RESET : GPIO_PIN_SET);
+}
+
+void Stm32InterpHal::setDriveMode(DriveMode mode) {
+    if (!dac_initialized_) {
+        drive_mode_ = mode;
+        return;
+    }
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+
+    GPIO_InitTypeDef g{};
+    if (mode == DriveMode::DacSymmetric) {
+        g.Mode = GPIO_MODE_ANALOG;
+        g.Pull = GPIO_NOPULL;
+        g.Pin  = PIN_J3_A | PIN_J3_B;
+        HAL_GPIO_Init(GPIOA, &g);
+        (void)HAL_DAC_Start(&hdac1_, DAC_CHANNEL_1);
+        (void)HAL_DAC_Start(&hdac1_, DAC_CHANNEL_2);
+        DAC1->DHR12RD = (dac_low_trimmed_ << 16U) | dac_low_trimmed_;
+    } else {
+        (void)HAL_DAC_Stop(&hdac1_, DAC_CHANNEL_1);
+        (void)HAL_DAC_Stop(&hdac1_, DAC_CHANNEL_2);
+        GPIOA->BSRR = (static_cast<uint32_t>(PIN_J3_A | PIN_J3_B) << 16U);
+        g.Mode  = GPIO_MODE_OUTPUT_PP;
+        g.Pull  = GPIO_NOPULL;
+        g.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
+        g.Pin   = PIN_J3_A | PIN_J3_B;
+        HAL_GPIO_Init(GPIOA, &g);
+    }
+    drive_mode_ = mode;
+
+    if (primask == 0U) {
+        __enable_irq();
+    }
+}
+
+void Stm32InterpHal::setMinEdgeUs(uint16_t us) {
+    if (us < kMinEdgeUsMin) { us = kMinEdgeUsMin; }
+    if (us > kMinEdgeUsMax) { us = kMinEdgeUsMax; }
+    TIM7->ARR = static_cast<uint32_t>(us - 1U);
+    if (TIM7->CNT > TIM7->ARR) {
+        TIM7->CNT = 0U;
+    }
+}
+
+void Stm32InterpHal::startOutputTimer(bool enable) {
+    if (enable) {
+        TIM7->SR  = 0U;
+        TIM7->CR1 |= TIM_CR1_CEN;
+    } else {
+        TIM7->CR1 &= ~TIM_CR1_CEN;
+    }
+}
+
+void Stm32InterpHal::startAdc(bool enable) {
+    if (enable) {
+        __HAL_TIM_SET_COUNTER(&htim6_, 0U);
+        __HAL_TIM_ENABLE(&htim6_);
+    } else {
+        __HAL_TIM_DISABLE(&htim6_);
+    }
+}
+
+void Stm32InterpHal::cordicPhaseModulus(int16_t cos_val, int16_t sin_val,
+                                        int32_t &phase_q31, uint16_t &radius) {
+    if ((cos_val == 0) && (sin_val == 0)) {
+        phase_q31 = 0;
+        radius    = 0U;
+        return;
+    }
+    /* Map int16 into Q1.31 [-0.5, +0.5); max modulus = 0.7071 < 1.0 (never saturates) */
+    CORDIC->WDATA = static_cast<uint32_t>(static_cast<int32_t>(cos_val)) << 15U;
+    CORDIC->WDATA = static_cast<uint32_t>(static_cast<int32_t>(sin_val)) << 15U;
+    phase_q31     = static_cast<int32_t>(CORDIC->RDATA);
+    radius        = static_cast<uint16_t>(CORDIC->RDATA >> 15U);
+}
+
+bool Stm32InterpHal::sample5vRailMv(uint16_t &out_mv) {
+    if (HAL_ADCEx_InjectedStart(&hadc1_) != HAL_OK) {
+        return false;
+    }
+    if (HAL_ADCEx_InjectedPollForConversion(&hadc1_, 2U) != HAL_OK) {
+        return false;
+    }
+    const uint32_t raw14 = HAL_ADCEx_InjectedGetValue(&hadc1_, ADC_INJECTED_RANK_1);
+    const uint32_t vpin_mv = (raw14 * VREF_MV + 8190U) / 16380U;
+    out_mv = static_cast<uint16_t>((vpin_mv * RAIL_DIV_RATIO_MILLI + 500U) / 1000U);
+    return true;
+}
+
+bool Stm32InterpHal::loadNvRecord(InterpNvRecord &rec) const {
+    const auto *src = reinterpret_cast<const InterpNvRecord *>(kNvFlashBase);
+    std::memcpy(&rec, src, sizeof(rec));
+    return rec.isValid();
+}
+
+bool Stm32InterpHal::saveNvRecord(const InterpNvRecord &rec) {
+    /* Strict safety guard: ONLY ever touch Page 61 (0x0801E800) */
+    static_assert(kNvFlashPage == 61U, "NV storage must strictly reside on Page 61");
+    static_assert(kNvFlashBase == 0x0801E800U, "NV base must strictly be 0x0801E800");
+
+    InterpNvRecord copy = rec;
+    copy.updateCrc();
+
+    constexpr uint32_t kFlashKey1 = 0x45670123U;
+    constexpr uint32_t kFlashKey2 = 0xCDEF89ABU;
+    constexpr uint32_t kErrMask =
+        FLASH_SR_OPERR | FLASH_SR_PROGERR | FLASH_SR_WRPERR | FLASH_SR_PGAERR |
+        FLASH_SR_SIZERR | FLASH_SR_PGSERR | FLASH_SR_MISERR | FLASH_SR_FASTERR |
+        FLASH_SR_RDERR | FLASH_SR_OPTVERR;
+
+    auto waitIdle = [&]() -> bool {
+        uint32_t tries = 200000U;
+        while (((FLASH->SR & FLASH_SR_BSY) != 0U) && (tries > 0U)) {
+            tries--;
+        }
+        return (FLASH->SR & FLASH_SR_BSY) == 0U;
+    };
+
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    TIM6->CR1 &= ~TIM_CR1_CEN;
+    TIM7->CR1 &= ~TIM_CR1_CEN;
+
+    bool ok = waitIdle();
+    if (ok && ((FLASH->CR & FLASH_CR_LOCK) != 0U)) {
+        FLASH->KEYR = kFlashKey1;
+        FLASH->KEYR = kFlashKey2;
+    }
+    FLASH->SR = kErrMask | FLASH_SR_EOP;
+
+    /* Erase Page 61 */
+    if (ok) {
+        FLASH->CR = (FLASH->CR & ~(FLASH_CR_PNB_Msk | FLASH_CR_PG)) |
+                    FLASH_CR_PER | (kNvFlashPage << FLASH_CR_PNB_Pos);
+        FLASH->CR |= FLASH_CR_STRT;
+        __DSB();
+        ok = waitIdle() && ((FLASH->SR & kErrMask) == 0U);
+        FLASH->CR &= ~(FLASH_CR_PER | FLASH_CR_PNB_Msk);
+        FLASH->SR = kErrMask | FLASH_SR_EOP;
+    }
+
+    /* Program 64-byte record as 8 double-words */
+    const auto *dw_src = reinterpret_cast<const uint64_t *>(&copy);
+    for (size_t i = 0U; ok && (i < (sizeof(copy) / 8U)); ++i) {
+        const uint32_t addr = kNvFlashBase + static_cast<uint32_t>(i * 8U);
+        const uint64_t dw = dw_src[i];
+        FLASH->CR |= FLASH_CR_PG;
+        *reinterpret_cast<volatile uint32_t *>(addr)      = static_cast<uint32_t>(dw & 0xFFFFFFFFULL);
+        *reinterpret_cast<volatile uint32_t *>(addr + 4U) = static_cast<uint32_t>(dw >> 32U);
+        __DSB();
+        ok = waitIdle() && ((FLASH->SR & kErrMask) == 0U);
+        FLASH->CR &= ~FLASH_CR_PG;
+        FLASH->SR = kErrMask | FLASH_SR_EOP;
+        if (ok && (*reinterpret_cast<volatile uint64_t *>(addr) != dw)) {
+            ok = false;
+        }
+    }
+
+    /* Flush Flash ICache/DCache */
+    const uint32_t acr = FLASH->ACR;
+    FLASH->ACR = acr & ~(FLASH_ACR_ICEN | FLASH_ACR_DCEN);
+    FLASH->ACR = (acr & ~(FLASH_ACR_ICEN | FLASH_ACR_DCEN)) | FLASH_ACR_ICRST | FLASH_ACR_DCRST;
+    FLASH->ACR = (acr & ~(FLASH_ACR_ICRST | FLASH_ACR_DCRST)) | FLASH_ACR_ICEN | FLASH_ACR_DCEN;
+    __DSB();
+    __ISB();
+    FLASH->CR |= FLASH_CR_LOCK;
+
+    TIM7->SR = 0U;
+    TIM7->CR1 |= TIM_CR1_CEN;
+    __HAL_TIM_ENABLE(&htim6_);
+    if (primask == 0U) {
+        __enable_irq();
+    }
+    return ok && (std::memcmp(reinterpret_cast<const void *>(kNvFlashBase), &copy, sizeof(copy)) == 0);
+}
+
+[[noreturn]] void Stm32InterpHal::rebootToBootloader() {
+    setHeadPower(false);
+    startAdc(false);
+    startOutputTimer(false);
+
+    /* Write Bootloader entry magic into TAMP->BKP0R */
+    RCC->APB1ENR1 |= RCC_APB1ENR1_PWREN;
+    (void)RCC->APB1ENR1;
+    PWR->CR1 |= PWR_CR1_DBP;
+    while ((PWR->CR1 & PWR_CR1_DBP) == 0U) {}
+    RCC->APB1ENR1 |= RCC_APB1ENR1_RTCAPBEN;
+    (void)RCC->APB1ENR1;
+    TAMP->BKP0R = kBkpBootMagic;
+    __DSB();
+
+    const uint32_t start = HAL_GetTick();
+    while ((HAL_GetTick() - start) < 40U) {
+        usb_cdc_poll();
+    }
+    NVIC_SystemReset();
+    while (true) {}
+}
+
+void Stm32InterpHal::processAdcBlock(const uint32_t *buf, unsigned count) {
+    if ((engine_ == nullptr) || (count == 0U)) {
+        return;
+    }
+    for (unsigned i = 0U; i < count; ++i) {
+        const uint32_t w_pos = buf[i * 2U];
+        const uint32_t w_neg = buf[i * 2U + 1U];
+        const uint16_t sin_p = static_cast<uint16_t>(w_pos & 0xFFFFU);
+        const uint16_t cos_p = static_cast<uint16_t>(w_pos >> 16U);
+        const uint16_t sin_n = static_cast<uint16_t>(w_neg & 0xFFFFU);
+        const uint16_t cos_n = static_cast<uint16_t>(w_neg >> 16U);
+
+        const int32_t sd = static_cast<int32_t>(sin_p) - static_cast<int32_t>(sin_n);
+        const int32_t cd = static_cast<int32_t>(cos_p) - static_cast<int32_t>(cos_n);
+        const int16_t raw_sin = static_cast<int16_t>((sd >= 0) ? ((sd + 1) / 2) : ((sd - 1) / 2));
+        const int16_t raw_cos = static_cast<int16_t>((cd >= 0) ? ((cd + 1) / 2) : ((cd - 1) / 2));
+        engine_->onAdcSampleIsr(raw_sin, raw_cos, &Stm32InterpHal::cordicPhaseModulus);
+    }
+}
+
+void Stm32InterpHal::irqDmaAdc() {
+    HAL_DMA_IRQHandler(&hdma_adc1_);
+}
+
+void Stm32InterpHal::irqTim7() {
+    if ((TIM7->SR & TIM_SR_UIF) != 0U) {
+        TIM7->SR = 0U;
+        if (engine_ != nullptr) {
+            bool a = false, b = false, z = false;
+            engine_->onTim7TickIsr(a, b, z);
+            writeJ3Abz(a, b, z);
+        }
+    }
+}
+
+void Stm32InterpHal::irqExti0() {
+    if ((EXTI->PR1 & PIN_J1_Z) != 0U) {
+        EXTI->PR1 = PIN_J1_Z;
+        if (engine_ != nullptr) {
+            engine_->onJ1ZeroIsr();
+        }
+    }
+}
+
+void Stm32InterpHal::onAdcHalfCplt(ADC_HandleTypeDef *hadc) {
+    if (hadc == &hadc1_) {
+        processAdcBlock(&adc_cdr_[0], kAdcDmaHalfLen);
+    }
+}
+
+void Stm32InterpHal::onAdcFullCplt(ADC_HandleTypeDef *hadc) {
+    if (hadc == &hadc1_) {
+        processAdcBlock(&adc_cdr_[kAdcHalfWords], kAdcDmaHalfLen);
+    }
+}
+
+void Stm32InterpHal::onAdcError(ADC_HandleTypeDef *hadc) {
+    if ((hadc == &hadc1_) || (hadc == &hadc2_)) {
+        __HAL_ADC_CLEAR_FLAG(hadc, ADC_FLAG_OVR);
+    }
+}
+
+}  // namespace grating::interp1000
+
+extern "C" {
+
+void HAL_ADC_ConvHalfCpltCallback(ADC_HandleTypeDef *hadc) {
+    grating::interp1000::Stm32InterpHal::instance().onAdcHalfCplt(hadc);
+}
+
+void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc) {
+    grating::interp1000::Stm32InterpHal::instance().onAdcFullCplt(hadc);
+}
+
+void HAL_ADC_ErrorCallback(ADC_HandleTypeDef *hadc) {
+    grating::interp1000::Stm32InterpHal::instance().onAdcError(hadc);
+}
+
+}  // extern "C"

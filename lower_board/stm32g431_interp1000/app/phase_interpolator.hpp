@@ -1,0 +1,151 @@
+#ifndef PHASE_INTERPOLATOR_HPP
+#define PHASE_INTERPOLATOR_HPP
+
+#include <cstdint>
+
+#include "interp_config.hpp"
+
+namespace grating::interp1000 {
+
+/**
+ * Unwraps Q1.31 phase (atan2 / pi, full cycle = 2^32) into unlimited-range
+ * 1000-cycle / 4000-edge quadrature target count with configurable hysteresis
+ * deadband and loss-of-signal freeze.
+ */
+class PhaseInterpolator {
+public:
+    PhaseInterpolator() { reset(); }
+
+    void reset() {
+        initialized_         = false;
+        prev_phase_q31_      = 0;
+        unwrapped_cycles_    = 0;
+        unwrapped_frac_q32_  = 0U;
+        target_edge_64_      = 0;
+        target_edge_32_      = 0;
+        logical_zero_offset_ = 0;
+        los_fault_           = false;
+    }
+
+    void zeroLogicalOrigin() {
+        logical_zero_offset_ = target_edge_64_;
+    }
+
+    /**
+     * Update unwrapped phase and target quadrature edge count.
+     * phase_q31: Q1.31 in [-2^31, +2^31-1] representing [-pi, +pi).
+     * hyst_q8:   hysteresis margin in 1/256 edge units (clamped to <= kHystQ8Max).
+     */
+    inline void update(int32_t phase_q31, uint16_t radius,
+                       uint16_t hyst_q8, uint16_t los_min_radius,
+                       bool invert_dir) {
+        if (radius < los_min_radius) {
+            los_fault_ = true;
+            return;
+        }
+        los_fault_ = false;
+
+        const int32_t p = invert_dir ? (0 - phase_q31) : phase_q31;
+        if (!initialized_) {
+            initialized_        = true;
+            prev_phase_q31_     = p;
+            unwrapped_cycles_   = 0;
+            unwrapped_frac_q32_ = static_cast<uint32_t>(p);
+            const int64_t init_edge = computeRoundedEdge();
+            target_edge_64_      = init_edge;
+            logical_zero_offset_ = init_edge;
+            target_edge_32_      = static_cast<int32_t>(init_edge);
+            return;
+        }
+
+        /* Exact two's-complement phase difference in (-pi, +pi] */
+        const int32_t dphi = static_cast<int32_t>(
+            static_cast<uint32_t>(p) - static_cast<uint32_t>(prev_phase_q31_));
+        prev_phase_q31_ = p;
+
+        /* Accumulate into split (unwrapped_cycles_, unwrapped_frac_q32_) */
+        const uint32_t old_frac = unwrapped_frac_q32_;
+        const uint32_t new_frac = old_frac + static_cast<uint32_t>(dphi);
+        if (dphi >= 0) {
+            if (new_frac < old_frac) {
+                unwrapped_cycles_++;
+            }
+        } else {
+            if (new_frac > old_frac) {
+                unwrapped_cycles_--;
+            }
+        }
+        unwrapped_frac_q32_ = new_frac;
+
+        /* Compute fractional edge coordinate in Q16 (1 edge = 65536) */
+        const int64_t frac_q16 =
+            (unwrapped_cycles_ * static_cast<int64_t>(kEdgesPerCycle)) * 65536LL +
+            static_cast<int64_t>((static_cast<uint64_t>(unwrapped_frac_q32_) * kEdgesPerCycle) >> 16U);
+
+        const uint16_t h_clamped = (hyst_q8 > kHystQ8Max) ? kHystQ8Max : hyst_q8;
+        const int64_t hyst_q16   = static_cast<int64_t>(h_clamped) << 8U;
+        const int64_t thresh_q16 = 32768LL + hyst_q16;
+        const int64_t center_q16 = target_edge_64_ * 65536LL;
+        const int64_t err_q16    = frac_q16 - center_q16;
+
+        if (err_q16 >= thresh_q16) {
+            /* Advance: floor((frac - hyst + 0.5)) */
+            const int64_t shifted = frac_q16 - hyst_q16 + 32768LL;
+            const int64_t next_e  = floorDiv65536(shifted);
+            if (next_e > target_edge_64_) {
+                target_edge_64_ = next_e;
+                target_edge_32_ = static_cast<int32_t>(next_e);
+            }
+        } else if (err_q16 <= -thresh_q16) {
+            /* Retreat: ceil((frac + hyst - 0.5)) */
+            const int64_t shifted = frac_q16 + hyst_q16 - 32768LL;
+            const int64_t next_e  = ceilDiv65536(shifted);
+            if (next_e < target_edge_64_) {
+                target_edge_64_ = next_e;
+                target_edge_32_ = static_cast<int32_t>(next_e);
+            }
+        }
+    }
+
+    int32_t targetEdge32() const { return target_edge_32_; }
+    int64_t targetEdge64() const { return target_edge_64_; }
+    int64_t logicalTargetEdge64() const { return target_edge_64_ - logical_zero_offset_; }
+    int64_t logicalZeroOffset() const { return logical_zero_offset_; }
+    bool    losFault() const { return los_fault_; }
+    bool    isInitialized() const { return initialized_; }
+
+private:
+    static inline int64_t floorDiv65536(int64_t x) {
+        if (x >= 0) {
+            return x / 65536LL;
+        }
+        return -(((-x) + 65535LL) / 65536LL);
+    }
+
+    static inline int64_t ceilDiv65536(int64_t x) {
+        if (x >= 0) {
+            return (x + 65535LL) / 65536LL;
+        }
+        return -((-x) / 65536LL);
+    }
+
+    inline int64_t computeRoundedEdge() const {
+        const int64_t frac_q16 =
+            (unwrapped_cycles_ * static_cast<int64_t>(kEdgesPerCycle)) * 65536LL +
+            static_cast<int64_t>((static_cast<uint64_t>(unwrapped_frac_q32_) * kEdgesPerCycle) >> 16U);
+        return floorDiv65536(frac_q16 + 32768LL);
+    }
+
+    bool             initialized_         = false;
+    int32_t          prev_phase_q31_      = 0;
+    int64_t          unwrapped_cycles_    = 0;
+    uint32_t         unwrapped_frac_q32_  = 0U;
+    int64_t          target_edge_64_      = 0;
+    volatile int32_t target_edge_32_      = 0;
+    int64_t          logical_zero_offset_ = 0;
+    bool             los_fault_           = false;
+};
+
+}  // namespace grating::interp1000
+
+#endif  // PHASE_INTERPOLATOR_HPP

@@ -1,0 +1,369 @@
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <random>
+
+#include "interp_engine.hpp"
+
+using namespace grating::interp1000;
+
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+
+/* Software reference matching STM32 CORDIC Q1.31 output */
+void swPhaseMod(int16_t cos_val, int16_t sin_val, int32_t &phase_q31, uint16_t &radius) {
+    if ((cos_val == 0) && (sin_val == 0)) {
+        phase_q31 = 0;
+        radius = 0U;
+        return;
+    }
+    const double dcos = static_cast<double>(cos_val);
+    const double dsin = static_cast<double>(sin_val);
+    const double ang_norm = std::atan2(dsin, dcos) / kPi;  /* [-1, +1] */
+    double scaled = ang_norm * 2147483648.0;
+    if (scaled >= 2147483647.0)  { scaled = 2147483647.0; }
+    if (scaled <= -2147483648.0) { scaled = -2147483648.0; }
+    phase_q31 = static_cast<int32_t>(std::llround(scaled));
+    radius = static_cast<uint16_t>(std::lround(std::sqrt(dcos * dcos + dsin * dsin)));
+}
+
+/* Independent software x4 quadrature decoder */
+struct QuadDecoder {
+    bool init = false;
+    uint8_t prev = 0U;
+    int64_t count = 0;
+    int illegal_jumps = 0;
+
+    void feed(bool a, bool b) {
+        const uint8_t cur = static_cast<uint8_t>((a ? 2U : 0U) | (b ? 1U : 0U));
+        if (!init) {
+            init = true;
+            prev = cur;
+            return;
+        }
+        if (cur == prev) {
+            return;
+        }
+        /* Expected Gray code forward: 0(00) -> 2(10) -> 3(11) -> 1(01) -> 0(00) */
+        const uint8_t trans = static_cast<uint8_t>((prev << 2U) | cur);
+        switch (trans) {
+            case 0b0010: case 0b1011: case 0b1101: case 0b0100:
+                count++;
+                break;
+            case 0b0001: case 0b0111: case 0b1110: case 0b1000:
+                count--;
+                break;
+            default:
+                illegal_jumps++;
+                break;
+        }
+        prev = cur;
+    }
+};
+
+void fail(const char *msg, const char *detail = "") {
+    std::fprintf(stderr, "FAIL: %s %s\n", msg, detail);
+    std::exit(1);
+}
+
+void assertTrue(bool cond, const char *msg) {
+    if (!cond) {
+        fail(msg);
+    }
+}
+
+void testHeydemannCalibration() {
+    std::printf("[1/6] Testing 5-parameter Heydemann ellipse calibration...\n");
+    constexpr double kOffS   = 240.0;
+    constexpr double kOffC   = -195.0;
+    constexpr double kAmpS   = 4400.0;
+    constexpr double kAmpC   = 3550.0;
+    constexpr double kDeltaD = 11.5;
+    constexpr double kDeltaR = kDeltaD * kPi / 180.0;
+
+    OnlineLissajousCalibrator cal;
+    std::mt19937 rng(42U);
+    std::uniform_real_distribution<double> noise(-3.0, 3.0);
+
+    /* Simulate non-uniform motion with pauses in quadrant 1 */
+    for (int i = 0; i < 4000; ++i) {
+        double theta = 0.0;
+        if (i < 500) {
+            theta = 0.4 + 0.02 * std::sin(i * 0.1);  /* Stall/pause in Q1 */
+        } else {
+            theta = (static_cast<double>(i - 500) / 3500.0) * (6.0 * kPi);
+        }
+        const int16_t rs = static_cast<int16_t>(std::lround(kOffS + kAmpS * std::sin(theta) + noise(rng)));
+        const int16_t rc = static_cast<int16_t>(std::lround(kOffC + kAmpC * std::cos(theta + kDeltaR) + noise(rng)));
+        int32_t ph = 0;
+        uint16_t rad = 0U;
+        swPhaseMod(rc, rs, ph, rad);
+        cal.feedSample(rs, rc, ph, rad, CalMode::AutoOnline);
+    }
+
+    assertTrue(cal.fitReady(), "calibrator should have all 32 sectors ready");
+    HeydemannParams p{};
+    assertTrue(cal.runFit(p), "runFit should succeed");
+    cal.commitParams(p);
+
+    const double err_os = std::fabs(p.offset_sin - kOffS);
+    const double err_oc = std::fabs(p.offset_cos - kOffC);
+    const double err_as_pct = std::fabs(p.amp_sin - kAmpS) / kAmpS * 100.0;
+    const double err_ac_pct = std::fabs(p.amp_cos - kAmpC) / kAmpC * 100.0;
+    const double err_deg = std::fabs(p.phase_err_deg - kDeltaD);
+
+    std::printf("  recovered: off=(%d,%d) amp=(%.1f,%.1f) dphi=%.3f deg rms=%.3f%%\n",
+                p.offset_sin, p.offset_cos, p.amp_sin, p.amp_cos, p.phase_err_deg, p.fit_rms_pct);
+
+    assertTrue(err_os <= 3.5, "offset_sin error > 3.5 counts");
+    assertTrue(err_oc <= 3.5, "offset_cos error > 3.5 counts");
+    assertTrue(err_as_pct <= 0.5, "amp_sin error > 0.5%");
+    assertTrue(err_ac_pct <= 0.5, "amp_cos error > 0.5%");
+    assertTrue(err_deg <= 0.15, "phase_err_deg error > 0.15 deg");
+
+    /* Verify post-calibration radial ripple & max angular error (clean input) */
+    double max_rad_err_pct = 0.0;
+    double max_ang_err_deg = 0.0;
+    for (int i = 0; i < 1000; ++i) {
+        const double theta = (static_cast<double>(i) / 1000.0) * (2.0 * kPi);
+        const int16_t rs = static_cast<int16_t>(std::lround(kOffS + kAmpS * std::sin(theta)));
+        const int16_t rc = static_cast<int16_t>(std::lround(kOffC + kAmpC * std::cos(theta + kDeltaR)));
+        int16_t cs = 0, cc = 0;
+        cal.apply(rs, rc, false, cs, cc);
+        const double r = std::sqrt(static_cast<double>(cs) * cs + static_cast<double>(cc) * cc);
+        const double rad_err = std::fabs(r - kTargetRadius) / kTargetRadius * 100.0;
+        if (rad_err > max_rad_err_pct) { max_rad_err_pct = rad_err; }
+
+        double a_err = std::atan2(static_cast<double>(cs), static_cast<double>(cc)) -
+                       std::atan2(std::sin(theta), std::cos(theta));
+        while (a_err > kPi)  { a_err -= 2.0 * kPi; }
+        while (a_err < -kPi) { a_err += 2.0 * kPi; }
+        const double a_deg = std::fabs(a_err) * (180.0 / kPi);
+        if (a_deg > max_ang_err_deg) { max_ang_err_deg = a_deg; }
+    }
+    std::printf("  post-cal max radial ripple=%.3f%%, max angle error=%.3f deg\n",
+                max_rad_err_pct, max_ang_err_deg);
+    assertTrue(max_rad_err_pct < 0.5, "post-cal radial ripple >= 0.5%");
+    assertTrue(max_ang_err_deg < 0.15, "post-cal angle error >= 0.15 deg");
+}
+
+void testInterpolationAndReversal() {
+    std::printf("[2/6] Testing 1000x (4000 edge/cycle) interpolation & reversal...\n");
+    InterpEngine eng;
+    eng.setCalMode(CalMode::Bypass);
+    QuadDecoder dec;
+
+    auto feedTheta = [&](double theta, int synth_ticks) {
+        const int16_t rs = static_cast<int16_t>(std::lround(4096.0 * std::sin(theta)));
+        const int16_t rc = static_cast<int16_t>(std::lround(4096.0 * std::cos(theta)));
+        eng.onAdcSampleIsr(rs, rc, &swPhaseMod);
+        for (int t = 0; t < synth_ticks; ++t) {
+            bool a = false, b = false, z = false;
+            eng.onTim7TickIsr(a, b, z);
+            dec.feed(a, b);
+        }
+    };
+
+    /* Prime at theta = 0 */
+    feedTheta(0.0, 4);
+
+    /* Sweep +3 full cycles (+12000 edges) */
+    constexpr int kStepsFwd = 6000;
+    for (int i = 1; i <= kStepsFwd; ++i) {
+        const double theta = (static_cast<double>(i) / static_cast<double>(kStepsFwd)) * (6.0 * kPi);
+        feedTheta(theta, 4);
+    }
+    /* Sweep -2 full cycles (-8000 edges) */
+    constexpr int kStepsRev = 4000;
+    for (int i = 1; i <= kStepsRev; ++i) {
+        const double theta = 6.0 * kPi - (static_cast<double>(i) / static_cast<double>(kStepsRev)) * (4.0 * kPi);
+        feedTheta(theta, 4);
+    }
+    /* Let synthesizer settle */
+    for (int t = 0; t < 20; ++t) {
+        bool a = false, b = false, z = false;
+        eng.onTim7TickIsr(a, b, z);
+        dec.feed(a, b);
+    }
+
+    const InterpTelemetry tel = eng.telemetry();
+    std::printf("  decoded=%lld emitted=%lld target=%lld illegal_jumps=%d\n",
+                static_cast<long long>(dec.count),
+                static_cast<long long>(tel.emitted_edge_64),
+                static_cast<long long>(tel.target_edge_64),
+                dec.illegal_jumps);
+
+    assertTrue(dec.illegal_jumps == 0, "illegal 2-bit Gray-code jump detected");
+    assertTrue(std::llabs(tel.emitted_edge_64 - 4000LL) <= 1LL, "net emitted count != +4000 (+/-1)");
+    assertTrue(dec.count == tel.emitted_edge_64, "decoder count mismatch vs emitted count");
+}
+
+void testStandstillHysteresis() {
+    std::printf("[3/6] Testing standstill anti-jitter hysteresis...\n");
+    InterpEngine eng;
+    eng.setCalMode(CalMode::Bypass);
+    eng.setHystQ8(90U);  /* 0.352 edge deadband */
+
+    /* Place right on an edge boundary: 0.5 edges = 0.5 / 4000 * 2pi */
+    const double base_theta = (0.5 / 4000.0) * (2.0 * kPi);
+    const int16_t s0 = static_cast<int16_t>(std::lround(4096.0 * std::sin(base_theta)));
+    const int16_t c0 = static_cast<int16_t>(std::lround(4096.0 * std::cos(base_theta)));
+    eng.onAdcSampleIsr(s0, c0, &swPhaseMod);
+
+    std::mt19937 rng(123U);
+    std::uniform_real_distribution<double> jitter(-0.25, 0.25);
+
+    int toggles = 0;
+    bool prev_a = false, prev_b = false, prev_z = false;
+    eng.onTim7TickIsr(prev_a, prev_b, prev_z);
+
+    for (int i = 0; i < 10000; ++i) {
+        const double theta = base_theta + (jitter(rng) / 4000.0) * (2.0 * kPi);
+        const int16_t rs = static_cast<int16_t>(std::lround(4096.0 * std::sin(theta)));
+        const int16_t rc = static_cast<int16_t>(std::lround(4096.0 * std::cos(theta)));
+        eng.onAdcSampleIsr(rs, rc, &swPhaseMod);
+        bool a = false, b = false, z = false;
+        eng.onTim7TickIsr(a, b, z);
+        if ((a != prev_a) || (b != prev_b)) {
+            toggles++;
+        }
+        prev_a = a;
+        prev_b = b;
+    }
+
+    std::printf("  spurious toggles over 10000 noisy samples: %d\n", toggles);
+    assertTrue(toggles == 0, "expected 0 spurious toggles at standstill");
+}
+
+void testIndexZAlignmentAndWidth() {
+    std::printf("[4/6] Testing index Z pulse alignment & width...\n");
+    InterpEngine eng;
+    eng.setCalMode(CalMode::Bypass);
+    eng.setZWidthEdges(2U);
+
+    int z_high_edges = 0;
+    bool z_aligned_ab_11 = false;
+    bool z_prev = false;
+    bool a_prev = false, b_prev = false;
+    int64_t e_prev = 0;
+
+    auto step = [&](double theta) {
+        const int16_t rs = static_cast<int16_t>(std::lround(4096.0 * std::sin(theta)));
+        const int16_t rc = static_cast<int16_t>(std::lround(4096.0 * std::cos(theta)));
+        eng.onAdcSampleIsr(rs, rc, &swPhaseMod);
+        for (int t = 0; t < 4; ++t) {
+            bool a = false, b = false, z = false;
+            eng.onTim7TickIsr(a, b, z);
+            const int64_t e_cur = eng.synthesizer().emittedEdge64();
+            if (!z_prev && z) {
+                z_aligned_ab_11 = (a && b);
+            }
+            if (z && (e_cur != e_prev || !z_prev)) {
+                z_high_edges++;
+            }
+            z_prev = z;
+            a_prev = a;
+            b_prev = b;
+            e_prev = e_cur;
+        }
+    };
+
+    (void)a_prev;
+    (void)b_prev;
+
+    for (int i = 0; i < 40; ++i) {
+        if (i == 10) {
+            eng.onJ1ZeroIsr();
+        }
+        step((static_cast<double>(i) / 4000.0) * (2.0 * kPi));
+    }
+
+    std::printf("  z_aligned_ab_11=%d z_high_edges=%d z_out_count=%u\n",
+                z_aligned_ab_11 ? 1 : 0, z_high_edges, eng.synthesizer().zOutCount());
+    assertTrue(eng.synthesizer().zOutCount() == 1U, "expected exactly 1 Z output pulse");
+    assertTrue(z_aligned_ab_11, "Z pulse did not align to A=1, B=1");
+    assertTrue(z_high_edges == 2, "Z pulse width != 2 quadrature counts");
+    assertTrue(!eng.synthesizer().zActive(), "Z pulse stayed stuck HIGH");
+}
+
+void testLosAndOverspeed() {
+    std::printf("[5/6] Testing LOS freeze & overspeed pacing...\n");
+    InterpEngine eng;
+    eng.setCalMode(CalMode::Bypass);
+    eng.setLosMinRadius(400U);
+
+    eng.onAdcSampleIsr(0, 4096, &swPhaseMod);
+    const int64_t e_before = eng.interpolator().targetEdge64();
+
+    /* Signal drops out (radius = 100 < 400) */
+    eng.onAdcSampleIsr(100, 0, &swPhaseMod);
+    assertTrue(eng.interpolator().losFault(), "LOS fault not asserted");
+    assertTrue(eng.interpolator().targetEdge64() == e_before, "target moved during LOS");
+
+    /* Recover signal and inject rapid step > 1 full cycle (4500 edges) */
+    for (int i = 1; i <= 3; ++i) {
+        const double theta = static_cast<double>(i) * (0.75 * kPi);  /* +3/8 cycle per sample = +1500 edges */
+        const int16_t rs = static_cast<int16_t>(std::lround(4096.0 * std::sin(theta)));
+        const int16_t rc = static_cast<int16_t>(std::lround(4096.0 * std::cos(theta)));
+        eng.onAdcSampleIsr(rs, rc, &swPhaseMod);
+    }
+    assertTrue(!eng.interpolator().losFault(), "LOS fault did not clear");
+
+    /* Pump TIM7 and verify zero illegal jumps and overspeed flagged */
+    QuadDecoder dec;
+    bool a = false, b = false, z = false;
+    for (int t = 0; t < 5000; ++t) {
+        eng.onTim7TickIsr(a, b, z);
+        dec.feed(a, b);
+    }
+    const InterpTelemetry tel = eng.telemetry();
+    std::printf("  peak_backlog=%d overspeed=%d illegal_jumps=%d final_lag=%d\n",
+                tel.peak_backlog, tel.overspeed_fault ? 1 : 0, dec.illegal_jumps, tel.backlog);
+    assertTrue(tel.overspeed_fault, "overspeed flag not set on >4000-edge burst");
+    assertTrue(dec.illegal_jumps == 0, "illegal Gray-code jump during overspeed catch-up");
+    assertTrue(tel.backlog == 0, "synthesizer failed to catch up to target");
+}
+
+void testNvRecordCrc() {
+    std::printf("[6/6] Testing NV record CRC32 round-trip & corruption check...\n");
+    InterpEngine eng1;
+    eng1.setDriveMode(DriveMode::GpioPushPull);
+    eng1.setCalMode(CalMode::Frozen);
+    eng1.setMinEdgeUs(4U);
+    eng1.setHystQ8(64U);
+    eng1.setZWidthEdges(3U);
+    eng1.setInvertDir(true);
+    eng1.setLosMinRadius(650U);
+
+    InterpNvRecord rec{};
+    eng1.exportNvRecord(rec);
+    assertTrue(rec.isValid(), "exported NV record should be valid");
+
+    InterpEngine eng2;
+    eng2.applyNvRecord(rec);
+    assertTrue(eng2.config().drive_mode == DriveMode::GpioPushPull, "drive_mode mismatch");
+    assertTrue(eng2.config().cal_mode == CalMode::Frozen, "cal_mode mismatch");
+    assertTrue(eng2.config().min_edge_us == 4U, "min_edge_us mismatch");
+    assertTrue(eng2.config().hyst_q8 == 64U, "hyst_q8 mismatch");
+    assertTrue(eng2.config().z_width_edges == 3U, "z_width_edges mismatch");
+    assertTrue(eng2.config().invert_dir == 1U, "invert_dir mismatch");
+    assertTrue(eng2.config().los_min_radius == 650U, "los_min_radius mismatch");
+
+    rec.min_edge_us ^= 0x01U;
+    assertTrue(!rec.isValid(), "corrupted NV record should be rejected");
+}
+
+}  // namespace
+
+int main() {
+    testHeydemannCalibration();
+    testInterpolationAndReversal();
+    testStandstillHysteresis();
+    testIndexZAlignmentAndWidth();
+    testLosAndOverspeed();
+    testNvRecordCrc();
+    std::printf("\nALL 6 TEST SUITES PASSED.\n");
+    return 0;
+}

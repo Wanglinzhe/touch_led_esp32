@@ -1,0 +1,173 @@
+#ifndef INTERP_CONFIG_HPP
+#define INTERP_CONFIG_HPP
+
+#include <cstddef>
+#include <cstdint>
+
+namespace grating::interp1000 {
+
+/* Interpolation geometry: 1000 full A/B cycles per 1Vpp electrical period = 4000 quadrature edges.
+ * On a 20 um pitch scale: 20 um / 4000 = 5 nm per quadrature edge. */
+constexpr uint32_t kInterpCycles      = 1000U;
+constexpr uint32_t kEdgesPerCycle     = 4000U;
+constexpr int32_t  kTargetRadius      = 4096;
+
+/* STM32G431 Flash layout (compatible with existing USB CDC Bootloader at 0x08000000) */
+constexpr uint32_t kAppBase           = 0x08004000U;
+constexpr uint32_t kAppMaxSize        = 0x0001A800U;  /* 106 KB: Pages 8..60 */
+constexpr uint32_t kNvFlashBase       = 0x0801E800U;  /* 2 KB: Page 61 */
+constexpr uint32_t kNvFlashPage       = 61U;
+constexpr uint32_t kFlashPageSize     = 0x00000800U;  /* 2 KB */
+constexpr uint32_t kBkpBootMagic      = 0xB007C0DEU;
+
+constexpr uint32_t kNvMagic           = 0x4B53314BU;  /* "KS1K" */
+constexpr uint16_t kNvVersion         = 1U;
+
+/* J3 DAC symmetric levels (PA4/PA5 -> R55/R62=1k -> THS4521 U4/U5 with VOCM_1V25=1.25V)
+ * Applied board zero-offset trim in HAL is -57 counts, so:
+ *   low_raw  = 0    -> clamped 0    (0.000 V)
+ *   high_raw = 3982 -> trimmed 3925 (~2.396 V, symmetric around ~1.20 V) */
+constexpr uint16_t kDacLowCode        = 0U;
+constexpr uint16_t kDacHighCode       = 3982U;
+
+/* Default runtime tuning limits */
+constexpr uint16_t kMinEdgeUsDefault  = 12U;   /* 83.3 kEdges/s (~20.8 kHz A/B), safe for stock 1k+10nF */
+constexpr uint16_t kMinEdgeUsMin      = 2U;    /* 500 kEdges/s (125 kHz A/B), for C30/C31 removed */
+constexpr uint16_t kMinEdgeUsMax      = 200U;
+
+constexpr uint16_t kHystQ8Default     = 90U;   /* 90/256 = 0.352 edge hysteresis deadband */
+constexpr uint16_t kHystQ8Max         = 120U;  /* <= 0.469 edge */
+
+constexpr uint8_t  kZWidthDefault     = 1U;
+constexpr uint8_t  kZWidthMin         = 1U;
+constexpr uint8_t  kZWidthMax         = 4U;
+
+constexpr uint16_t kLosMinRadiusDef   = 400U;  /* ~40 mVpp input-referred LOS threshold */
+constexpr uint16_t kCalCollectMinRad  = 300U;
+
+/* IEEE 802.3 CRC32 (portable, zero-table-RAM bit-by-bit) */
+inline uint32_t calcCrc32(const uint8_t *data, size_t len) {
+    uint32_t crc = 0xFFFFFFFFU;
+    for (size_t i = 0U; i < len; ++i) {
+        crc ^= static_cast<uint32_t>(data[i]);
+        for (uint8_t b = 0U; b < 8U; ++b) {
+            const uint32_t mask = 0U - (crc & 1U);
+            crc = (crc >> 1U) ^ (0xEDB88320U & mask);
+        }
+    }
+    return ~crc;
+}
+
+enum class DriveMode : uint8_t {
+    DacSymmetric = 0U,
+    GpioPushPull = 1U
+};
+
+enum class CalMode : uint8_t {
+    AutoOnline = 0U,
+    Frozen     = 1U,
+    Bypass     = 2U
+};
+
+struct RuntimeConfig {
+    DriveMode drive_mode     = DriveMode::DacSymmetric;
+    CalMode   cal_mode       = CalMode::AutoOnline;
+    uint16_t  min_edge_us    = kMinEdgeUsDefault;
+    uint16_t  hyst_q8        = kHystQ8Default;
+    uint8_t   z_width_edges  = kZWidthDefault;
+    uint8_t   invert_dir     = 0U;
+    uint16_t  los_min_radius = kLosMinRadiusDef;
+};
+
+struct HeydemannParams {
+    int16_t  offset_sin    = 0;
+    int16_t  offset_cos    = 0;
+    int32_t  gain_sin_q14  = 16384;
+    int32_t  gain_cos_q14  = 16384;
+    int32_t  phase_k_q14   = 0;
+    float    amp_sin       = 0.0f;
+    float    amp_cos       = 0.0f;
+    float    phase_err_deg = 0.0f;
+    float    fit_rms_pct   = 0.0f;
+    bool     valid         = false;
+    uint32_t fit_count     = 0U;
+};
+
+/* 64-byte NV record (multiple of 8 bytes for STM32G4 double-word Flash programming) */
+struct alignas(8) InterpNvRecord {
+    uint32_t magic;            /* 0..3   */
+    uint16_t version;          /* 4..5   */
+    uint8_t  drive_mode;       /* 6      */
+    uint8_t  cal_mode;         /* 7      */
+    uint16_t min_edge_us;      /* 8..9   */
+    uint16_t hyst_q8;          /* 10..11 */
+    uint8_t  z_width_edges;    /* 12     */
+    uint8_t  invert_dir;       /* 13     */
+    uint16_t los_min_radius;   /* 14..15 */
+    int16_t  offset_sin;       /* 16..17 */
+    int16_t  offset_cos;       /* 18..19 */
+    int32_t  gain_sin_q14;     /* 20..23 */
+    int32_t  gain_cos_q14;     /* 24..27 */
+    int32_t  phase_k_q14;      /* 28..31 */
+    uint8_t  cal_valid;        /* 32     */
+    uint8_t  reserved[27];     /* 33..59 */
+    uint32_t crc32;            /* 60..63 */
+
+    void updateCrc() {
+        crc32 = calcCrc32(reinterpret_cast<const uint8_t *>(this),
+                          offsetof(InterpNvRecord, crc32));
+    }
+
+    bool isValid() const {
+        if ((magic != kNvMagic) || (version != kNvVersion)) {
+            return false;
+        }
+        const uint32_t expected = calcCrc32(reinterpret_cast<const uint8_t *>(this),
+                                            offsetof(InterpNvRecord, crc32));
+        if (crc32 != expected) {
+            return false;
+        }
+        if ((drive_mode > static_cast<uint8_t>(DriveMode::GpioPushPull)) ||
+            (cal_mode > static_cast<uint8_t>(CalMode::Bypass)) ||
+            (min_edge_us < kMinEdgeUsMin) || (min_edge_us > kMinEdgeUsMax) ||
+            (hyst_q8 > kHystQ8Max) ||
+            (z_width_edges < kZWidthMin) || (z_width_edges > kZWidthMax) ||
+            (invert_dir > 1U)) {
+            return false;
+        }
+        return true;
+    }
+};
+
+static_assert(sizeof(InterpNvRecord) == 64U, "InterpNvRecord must be 64 bytes");
+static_assert((sizeof(InterpNvRecord) % 8U) == 0U, "InterpNvRecord must be 8-byte aligned");
+
+struct InterpTelemetry {
+    int16_t         raw_sin         = 0;
+    int16_t         raw_cos         = 0;
+    int16_t         cal_sin         = 0;
+    int16_t         cal_cos         = 0;
+    uint16_t        raw_radius      = 0U;
+    uint16_t        cal_radius      = 0U;
+    int32_t         phase_deg_milli = 0;   /* -180000 .. +180000 (mdeg) */
+    int64_t         target_edge_64  = 0;
+    int64_t         emitted_edge_64 = 0;
+    int32_t         backlog         = 0;
+    int32_t         peak_backlog    = 0;
+    int32_t         vel_edges_s     = 0;
+    uint32_t        z_in_count      = 0U;
+    uint32_t        z_out_count     = 0U;
+    uint32_t        sector_mask     = 0U;
+    uint32_t        adc_sample_cnt  = 0U;
+    uint16_t        v5_mv           = 0U;
+    bool            los_fault       = false;
+    bool            overspeed_fault = false;
+    bool            pwr_fault       = false;
+    bool            j1_p            = false;
+    bool            j1_q            = false;
+    HeydemannParams cal{};
+};
+
+}  // namespace grating::interp1000
+
+#endif  // INTERP_CONFIG_HPP

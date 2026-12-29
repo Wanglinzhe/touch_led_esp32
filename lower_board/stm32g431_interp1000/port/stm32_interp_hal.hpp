@@ -1,0 +1,130 @@
+#ifndef STM32_INTERP_HAL_HPP
+#define STM32_INTERP_HAL_HPP
+
+#include <cstdint>
+
+#include "board_pins.h"
+#include "interp_config.hpp"
+
+namespace grating::interp1000 {
+
+class InterpEngine;
+
+/**
+ * Hardware abstraction singleton for STM32G431CBT6 (ProPrj_touch_lcd_0DRC_FIXED_main).
+ * Manages:
+ *   - 24 MHz HSE -> 170 MHz PLL (with 16 MHz HSI fallback), 2.500 V VREFBUF
+ *   - 100 kHz dual simultaneous ADC1/ADC2 + DMA1_Ch1 (4x HW oversampling -> 14-bit)
+ *   - Zero-overhead hardware CORDIC (PHASE + modulus)
+ *   - Priority-0 TIM7 pulse synthesizer driving J3 A/B/Z (DAC symmetric or GPIO PP)
+ *   - EXTI0 J1 Z capture, P/Q forwarding, J1/J3 5V TPS2051B power + OCP
+ *   - Flash Page 61 (0x0801E800) NV record persistence
+ *   - USB 2.0 FS CDC console + clean reboot to Bootloader (0x08000000)
+ */
+class Stm32InterpHal {
+public:
+    static Stm32InterpHal &instance();
+
+    Stm32InterpHal(const Stm32InterpHal &) = delete;
+    Stm32InterpHal &operator=(const Stm32InterpHal &) = delete;
+
+    void init(InterpEngine &engine);
+    [[noreturn]] void enterSafeFaultState();
+
+    uint32_t nowMs() const { return HAL_GetTick(); }
+    void feedWatchdog();
+    void pollUsb();
+
+    /* Power & output control */
+    void setHeadPower(bool enable);
+    bool isHeadPowerOn() const { return head_pwr_on_; }
+    bool isOcpFault() const;
+    bool readJ1P() const;
+    bool readJ1Q() const;
+    void setJ3Limits(bool p_triggered, bool q_triggered);
+
+    /* Drive mode & pulse rate */
+    void setDriveMode(DriveMode mode);
+    DriveMode driveMode() const { return drive_mode_; }
+    void setMinEdgeUs(uint16_t us);
+    void startOutputTimer(bool enable);
+    void startAdc(bool enable);
+
+    /* Inline atomic J3 A/B/Z output update called from Priority-0 TIM7 ISR */
+    inline void writeJ3Abz(bool a, bool b, bool z) {
+        if (drive_mode_ == DriveMode::DacSymmetric) {
+            const uint32_t da = a ? dac_high_trimmed_ : dac_low_trimmed_;
+            const uint32_t db = b ? dac_high_trimmed_ : dac_low_trimmed_;
+            DAC1->DHR12RD = (db << 16U) | da;
+            GPIOA->BSRR   = z ? PIN_J3_Z : (static_cast<uint32_t>(PIN_J3_Z) << 16U);
+        } else {
+            uint32_t bsrr = 0U;
+            bsrr |= a ? PIN_J3_A : (static_cast<uint32_t>(PIN_J3_A) << 16U);
+            bsrr |= b ? PIN_J3_B : (static_cast<uint32_t>(PIN_J3_B) << 16U);
+            bsrr |= z ? PIN_J3_Z : (static_cast<uint32_t>(PIN_J3_Z) << 16U);
+            GPIOA->BSRR = bsrr;
+        }
+    }
+
+    /* Hardware CORDIC phase/modulus (static callback compatible with PhaseModFn) */
+    static void cordicPhaseModulus(int16_t cos_val, int16_t sin_val,
+                                   int32_t &phase_q31, uint16_t &radius);
+
+    /* 5V supply rail measurement */
+    bool sample5vRailMv(uint16_t &out_mv);
+
+    /* Flash Page 61 NV persistence (strictly refuses any page other than 61) */
+    bool loadNvRecord(InterpNvRecord &rec) const;
+    bool saveNvRecord(const InterpNvRecord &rec);
+
+    /* Cleanly cut head power, write BKP0R magic, and reset into Bootloader */
+    [[noreturn]] void rebootToBootloader();
+
+    /* Interrupt entry points */
+    void irqDmaAdc();
+    void irqTim7();
+    void irqExti0();
+
+    /* ST HAL callbacks */
+    void onAdcHalfCplt(ADC_HandleTypeDef *hadc);
+    void onAdcFullCplt(ADC_HandleTypeDef *hadc);
+    void onAdcError(ADC_HandleTypeDef *hadc);
+
+private:
+    Stm32InterpHal() = default;
+
+    static constexpr size_t kAdcDmaHalfLen = 2U;  /* 2 samples @ 100 kHz = 50 kHz ISR (20 us latency) */
+    static constexpr size_t kAdcHalfWords  = kAdcDmaHalfLen * 2U;
+
+    static uint16_t applyBoardDacTrim(uint16_t code);
+
+    void initClocksAndVref();
+    void initGpio();
+    void initCordic();
+    void initAnalog();
+    void initTimers();
+    void initUsb();
+    void initWatchdog();
+    void processAdcBlock(const uint32_t *buf, unsigned count);
+
+    InterpEngine *engine_ = nullptr;
+
+    ADC_HandleTypeDef hadc1_{};
+    ADC_HandleTypeDef hadc2_{};
+    DAC_HandleTypeDef hdac1_{};
+    DMA_HandleTypeDef hdma_adc1_{};
+    TIM_HandleTypeDef htim6_{};
+    IWDG_HandleTypeDef hiwdg_{};
+
+    alignas(4) uint32_t adc_cdr_[kAdcHalfWords * 2U]{};
+
+    volatile DriveMode drive_mode_      = DriveMode::DacSymmetric;
+    uint32_t           dac_low_trimmed_ = 0U;
+    uint32_t           dac_high_trimmed_ = 3925U;
+    bool               head_pwr_on_     = false;
+    bool               dac_initialized_ = false;
+};
+
+}  // namespace grating::interp1000
+
+#endif  // STM32_INTERP_HAL_HPP
