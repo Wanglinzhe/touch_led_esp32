@@ -24,9 +24,6 @@ void InterpEngine::resetAll() {
     last_vel_ms_    = 0U;
     last_vel_e64_   = 0;
     vel_edges_s_    = 0;
-    filt_sin_q8_    = 0;
-    filt_cos_q8_    = 0;
-    lpf_init_       = false;
     j2_tim2_count_  = 0;
     j2_z_count_     = 0U;
 }
@@ -55,7 +52,6 @@ void InterpEngine::setZWidthEdges(uint8_t w) {
 void InterpEngine::setLpfShift(uint8_t s) {
     if (s > kLpfShiftMax) { s = kLpfShiftMax; }
     cfg_.lpf_shift = s;
-    lpf_init_ = false;
 }
 
 void InterpEngine::setStillBandEdges(uint8_t edges) {
@@ -91,7 +87,6 @@ void InterpEngine::applyNvRecord(const InterpNvRecord &rec) {
     cfg_.lpf_shift        = rec.lpf_shift;
     cfg_.still_band_edges = rec.still_band_edges;
     cfg_.z_mode           = static_cast<ZMode>(rec.z_mode);
-    lpf_init_             = false;
     if (rec.cal_valid != 0U) {
         cal_.loadParams(rec.offset_sin, rec.offset_cos,
                         rec.gain_sin_q14, rec.gain_cos_q14,
@@ -125,39 +120,22 @@ void InterpEngine::exportNvRecord(InterpNvRecord &rec) const {
 }
 
 void InterpEngine::onAdcSampleIsr(int16_t raw_sin, int16_t raw_cos, PhaseModFn phase_fn) {
-    int16_t eff_sin = raw_sin;
-    int16_t eff_cos = raw_cos;
-    if (cfg_.lpf_shift > 0U) {
-        const int32_t s_q8 = static_cast<int32_t>(raw_sin) * 256;
-        const int32_t c_q8 = static_cast<int32_t>(raw_cos) * 256;
-        if (!lpf_init_) {
-            filt_sin_q8_ = s_q8;
-            filt_cos_q8_ = c_q8;
-            lpf_init_    = true;
-        } else {
-            filt_sin_q8_ += (s_q8 - filt_sin_q8_) >> cfg_.lpf_shift;
-            filt_cos_q8_ += (c_q8 - filt_cos_q8_) >> cfg_.lpf_shift;
-        }
-        eff_sin = static_cast<int16_t>((filt_sin_q8_ >= 0) ? ((filt_sin_q8_ + 128) >> 8)
-                                                           : -(((-filt_sin_q8_) + 128) >> 8));
-        eff_cos = static_cast<int16_t>((filt_cos_q8_ >= 0) ? ((filt_cos_q8_ + 128) >> 8)
-                                                           : -(((-filt_cos_q8_) + 128) >> 8));
-    }
-
-    last_raw_sin_ = eff_sin;
-    last_raw_cos_ = eff_cos;
+    /* Always feed UNFILTERED raw (SIN, COS) into Lissajous calibrator & CORDIC so fast motion
+     * never shrinks the circle or biases the Heydemann ellipse fit. LPF runs in phase domain. */
+    last_raw_sin_ = raw_sin;
+    last_raw_cos_ = raw_cos;
 
     int32_t rough_phase = 0;
     uint16_t rough_rad  = 0U;
-    phase_fn(eff_cos, eff_sin, rough_phase, rough_rad);
+    phase_fn(raw_cos, raw_sin, rough_phase, rough_rad);
     last_raw_rad_ = rough_rad;
 
-    cal_.feedSample(eff_sin, eff_cos, rough_phase, rough_rad, cfg_.cal_mode);
+    cal_.feedSample(raw_sin, raw_cos, rough_phase, rough_rad, cfg_.cal_mode);
 
-    int16_t cal_sin = eff_sin;
-    int16_t cal_cos = eff_cos;
+    int16_t cal_sin = raw_sin;
+    int16_t cal_cos = raw_cos;
     const bool bypass = (cfg_.cal_mode == CalMode::Bypass);
-    cal_.apply(eff_sin, eff_cos, bypass, cal_sin, cal_cos);
+    cal_.apply(raw_sin, raw_cos, bypass, cal_sin, cal_cos);
     last_cal_sin_ = cal_sin;
     last_cal_cos_ = cal_cos;
 
@@ -171,7 +149,7 @@ void InterpEngine::onAdcSampleIsr(int16_t raw_sin, int16_t raw_cos, PhaseModFn p
 
     const bool was_init = interp_.isInitialized();
     interp_.update(cal_phase, cal_rad, cfg_.hyst_q8, cfg_.los_min_radius,
-                   cfg_.invert_dir != 0U, cfg_.still_band_edges);
+                   cfg_.invert_dir != 0U, cfg_.still_band_edges, cfg_.lpf_shift);
     if (!was_init && interp_.isInitialized()) {
         synth_.syncToEdge(interp_.targetEdge32(), interp_.targetEdge64());
         last_vel_e64_ = synth_.emittedEdge64();

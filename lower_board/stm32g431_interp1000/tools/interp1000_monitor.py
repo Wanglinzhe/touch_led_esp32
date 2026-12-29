@@ -40,6 +40,11 @@ from tkinter import filedialog, messagebox, ttk
 
 NM_PER_COUNT = 5.0        # 20 um / 4000 edges = 5 nm per quadrature edge
 EDGES_PER_CYCLE = 4000.0
+STD_1VPP_RADIUS = 4914.0  # (1500mV / 2500mV) * 8190 counts @ AFE G=3.0x
+
+
+def counts_to_vpp(radius_counts: float) -> float:
+    return float(radius_counts) / STD_1VPP_RADIUS
 CSV_HEADER = [
     "ms", "rs", "rc", "cs", "cc", "rr", "cr", "ph_deg", "emit", "lag", "vel",
     "z_out", "flt", "tgt", "dec", "ill", "j2", "j2z", "cal_ok", "lock", "v5_mv",
@@ -498,7 +503,7 @@ class Interp1000MonitorApp:
         l_box.pack(side=tk.LEFT, fill=tk.BOTH, expand=False, padx=(0, 6))
         l_hdr = tk.Frame(l_box, bg="#F8FAFC")
         l_hdr.pack(fill=tk.X)
-        tk.Label(l_hdr, text="实时李萨如圆 (灰=原始, 绿=矫正后)", bg="#F8FAFC", fg="#0F172A",
+        tk.Label(l_hdr, text="实时李萨如圆 (灰=原始, 绿=矫正后, 虚线=1.000Vpp)", bg="#F8FAFC", fg="#0F172A",
                  font=("Microsoft YaHei UI", 9, "bold")).pack(side=tk.LEFT, padx=8, pady=4)
         tk.Button(l_hdr, text="清轨迹", command=self._clear_plots, bg="#E2E8F0", relief=tk.FLAT,
                   font=("Microsoft YaHei UI", 8), padx=6).pack(side=tk.RIGHT, padx=4, pady=2)
@@ -819,14 +824,15 @@ class Interp1000MonitorApp:
         cv.delete("all")
         w = int(cv["width"])
         h = int(cv["height"])
-        cx, cy = w * 0.5, h * 0.5
-        rad_px = min(w, h) * 0.36
-        scale = rad_px / 4096.0
+        cx, cy = w * 0.5, h * 0.52
+        full_scale = 6800.0
+        scale = (min(w, h) * 0.44) / full_scale
+        rad_px = STD_1VPP_RADIUS * scale
 
-        # Grid & nominal circle
+        # Grid & nominal 1.000 Vpp reference circle (R=4914)
         cv.create_line(12, cy, w - 12, cy, fill="#E2E8F0")
-        cv.create_line(cx, 12, cx, h - 12, fill="#E2E8F0")
-        cv.create_oval(cx - rad_px, cy - rad_px, cx + rad_px, cy + rad_px, outline="#94A3B8", dash=(3, 3))
+        cv.create_line(cx, 18, cx, h - 10, fill="#E2E8F0")
+        cv.create_oval(cx - rad_px, cy - rad_px, cx + rad_px, cy + rad_px, outline="#64748B", dash=(4, 3), width=1.2)
 
         pts = list(self.lissajous_pts)
         for p in pts:
@@ -843,15 +849,18 @@ class Interp1000MonitorApp:
             ly = cy - last.cs * scale
             cv.create_line(cx, cy, lx, ly, fill="#0284C7", width=1.5)
             cv.create_oval(lx - 4, ly - 4, lx + 4, ly + 4, fill="#0284C7", outline="#FFFFFF")
-            cv.create_text(10, 10, anchor="nw", fill="#334155", font=("Consolas", 8),
-                           text=f"R_raw={last.rr}  R_cal={last.cr}  ph={last.ph_deg:+.2f}°")
+            cv.create_text(
+                8, 6, anchor="nw", fill="#0F172A", font=("Consolas", 8),
+                text=f"Raw:{counts_to_vpp(last.rr):.3f}Vpp({last.rr})  "
+                     f"Cal:{counts_to_vpp(last.cr):.3f}Vpp({last.cr})  ph={last.ph_deg:+.1f}°",
+            )
 
     def _draw_trend(self):
         cv = self.cv_trend
         cv.delete("all")
         w = max(cv.winfo_width(), 200)
         h = max(cv.winfo_height(), 160)
-        pad_l, pad_r, pad_t, pad_b = 58, 52, 22, 22
+        pad_l, pad_r, pad_t, pad_b = 76, 56, 22, 22
         pw = w - pad_l - pad_r
         ph = h - pad_t - pad_b
 
@@ -926,9 +935,10 @@ def run_self_test() -> int:
         assert update_stat_from_line(st, ln)
     assert st.dec == -893 and st.j2 == -893 and st.cal_valid == 1 and st.sectors == 0xFFFFFFFF
 
-    # 3. Unit conversion
+    # 3. Unit conversion (including standard 1.000 Vpp = 4914 counts)
     um_s, mm_s, cyc_s = format_displacement(4000)
     assert "20.000" in um_s and "0.020000" in mm_s and "1.0000" in cyc_s
+    assert abs(counts_to_vpp(4914) - 1.0) < 1e-6
 
     # 4. CSV export roundtrip
     tmp = Path(__file__).resolve().parent / "_selftest_tmp.csv"

@@ -117,10 +117,6 @@ private:
     bool     j1_q_          = false;
     int32_t  j2_tim2_count_ = 0;
     uint32_t j2_z_count_    = 0U;
-
-    int32_t  filt_sin_q8_ = 0;
-    int32_t  filt_cos_q8_ = 0;
-    bool     lpf_init_    = false;
 };
 
 }  // namespace grating::interp1000

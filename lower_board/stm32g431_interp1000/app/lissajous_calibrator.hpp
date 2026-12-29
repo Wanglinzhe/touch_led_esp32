@@ -33,7 +33,9 @@ class OnlineLissajousCalibrator {
 public:
     static constexpr uint32_t kNumSectors       = 32U;
     static constexpr uint32_t kFullSectorMask   = 0xFFFFFFFFU;
-    static constexpr uint32_t kRefitHitInterval = 32U;
+    static constexpr uint32_t kRefitHitInterval = 64U;
+    /* Reject samples exceeding 30 deg/sample (~8.3 kHz @ 100 kHz fs) to prevent aliasing */
+    static constexpr int32_t  kMaxStepQ31       = 357913941;
 
     OnlineLissajousCalibrator() { reset(); }
 
@@ -43,6 +45,9 @@ public:
         sector_updates_ = 0U;
         last_fit_updates_ = 0U;
         last_sector_bin_ = 0xFFU;
+        last_sample_phase_q31_ = 0;
+        has_last_sample_ = false;
+        running_rad_q4_ = 0U;
         fit_ready_ = false;
         std::memset(sector_sin_q3_, 0, sizeof(sector_sin_q3_));
         std::memset(sector_cos_q3_, 0, sizeof(sector_cos_q3_));
@@ -53,6 +58,9 @@ public:
         sector_updates_ = 0U;
         last_fit_updates_ = 0U;
         last_sector_bin_ = 0xFFU;
+        last_sample_phase_q31_ = 0;
+        has_last_sample_ = false;
+        running_rad_q4_ = 0U;
         fit_ready_ = false;
         std::memset(sector_sin_q3_, 0, sizeof(sector_sin_q3_));
         std::memset(sector_cos_q3_, 0, sizeof(sector_cos_q3_));
@@ -102,8 +110,39 @@ public:
                            int32_t rough_phase_q31, uint16_t rough_radius,
                            CalMode mode) {
         if ((mode != CalMode::AutoOnline) || (rough_radius < kCalCollectMinRad)) {
+            has_last_sample_ = false;
             return;
         }
+
+        /* 1. Speed / aliasing guard: skip samples jumping > 30 deg/sample */
+        if (has_last_sample_) {
+            const int32_t dphi = static_cast<int32_t>(
+                static_cast<uint32_t>(rough_phase_q31) - static_cast<uint32_t>(last_sample_phase_q31_));
+            const int32_t abs_dphi = (dphi < 0) ? (0 - dphi) : dphi;
+            last_sample_phase_q31_ = rough_phase_q31;
+            if (abs_dphi > kMaxStepQ31) {
+                return;
+            }
+        } else {
+            last_sample_phase_q31_ = rough_phase_q31;
+            has_last_sample_ = true;
+        }
+
+        /* 2. Transient radius-dropout / spike rejection (+/-40% vs slow running radius) */
+        const uint32_t r_q4 = static_cast<uint32_t>(rough_radius) << 4U;
+        if (running_rad_q4_ == 0U) {
+            running_rad_q4_ = r_q4;
+        } else {
+            const uint32_t avg_r = running_rad_q4_ >> 4U;
+            const uint32_t lo_r  = (avg_r * 6U) / 10U;
+            const uint32_t hi_r  = (avg_r * 14U) / 10U;
+            if ((rough_radius < lo_r) || (rough_radius > hi_r)) {
+                return;
+            }
+            const int32_t dr = static_cast<int32_t>(r_q4) - static_cast<int32_t>(running_rad_q4_);
+            running_rad_q4_ = static_cast<uint32_t>(static_cast<int32_t>(running_rad_q4_) + (dr >> 4));
+        }
+
         const uint32_t bin = static_cast<uint32_t>(rough_phase_q31) >> 27U;  /* 0..31 */
         const uint32_t bit = (1U << bin);
         const bool is_first = (sector_mask_ & bit) == 0U;
@@ -268,6 +307,10 @@ public:
             (std::fabs(off_s) > 4000.0) || (std::fabs(off_c) > 4000.0)) {
             return false;
         }
+        const double ratio = amp_s / amp_c;
+        if ((ratio < 0.5) || (ratio > 2.0)) {
+            return false;
+        }
 
         const double cos_delta = std::sqrt(1.0 - sin_delta * sin_delta);
         const double tan_delta = sin_delta / cos_delta;
@@ -275,8 +318,11 @@ public:
         const double gs_f = (static_cast<double>(kTargetRadius) / amp_s) * 16384.0;
         const double gc_f = (static_cast<double>(kTargetRadius) / (amp_c * cos_delta)) * 16384.0;
         const double pk_f = tan_delta * 16384.0;
+        if ((gs_f < 4096.0) || (gs_f > 65536.0) || (gc_f < 4096.0) || (gc_f > 65536.0)) {
+            return false;
+        }
 
-        /* 5. Post-fit normalized radial RMS residual check */
+        /* 5. Post-fit normalized radial RMS residual check (strict 3.5% gate) */
         double err_sq_sum = 0.0;
         for (uint32_t i = 0U; i < kNumSectors; ++i) {
             const double sn = (s_pts[i] - off_s) / amp_s;
@@ -286,7 +332,12 @@ public:
             err_sq_sum += dr * dr;
         }
         const double rms_pct = std::sqrt(err_sq_sum / static_cast<double>(kNumSectors)) * 100.0;
-        if (rms_pct > 12.0) {
+        if (rms_pct > 3.5) {
+            return false;
+        }
+
+        /* Quality monotonicity guard: never let a noisy sweep degrade a clean lock */
+        if (params_.valid && (rms_pct > (static_cast<double>(params_.fit_rms_pct) + 1.0)) && (rms_pct > 1.5)) {
             return false;
         }
 
@@ -307,8 +358,8 @@ public:
             candidate.gain_cos_q14 = static_cast<int32_t>(std::lround(gc_f));
             candidate.phase_k_q14  = static_cast<int32_t>(std::lround(pk_f));
         } else {
-            /* Smooth refinement (25% new + 75% old) to prevent output phase jumps */
-            constexpr double kBlend = 0.25;
+            /* Ultra-smooth refinement (8% new + 92% old) prevents visible amplitude jumping */
+            constexpr double kBlend = 0.08;
             constexpr double kKeep  = 1.0 - kBlend;
             candidate.offset_sin   = static_cast<int16_t>(std::lround(kBlend * off_s + kKeep * params_.offset_sin));
             candidate.offset_cos   = static_cast<int16_t>(std::lround(kBlend * off_c + kKeep * params_.offset_cos));
@@ -336,11 +387,14 @@ private:
     HeydemannParams params_{};
     int32_t  sector_sin_q3_[kNumSectors]{};
     int32_t  sector_cos_q3_[kNumSectors]{};
-    uint32_t sector_mask_      = 0U;
-    uint32_t sector_updates_   = 0U;
-    uint32_t last_fit_updates_ = 0U;
-    uint8_t  last_sector_bin_  = 0xFFU;
-    bool     fit_ready_        = false;
+    uint32_t sector_mask_           = 0U;
+    uint32_t sector_updates_        = 0U;
+    uint32_t last_fit_updates_      = 0U;
+    uint8_t  last_sector_bin_       = 0xFFU;
+    int32_t  last_sample_phase_q31_ = 0;
+    bool     has_last_sample_       = false;
+    uint32_t running_rad_q4_        = 0U;
+    bool     fit_ready_             = false;
 };
 
 }  // namespace grating::interp1000

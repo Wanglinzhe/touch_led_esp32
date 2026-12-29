@@ -75,7 +75,7 @@ void assertTrue(bool cond, const char *msg) {
 }
 
 void testHeydemannCalibration() {
-    std::printf("[1/9] Testing 5-parameter Heydemann ellipse calibration...\n");
+    std::printf("[1/10] Testing 5-parameter Heydemann ellipse calibration (1.000 Vpp = %d)...\n", kTargetRadius);
     constexpr double kOffS   = 240.0;
     constexpr double kOffC   = -195.0;
     constexpr double kAmpS   = 4400.0;
@@ -162,7 +162,7 @@ void testHeydemannCalibration() {
 }
 
 void testInterpolationAndReversal() {
-    std::printf("[2/9] Testing 1000x (4000 edge/cycle) interpolation & reversal...\n");
+    std::printf("[2/10] Testing 1000x (4000 edge/cycle) interpolation & reversal...\n");
     InterpEngine eng;
     eng.setCalMode(CalMode::Bypass);
     eng.setLpfShift(0U);
@@ -218,7 +218,7 @@ void testInterpolationAndReversal() {
 }
 
 void testStandstillHysteresis() {
-    std::printf("[3/9] Testing standstill anti-jitter hysteresis...\n");
+    std::printf("[3/10] Testing standstill anti-jitter hysteresis...\n");
     InterpEngine eng;
     eng.setCalMode(CalMode::Bypass);
     eng.setLpfShift(0U);
@@ -257,7 +257,7 @@ void testStandstillHysteresis() {
 }
 
 void testIndexZAlignmentAndWidth() {
-    std::printf("[4/9] Testing index Z pulse alignment & width...\n");
+    std::printf("[4/10] Testing index Z pulse alignment & width...\n");
     InterpEngine eng;
     eng.setCalMode(CalMode::Bypass);
     eng.setLpfShift(0U);
@@ -311,7 +311,7 @@ void testIndexZAlignmentAndWidth() {
 }
 
 void testLosAndOverspeed() {
-    std::printf("[5/9] Testing LOS freeze & overspeed pacing...\n");
+    std::printf("[5/10] Testing LOS freeze & overspeed pacing...\n");
     InterpEngine eng;
     eng.setCalMode(CalMode::Bypass);
     eng.setLpfShift(0U);
@@ -351,7 +351,7 @@ void testLosAndOverspeed() {
 }
 
 void testNvRecordCrc() {
-    std::printf("[6/9] Testing NV record CRC32 round-trip & corruption check...\n");
+    std::printf("[6/10] Testing NV record CRC32 round-trip & corruption check...\n");
     InterpEngine eng1;
     eng1.setDriveMode(DriveMode::DacSymmetric);
     eng1.setCalMode(CalMode::Frozen);
@@ -420,7 +420,7 @@ void testNvRecordCrc() {
 }
 
 void testStandstillVibrationLock() {
-    std::printf("[7/9] Testing adaptive standstill lock (+/-6 edges = +/-30 nm, 200ms)...\n");
+    std::printf("[7/10] Testing adaptive standstill lock (+/-6 edges = +/-30 nm, 200ms)...\n");
     InterpEngine eng;
     eng.setCalMode(CalMode::Bypass);
     eng.setLpfShift(4U);
@@ -469,7 +469,7 @@ void testStandstillVibrationLock() {
 }
 
 void testPerCycleZOutput() {
-    std::printf("[8/9] Testing phase-locked 1-Z-per-cycle output (4000 edges/cycle)...\n");
+    std::printf("[8/10] Testing phase-locked 1-Z-per-cycle output (4000 edges/cycle)...\n");
     InterpEngine eng;
     eng.setCalMode(CalMode::Bypass);
     eng.setLpfShift(0U);
@@ -537,7 +537,7 @@ void testPerCycleZOutput() {
 }
 
 void testDirectionReversalQuality() {
-    std::printf("[9/9] Testing rapid direction-reversal dwell & pulse widths...\n");
+    std::printf("[9/10] Testing rapid direction-reversal dwell & pulse widths...\n");
     InterpEngine eng;
     eng.setCalMode(CalMode::Bypass);
     eng.setLpfShift(0U);
@@ -614,6 +614,58 @@ void testDirectionReversalQuality() {
     assertTrue(tel.decoded_edge_64 == tel.emitted_edge_64, "self-decoder mismatch after reversals");
 }
 
+void testHighSpeedCalibrationStability() {
+    std::printf("[10/10] Testing high-speed (3 kHz) 1.000 Vpp calibration stability with LPF=4...\n");
+    constexpr double kOffS   = 180.0;
+    constexpr double kOffC   = -140.0;
+    constexpr double kAmpS   = 4300.0;
+    constexpr double kAmpC   = 3700.0;
+    constexpr double kDeltaR = 8.0 * kPi / 180.0;
+
+    InterpEngine eng;
+    eng.setCalMode(CalMode::AutoOnline);
+    eng.setLpfShift(4U);
+    eng.setStillBandEdges(0U);
+
+    /* Phase 1: Slow sweep (2 cycles over 4000 samples) to lock clean 1.000 Vpp calibration */
+    for (int i = 0; i < 4000; ++i) {
+        const double th = (static_cast<double>(i) / 2000.0) * (2.0 * kPi);
+        const int16_t rs = static_cast<int16_t>(std::lround(kOffS + kAmpS * std::sin(th)));
+        const int16_t rc = static_cast<int16_t>(std::lround(kOffC + kAmpC * std::cos(th + kDeltaR)));
+        eng.onAdcSampleIsr(rs, rc, &swPhaseMod);
+        (void)eng.serviceMainLoop(static_cast<uint32_t>(i / 100));
+    }
+    assertTrue(eng.calibrator().params().valid, "initial calibration did not lock");
+
+    /* Phase 2: Fast 3 kHz sweep (10 cycles @ 33.3 samples/cycle = ~10.8 deg/sample) + glitch spikes */
+    uint16_t min_cal_r = 65535U;
+    uint16_t max_cal_r = 0U;
+    for (int i = 0; i < 333; ++i) {
+        const double th = (static_cast<double>(i) / 33.3333) * (2.0 * kPi);
+        int16_t rs = static_cast<int16_t>(std::lround(kOffS + kAmpS * std::sin(th)));
+        int16_t rc = static_cast<int16_t>(std::lround(kOffC + kAmpC * std::cos(th + kDeltaR)));
+        const bool is_glitch = (i == 100) || (i == 200);
+        if (is_glitch) {
+            rs = 1200;
+            rc = 800;
+        }
+        eng.onAdcSampleIsr(rs, rc, &swPhaseMod);
+        (void)eng.serviceMainLoop(40U + static_cast<uint32_t>(i));
+        if (!is_glitch) {
+            const uint16_t cr = eng.telemetry().cal_radius;
+            if (cr < min_cal_r) { min_cal_r = cr; }
+            if (cr > max_cal_r) { max_cal_r = cr; }
+        }
+    }
+
+    const HeydemannParams p = eng.calibrator().params();
+    std::printf("  3kHz cal_R=[%u..%u] (target=%d) rms=%.3f%% fits=%u\n",
+                min_cal_r, max_cal_r, kTargetRadius, p.fit_rms_pct, p.fit_count);
+    assertTrue(min_cal_r >= (kTargetRadius - 50) && max_cal_r <= (kTargetRadius + 50),
+               "cal_radius jumped > +/-1% from standard 1.000 Vpp (4914) during 3 kHz sweep");
+    assertTrue(p.fit_rms_pct < 1.0f, "fit RMS degraded during high-speed sweep + glitches");
+}
+
 }  // namespace
 
 int main() {
@@ -626,6 +678,7 @@ int main() {
     testStandstillVibrationLock();
     testPerCycleZOutput();
     testDirectionReversalQuality();
-    std::printf("\nALL 9 TEST SUITES PASSED.\n");
+    testHighSpeedCalibrationStability();
+    std::printf("\nALL 10 TEST SUITES PASSED.\n");
     return 0;
 }

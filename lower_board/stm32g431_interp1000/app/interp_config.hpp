@@ -7,10 +7,15 @@
 namespace grating::interp1000 {
 
 /* Interpolation geometry: 1000 full A/B cycles per 1Vpp electrical period = 4000 quadrature edges.
- * On a 20 um pitch scale: 20 um / 4000 = 5 nm per quadrature edge. */
-constexpr uint32_t kInterpCycles      = 1000U;
-constexpr uint32_t kEdgesPerCycle     = 4000U;
-constexpr int32_t  kTargetRadius      = 4096;
+ * On a 20 um pitch scale: 20 um / 4000 = 5 nm per quadrature edge.
+ *
+ * Standard 1.000 Vpp differential target radius on PCB (VREF=2500 mV, 14-bit SE=0..16380,
+ * diff half-scale=8190, THS4521 AFE gain G=3.0x):
+ *   +/-0.500 V peak at J1 -> +/-1.500 V at ADC -> (1500 / 2500) * 8190 = 4914 counts. */
+constexpr uint32_t kInterpCycles         = 1000U;
+constexpr uint32_t kEdgesPerCycle        = 4000U;
+constexpr int32_t  kStd1VppRadiusCounts  = 4914;
+constexpr int32_t  kTargetRadius         = kStd1VppRadiusCounts;
 
 /* STM32G431 Flash layout (compatible with existing USB CDC Bootloader at 0x08000000) */
 constexpr uint32_t kAppBase           = 0x08004000U;

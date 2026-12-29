@@ -32,6 +32,9 @@ public:
         still_min_q16_       = 0;
         still_max_q16_       = 0;
         still_timer_samples_ = 0U;
+        filt_frac_q16_       = 0;
+        avg_df_q16_          = 0;
+        prev_raw_frac_q16_   = 0;
     }
 
     void zeroLogicalOrigin() {
@@ -45,7 +48,8 @@ public:
      */
     inline void update(int32_t phase_q31, uint16_t radius,
                        uint16_t hyst_q8, uint16_t los_min_radius,
-                       bool invert_dir, uint8_t still_band_edges = 0U) {
+                       bool invert_dir, uint8_t still_band_edges = 0U,
+                       uint8_t lpf_shift = 0U) {
         if (radius < los_min_radius) {
             los_fault_ = true;
             return;
@@ -65,6 +69,9 @@ public:
             still_center_q16_    = init_edge * 65536LL;
             still_min_q16_       = still_center_q16_;
             still_max_q16_       = still_center_q16_;
+            filt_frac_q16_       = still_center_q16_;
+            prev_raw_frac_q16_   = still_center_q16_;
+            avg_df_q16_          = 0;
             still_timer_samples_ = 0U;
             still_locked_        = false;
             return;
@@ -89,10 +96,34 @@ public:
         }
         unwrapped_frac_q32_ = new_frac;
 
-        /* Compute fractional edge coordinate in Q16 (1 edge = 65536) */
-        const int64_t frac_q16 =
+        /* Compute exact lossless unwrapped fractional edge coordinate in Q16 */
+        const int64_t raw_frac_q16 =
             (unwrapped_cycles_ * static_cast<int64_t>(kEdgesPerCycle)) * 65536LL +
             static_cast<int64_t>((static_cast<uint64_t>(unwrapped_frac_q32_) * kEdgesPerCycle) >> 16U);
+
+        /* Velocity-adaptive phase-domain LPF (driven by signed mean velocity EMA, NOT single-sample spike):
+         * - Standstill alternating noise averages to ~0 -> keeps full lpf_shift (14 edges -> 1 edge!)
+         * - Real sustained motion builds |avg_df_q16_| -> drops shift smoothly for zero lag
+         * - Raw (SIN, COS) Lissajous circle stays 100% unfiltered & never shrinks! */
+        const int64_t inst_df = raw_frac_q16 - prev_raw_frac_q16_;
+        prev_raw_frac_q16_ = raw_frac_q16;
+        avg_df_q16_ += (inst_df - avg_df_q16_) >> 3;
+
+        int64_t frac_q16 = raw_frac_q16;
+        if (lpf_shift == 0U) {
+            filt_frac_q16_ = raw_frac_q16;
+        } else {
+            const int64_t abs_v = (avg_df_q16_ < 0) ? (0 - avg_df_q16_) : avg_df_q16_;
+            uint8_t eff_shift   = lpf_shift;
+            if (abs_v > (16LL * 65536LL)) {
+                eff_shift = 0U;
+            } else if (abs_v > (4LL * 65536LL)) {
+                eff_shift = (lpf_shift > 2U) ? static_cast<uint8_t>(lpf_shift - 2U) : 1U;
+            }
+            const int64_t df = raw_frac_q16 - filt_frac_q16_;
+            filt_frac_q16_ += (eff_shift == 0U) ? df : (df >> eff_shift);
+            frac_q16 = filt_frac_q16_;
+        }
 
         /* Adaptive standstill lock: suppress nano-scale bench vibration while stationary */
         if (still_band_edges == 0U) {
@@ -199,6 +230,9 @@ private:
     int64_t          still_min_q16_       = 0;
     int64_t          still_max_q16_       = 0;
     uint32_t         still_timer_samples_ = 0U;
+    int64_t          filt_frac_q16_       = 0;
+    int64_t          prev_raw_frac_q16_   = 0;
+    int64_t          avg_df_q16_          = 0;
 };
 
 }  // namespace grating::interp1000
