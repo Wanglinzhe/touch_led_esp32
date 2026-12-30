@@ -9,9 +9,9 @@ namespace grating::interp1000 {
 /* Interpolation geometry: 1000 full A/B cycles per 1Vpp electrical period = 4000 quadrature edges.
  * On a 20 um pitch scale: 20 um / 4000 = 5 nm per quadrature edge.
  *
- * Standard 1.000 Vpp differential target radius on PCB (VREF=2500 mV, 14-bit SE=0..16380,
- * diff half-scale=8190, THS4521 AFE gain G=3.0x):
- *   +/-0.500 V peak at J1 -> +/-1.500 V at ADC -> (1500 / 2500) * 8190 = 4914 counts. */
+ * Standard 1.000 Vpp differential target radius on PCB (VREF=2500 mV, 250 kSPS 1-rank dual
+ * hardware differential ADC with 4x HW oversampling -> 0..16380, midpoint 8192, THS4521 AFE G=3.0x):
+ *   +/-0.500 V peak at J1 -> +/-1.500 V diff at ADC -> (1500 / 2500) * 8192 = 4915 (~4914) counts. */
 constexpr uint32_t kInterpCycles         = 1000U;
 constexpr uint32_t kEdgesPerCycle        = 4000U;
 constexpr int32_t  kStd1VppRadiusCounts  = 4914;
@@ -26,7 +26,7 @@ constexpr uint32_t kFlashPageSize     = 0x00000800U;  /* 2 KB */
 constexpr uint32_t kBkpBootMagic      = 0xB007C0DEU;
 
 constexpr uint32_t kNvMagic           = 0x4B53314BU;  /* "KS1K" */
-constexpr uint16_t kNvVersion         = 1U;
+constexpr uint16_t kNvVersion         = 2U;
 
 /* J3 DAC symmetric levels (PA4/PA5 -> R55/R62 -> THS4521 U4/U5 with VOCM_1V25=1.25V)
  * Kept inside STM32G4 DAC output-buffer linear range [0.20 V, 2.30 V] to avoid
@@ -36,8 +36,12 @@ constexpr uint16_t kNvVersion         = 1U;
 constexpr uint16_t kDacLowCode        = 360U;
 constexpr uint16_t kDacHighCode       = 3740U;
 
-/* Default runtime tuning limits (ultra-low-latency profile) */
-constexpr uint16_t kMinEdgeUsDefault  = 4U;    /* 250 kEdges/s (1.25 mm/s @ 5 nm/edge) */
+/* Default runtime tuning limits (ultra-low-latency DMA burst profile) */
+constexpr uint32_t kMinEdgeNsDefault  = 100U;     /* 10.0 MEdges/s (2.50 MHz A/B) */
+constexpr uint32_t kMinEdgeNsMin      = 80U;      /* 12.5 MEdges/s req; HW clamps 14 ticks @ 170 MHz = 82.35 ns (12.14 MEdges/s) */
+constexpr uint32_t kMinEdgeNsMax      = 200000U;  /* 200 us (5 kEdges/s) */
+
+constexpr uint16_t kMinEdgeUsDefault  = 1U;    /* Display/legacy mirror (100 ns rounds to 1 us min) */
 constexpr uint16_t kMinEdgeUsMin      = 1U;    /* 1.0 MEdges/s (5.0 mm/s), for C30/C31 removed */
 constexpr uint16_t kMinEdgeUsMax      = 200U;
 
@@ -90,6 +94,7 @@ struct RuntimeConfig {
     DriveMode drive_mode       = DriveMode::GpioPushPull;
     CalMode   cal_mode         = CalMode::AutoOnline;
     uint16_t  min_edge_us      = kMinEdgeUsDefault;
+    uint32_t  min_edge_ns      = kMinEdgeNsDefault;
     uint16_t  hyst_q8          = kHystQ8Default;
     uint8_t   z_width_edges    = kZWidthDefault;
     uint8_t   invert_dir       = 0U;
@@ -133,7 +138,8 @@ struct alignas(8) InterpNvRecord {
     uint8_t  lpf_shift;        /* 33     */
     uint8_t  still_band_edges; /* 34     */
     uint8_t  z_mode;           /* 35     */
-    uint8_t  reserved[24];     /* 36..59 */
+    uint32_t min_edge_ns;      /* 36..39 */
+    uint8_t  reserved[20];     /* 40..59 */
     uint32_t crc32;            /* 60..63 */
 
     void updateCrc() {
@@ -152,7 +158,7 @@ struct alignas(8) InterpNvRecord {
         }
         if ((drive_mode > static_cast<uint8_t>(DriveMode::GpioPushPull)) ||
             (cal_mode > static_cast<uint8_t>(CalMode::Bypass)) ||
-            (min_edge_us < kMinEdgeUsMin) || (min_edge_us > kMinEdgeUsMax) ||
+            (min_edge_ns < kMinEdgeNsMin) || (min_edge_ns > kMinEdgeNsMax) ||
             (hyst_q8 > kHystQ8Max) ||
             (z_width_edges < kZWidthMin) || (z_width_edges > kZWidthMax) ||
             (invert_dir > 1U) || (lpf_shift > kLpfShiftMax) ||

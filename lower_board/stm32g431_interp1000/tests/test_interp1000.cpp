@@ -393,7 +393,7 @@ void testNvRecordCrc() {
     InterpEngine eng1;
     eng1.setDriveMode(DriveMode::DacSymmetric);
     eng1.setCalMode(CalMode::Frozen);
-    eng1.setMinEdgeUs(4U);
+    eng1.setMinEdgeNs(100U);
     eng1.setHystQ8(64U);
     eng1.setZWidthEdges(3U);
     eng1.setInvertDir(true);
@@ -410,7 +410,8 @@ void testNvRecordCrc() {
     eng2.applyNvRecord(rec);
     assertTrue(eng2.config().drive_mode == DriveMode::DacSymmetric, "drive_mode mismatch");
     assertTrue(eng2.config().cal_mode == CalMode::Frozen, "cal_mode mismatch");
-    assertTrue(eng2.config().min_edge_us == 4U, "min_edge_us mismatch");
+    assertTrue(eng2.config().min_edge_ns == 100U, "min_edge_ns mismatch");
+    assertTrue(eng2.config().min_edge_us == 1U, "min_edge_us mismatch");
     assertTrue(eng2.config().hyst_q8 == 64U, "hyst_q8 mismatch");
     assertTrue(eng2.config().z_width_edges == 3U, "z_width_edges mismatch");
     assertTrue(eng2.config().invert_dir == 1U, "invert_dir mismatch");
@@ -419,7 +420,7 @@ void testNvRecordCrc() {
     assertTrue(eng2.config().still_band_edges == 8U, "still_band_edges mismatch");
     assertTrue(eng2.config().z_mode == ZMode::HeadIndex, "z_mode mismatch");
 
-    rec.min_edge_us ^= 0x01U;
+    rec.min_edge_ns ^= 0x01U;
     assertTrue(!rec.isValid(), "corrupted NV record should be rejected");
 
     /* Verify EMA pre-filter attenuates wideband standstill noise */
@@ -738,6 +739,154 @@ void testZeroLagSteadyMotion() {
     }
 }
 
+void testDmaBurstHighSpeedAndZeroTail() {
+    std::printf("[12/12] Testing zero-CPU DMA burst (250kSPS, 3kHz sine, 12 MEdges/s, zero tail)...\n");
+    constexpr uint32_t kPinA = (1U << 4);
+    constexpr uint32_t kPinB = (1U << 5);
+    constexpr uint32_t kPinZ = (1U << 3);
+
+    InterpEngine eng;
+    eng.setCalMode(CalMode::Bypass);
+    eng.setLpfShift(1U);
+    eng.setStillBandEdges(0U);
+    eng.setHystQ8(64U);
+    eng.setZMode(ZMode::PerCycle);
+    eng.setZWidthEdges(2U);
+    eng.setMinEdgeNs(80U);  /* HW floor: 14 ticks @ 170 MHz = 82.35 ns = 12.14 MEdges/s */
+
+    uint32_t bsrr_buf[QuadratureSynthesizer::kMaxBurstWords]{};
+    QuadratureSynthesizer::BurstPlan plan{};
+    QuadDecoder dec;
+    bool cur_a = false, cur_b = false, cur_z = false, prev_z = false;
+    int z_pulses = 0;
+    bool z_ab_ok = true;
+
+    auto applyBsrr = [&](uint32_t w) {
+        if (w & kPinA)         { cur_a = true; }
+        if (w & (kPinA << 16)) { cur_a = false; }
+        if (w & kPinB)         { cur_b = true; }
+        if (w & (kPinB << 16)) { cur_b = false; }
+        if (w & kPinZ)         { cur_z = true; }
+        if (w & (kPinZ << 16)) { cur_z = false; }
+        dec.feed(cur_a, cur_b);
+        if (cur_z && !prev_z) {
+            z_pulses++;
+            if (!(cur_a && cur_b)) { z_ab_ok = false; }
+        }
+        prev_z = cur_z;
+    };
+
+    /* Prime at theta = 0 */
+    eng.onAdcSampleIsr(0, 4914, &swPhaseMod);
+    const uint32_t init_bsrr = eng.synthesizer().currentAbzBsrr(kPinA, kPinB, kPinZ);
+    applyBsrr(init_bsrr);
+
+    /* 250 kSPS = 4 samples per 16.0 us frame.
+     * 3.01 kHz sine = 12.05 MEdges/s = 192 edges per 16.0 us frame (< 256 burst max, <= 194 HW max).
+     * Stop just before 4th wrap so a brick-wall 60 mm/s -> 0 stop tests exact zero-tail recovery
+     * without crossing the 5th Z mark at edge 16002. */
+    constexpr int kTotalCycles = 4;
+    constexpr int kSamplesPerCycle = 83;  /* 250 kHz / 3.01 kHz */
+    constexpr int kRunSamples = kTotalCycles * kSamplesPerCycle - 4;
+    int max_frame_lag = 0;
+    int64_t max_emitted = 0;
+
+    for (int s = 1; s <= kRunSamples; ++s) {
+        const double theta = (static_cast<double>(s) / static_cast<double>(kSamplesPerCycle)) * (2.0 * kPi);
+        const int16_t rs = static_cast<int16_t>(std::lround(4914.0 * std::sin(theta)));
+        const int16_t rc = static_cast<int16_t>(std::lround(4914.0 * std::cos(theta)));
+        eng.onAdcSampleIsr(rs, rc, &swPhaseMod, (s % 4) == 0);
+
+        if ((s % 4) == 0) {
+            if (eng.synthesizerMut().buildDmaBurst(
+                    eng.interpolator().targetEdge32(), 194U, 0U,
+                    eng.config().z_width_edges, eng.config().z_mode,
+                    kPinA, kPinB, kPinZ, bsrr_buf, plan)) {
+                for (uint16_t i = 0U; i < plan.total_words; ++i) {
+                    applyBsrr(bsrr_buf[i]);
+                }
+                eng.synthesizerMut().commitDmaBurst(
+                    plan, plan.real_edges, eng.config().z_mode, eng.config().z_width_edges,
+                    true, cur_a, cur_b);
+            }
+            const int32_t lag = eng.interpolator().targetEdge32() - eng.synthesizer().emittedEdge32();
+            if (std::abs(lag) > max_frame_lag) { max_frame_lag = std::abs(lag); }
+            if (eng.synthesizer().emittedEdge64() > max_emitted) { max_emitted = eng.synthesizer().emittedEdge64(); }
+        }
+    }
+
+    /* Sudden hard stop at exact end of kRunSamples: must settle with 0 backlog in 1 frame (16 us)! */
+    const double final_theta = (static_cast<double>(kRunSamples) / static_cast<double>(kSamplesPerCycle)) * (2.0 * kPi);
+    const int16_t fs = static_cast<int16_t>(std::lround(4914.0 * std::sin(final_theta)));
+    const int16_t fc = static_cast<int16_t>(std::lround(4914.0 * std::cos(final_theta)));
+    for (int f = 0; f < 4; ++f) {
+        for (int i = 0; i < 4; ++i) {
+            eng.onAdcSampleIsr(fs, fc, &swPhaseMod, (i == 3));
+        }
+        if (eng.synthesizerMut().buildDmaBurst(
+                eng.interpolator().targetEdge32(), 194U, 0U,
+                eng.config().z_width_edges, eng.config().z_mode,
+                kPinA, kPinB, kPinZ, bsrr_buf, plan)) {
+            for (uint16_t i = 0U; i < plan.total_words; ++i) {
+                applyBsrr(bsrr_buf[i]);
+            }
+            eng.synthesizerMut().commitDmaBurst(
+                plan, plan.real_edges, eng.config().z_mode, eng.config().z_width_edges,
+                true, cur_a, cur_b);
+        }
+        if (eng.synthesizer().emittedEdge64() > max_emitted) { max_emitted = eng.synthesizer().emittedEdge64(); }
+    }
+
+    const int32_t post_stop_lag = eng.interpolator().targetEdge32() - eng.synthesizer().emittedEdge32();
+    const InterpTelemetry tel = eng.telemetry();
+    std::printf("  3kHz run: emitted=%lld dec=%lld tgt=%lld max_e=%lld max_frame_lag=%d post_stop_lag=%d ill=%d z=%d synth_z=%u\n",
+                static_cast<long long>(tel.emitted_edge_64),
+                static_cast<long long>(dec.count),
+                static_cast<long long>(tel.target_edge_64),
+                static_cast<long long>(max_emitted),
+                max_frame_lag, post_stop_lag, dec.illegal_jumps, z_pulses,
+                tel.z_out_count);
+
+    assertTrue(dec.illegal_jumps == 0, "DMA burst caused illegal Gray-code jump");
+    assertTrue(tel.illegal_jumps == 0U, "DMA commit pin check reported mismatch");
+    assertTrue(dec.count == tel.emitted_edge_64, "DMA decoder count != emitted");
+    assertTrue(std::llabs(tel.emitted_edge_64 - tel.target_edge_64) <= 1LL, "DMA emitted != target");
+    assertTrue(post_stop_lag == 0, "DMA output had catch-up tail after hard stop");
+    assertTrue(z_pulses == kTotalCycles, "DMA PerCycle Z pulse count != 4");
+    assertTrue(tel.z_out_count == static_cast<uint32_t>(kTotalCycles), "DMA synth Z count != 4");
+    assertTrue(z_ab_ok, "DMA PerCycle Z pulse not aligned to A=1, B=1");
+
+    /* Also verify partial-burst preemption + direction reversal lead_nops dwell */
+    const int32_t pre_e = eng.synthesizer().emittedEdge32();
+    const int32_t tgt_fwd = pre_e + 40;
+    assertTrue(eng.synthesizerMut().buildDmaBurst(
+                   tgt_fwd, 40U, 0U, eng.config().z_width_edges, eng.config().z_mode,
+                   kPinA, kPinB, kPinZ, bsrr_buf, plan), "build fwd burst failed");
+    /* Simulate DMA stopped after only 17 of 40 real edges */
+    for (uint16_t i = 0U; i < 17U; ++i) {
+        applyBsrr(bsrr_buf[plan.lead_nops + i]);
+    }
+    eng.synthesizerMut().commitDmaBurst(plan, 17U, eng.config().z_mode, eng.config().z_width_edges,
+                                        true, cur_a, cur_b);
+    assertTrue(eng.synthesizer().emittedEdge32() == (pre_e + 17), "partial preemption emitted mismatch");
+
+    /* Immediately reverse with 1 lead NOP dwell word */
+    const int32_t tgt_rev = pre_e - 10;
+    assertTrue(eng.synthesizerMut().buildDmaBurst(
+                   tgt_rev, 40U, 1U, eng.config().z_width_edges, eng.config().z_mode,
+                   kPinA, kPinB, kPinZ, bsrr_buf, plan), "build rev burst failed");
+    assertTrue(bsrr_buf[0] == 0U && plan.lead_nops == 1U, "lead NOP guard missing on reversal");
+    for (uint16_t i = 0U; i < plan.total_words; ++i) {
+        applyBsrr(bsrr_buf[i]);
+    }
+    eng.synthesizerMut().commitDmaBurst(plan, plan.real_edges, eng.config().z_mode, eng.config().z_width_edges,
+                                        true, cur_a, cur_b);
+    assertTrue(eng.synthesizer().emittedEdge32() == tgt_rev, "reversal emitted mismatch");
+    assertTrue(dec.illegal_jumps == 0, "preemption/reversal caused illegal Gray-code jump");
+    assertTrue(eng.synthesizer().illegalJumps() == 0U, "self-check mismatch on preemption/reversal");
+    assertTrue(dec.count == eng.synthesizer().emittedEdge64(), "decoder mismatch after preemption/reversal");
+}
+
 }  // namespace
 
 int main() {
@@ -752,6 +901,7 @@ int main() {
     testDirectionReversalQuality();
     testHighSpeedCalibrationStability();
     testZeroLagSteadyMotion();
-    std::printf("\nALL 11 TEST SUITES PASSED.\n");
+    testDmaBurstHighSpeedAndZeroTail();
+    std::printf("\nALL 12 TEST SUITES PASSED.\n");
     return 0;
 }

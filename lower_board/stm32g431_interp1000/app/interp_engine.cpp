@@ -37,7 +37,17 @@ void InterpEngine::resetCalibration() {
 void InterpEngine::setMinEdgeUs(uint16_t us) {
     if (us < kMinEdgeUsMin) { us = kMinEdgeUsMin; }
     if (us > kMinEdgeUsMax) { us = kMinEdgeUsMax; }
-    cfg_.min_edge_us = us;
+    setMinEdgeNs(static_cast<uint32_t>(us) * 1000U);
+}
+
+void InterpEngine::setMinEdgeNs(uint32_t ns) {
+    if (ns < kMinEdgeNsMin) { ns = kMinEdgeNsMin; }
+    if (ns > kMinEdgeNsMax) { ns = kMinEdgeNsMax; }
+    cfg_.min_edge_ns = ns;
+    uint32_t us = (ns + 500U) / 1000U;
+    if (us < kMinEdgeUsMin) { us = kMinEdgeUsMin; }
+    if (us > kMinEdgeUsMax) { us = kMinEdgeUsMax; }
+    cfg_.min_edge_us = static_cast<uint16_t>(us);
 }
 
 void InterpEngine::setHystQ8(uint16_t h) {
@@ -82,7 +92,7 @@ void InterpEngine::applyNvRecord(const InterpNvRecord &rec) {
     }
     cfg_.drive_mode     = static_cast<DriveMode>(rec.drive_mode);
     cfg_.cal_mode       = static_cast<CalMode>(rec.cal_mode);
-    cfg_.min_edge_us    = rec.min_edge_us;
+    setMinEdgeNs(rec.min_edge_ns);
     cfg_.hyst_q8        = rec.hyst_q8;
     cfg_.z_width_edges  = rec.z_width_edges;
     cfg_.invert_dir     = rec.invert_dir;
@@ -104,6 +114,7 @@ void InterpEngine::exportNvRecord(InterpNvRecord &rec) const {
     rec.drive_mode     = static_cast<uint8_t>(cfg_.drive_mode);
     rec.cal_mode       = static_cast<uint8_t>(cfg_.cal_mode);
     rec.min_edge_us    = cfg_.min_edge_us;
+    rec.min_edge_ns    = cfg_.min_edge_ns;
     rec.hyst_q8        = cfg_.hyst_q8;
     rec.z_width_edges  = cfg_.z_width_edges;
     rec.invert_dir     = cfg_.invert_dir;
@@ -122,31 +133,49 @@ void InterpEngine::exportNvRecord(InterpNvRecord &rec) const {
     rec.updateCrc();
 }
 
-void InterpEngine::onAdcSampleIsr(int16_t raw_sin, int16_t raw_cos, PhaseModFn phase_fn) {
+void InterpEngine::onAdcSampleIsr(int16_t raw_sin, int16_t raw_cos, PhaseModFn phase_fn,
+                                  bool feed_cal) {
     /* Always feed UNFILTERED raw (SIN, COS) into Lissajous calibrator & CORDIC so fast motion
      * never shrinks the circle or biases the Heydemann ellipse fit. LPF runs in phase domain. */
     last_raw_sin_ = raw_sin;
     last_raw_cos_ = raw_cos;
 
-    int32_t rough_phase = 0;
-    uint16_t rough_rad  = 0U;
-    phase_fn(raw_cos, raw_sin, rough_phase, rough_rad);
-    last_raw_rad_ = rough_rad;
-
-    cal_.feedSample(raw_sin, raw_cos, rough_phase, rough_rad, cfg_.cal_mode);
+    const bool bypass = (cfg_.cal_mode == CalMode::Bypass);
+    const bool cal_valid = cal_.params().valid;
 
     int16_t cal_sin = raw_sin;
     int16_t cal_cos = raw_cos;
-    const bool bypass = (cfg_.cal_mode == CalMode::Bypass);
-    cal_.apply(raw_sin, raw_cos, bypass, cal_sin, cal_cos);
-    last_cal_sin_ = cal_sin;
-    last_cal_cos_ = cal_cos;
+    int32_t cal_phase = 0;
+    uint16_t cal_rad  = 0U;
 
-    int32_t cal_phase = rough_phase;
-    uint16_t cal_rad  = rough_rad;
-    if (!bypass && cal_.params().valid) {
+    if (bypass || !cal_valid) {
+        int32_t rough_phase = 0;
+        uint16_t rough_rad  = 0U;
+        phase_fn(raw_cos, raw_sin, rough_phase, rough_rad);
+        last_raw_rad_ = rough_rad;
+        if (feed_cal) {
+            cal_.feedSample(raw_sin, raw_cos, rough_phase, rough_rad, cfg_.cal_mode);
+        }
+        cal_sin   = raw_sin;
+        cal_cos   = raw_cos;
+        cal_phase = rough_phase;
+        cal_rad   = rough_rad;
+    } else if (feed_cal) {
+        int32_t rough_phase = 0;
+        uint16_t rough_rad  = 0U;
+        phase_fn(raw_cos, raw_sin, rough_phase, rough_rad);
+        last_raw_rad_ = rough_rad;
+        cal_.feedSample(raw_sin, raw_cos, rough_phase, rough_rad, cfg_.cal_mode);
+        cal_.apply(raw_sin, raw_cos, false, cal_sin, cal_cos);
+        phase_fn(cal_cos, cal_sin, cal_phase, cal_rad);
+    } else {
+        /* Fast path for 250 kSPS intermediate samples once locked: skip redundant raw CORDIC */
+        cal_.apply(raw_sin, raw_cos, false, cal_sin, cal_cos);
         phase_fn(cal_cos, cal_sin, cal_phase, cal_rad);
     }
+
+    last_cal_sin_   = cal_sin;
+    last_cal_cos_   = cal_cos;
     last_cal_rad_   = cal_rad;
     last_phase_q31_ = cal_phase;
 

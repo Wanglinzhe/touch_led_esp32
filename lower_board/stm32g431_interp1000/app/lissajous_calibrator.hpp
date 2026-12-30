@@ -34,7 +34,7 @@ public:
     static constexpr uint32_t kNumSectors       = 32U;
     static constexpr uint32_t kFullSectorMask   = 0xFFFFFFFFU;
     static constexpr uint32_t kRefitHitInterval = 64U;
-    /* Reject samples exceeding 30 deg/sample (~8.3 kHz @ 100 kHz fs) to prevent aliasing */
+    /* Reject samples exceeding 30 deg/sample (~5.2 kHz @ 62.5 kHz cal feed rate) to prevent aliasing */
     static constexpr int32_t  kMaxStepQ31       = 357913941;
 
     OnlineLissajousCalibrator() { reset(); }
@@ -136,8 +136,8 @@ public:
             running_rad_q4_ = r_q4;
         } else {
             const uint32_t avg_r = running_rad_q4_ >> 4U;
-            const uint32_t lo_r  = (avg_r * 6U) / 10U;
-            const uint32_t hi_r  = (avg_r * 14U) / 10U;
+            const uint32_t lo_r  = (avg_r * 5U) >> 3U;   /* ~62.5% zero-div lower bound */
+            const uint32_t hi_r  = (avg_r * 11U) >> 3U;  /* ~137.5% zero-div upper bound */
             if ((rough_radius < lo_r) || (rough_radius > hi_r)) {
                 return;
             }

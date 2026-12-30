@@ -36,6 +36,7 @@ public:
     void setDriveMode(DriveMode m) { cfg_.drive_mode = m; }
     void setCalMode(CalMode m) { cfg_.cal_mode = m; }
     void setMinEdgeUs(uint16_t us);
+    void setMinEdgeNs(uint32_t ns);
     void setHystQ8(uint16_t h);
     void setZWidthEdges(uint8_t w);
     void setInvertDir(bool inv) { cfg_.invert_dir = inv ? 1U : 0U; }
@@ -54,8 +55,9 @@ public:
         j1_q_      = j1_q;
     }
 
-    /** Called inside DMA1_Channel1 ISR (100 kHz sample rate). */
-    void onAdcSampleIsr(int16_t raw_sin, int16_t raw_cos, PhaseModFn phase_fn);
+    /** Called inside DMA1_Channel1 ISR (250 kSPS hardware differential ADC). */
+    void onAdcSampleIsr(int16_t raw_sin, int16_t raw_cos, PhaseModFn phase_fn,
+                        bool feed_cal = true);
 
     /** Called inside Priority-0 TIM7 ISR (period = min_edge_us). */
     inline void onTim7TickIsr(bool &out_a, bool &out_b, bool &out_z) {
@@ -91,6 +93,7 @@ public:
     const OnlineLissajousCalibrator &calibrator() const { return cal_; }
     const PhaseInterpolator         &interpolator() const { return interp_; }
     const QuadratureSynthesizer     &synthesizer() const { return synth_; }
+    QuadratureSynthesizer           &synthesizerMut() { return synth_; }
 
 private:
     RuntimeConfig             cfg_{};

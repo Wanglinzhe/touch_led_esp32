@@ -85,7 +85,8 @@ class StreamSample:
 class StatSnapshot:
     mode: str = "AUTO"
     drive: str = "GPIO"
-    tmin_us: int = 4
+    tmin_ns: int = 100
+    tmin_us: int = 1
     hyst: int = 64
     zwidth: int = 1
     zmode: str = "CYCLE"
@@ -164,10 +165,17 @@ def update_stat_from_line(stat: StatSnapshot, line: str) -> bool:
     changed = False
     try:
         if ln.startswith("STAT "):
+            seen_tmin_ns = False
             for k, v in re.findall(r"(\w+)=([^\s]+)", ln):
                 if k == "mode": stat.mode = v
                 elif k == "drive": stat.drive = v
-                elif k == "tmin_us": stat.tmin_us = int(v)
+                elif k == "tmin_ns":
+                    stat.tmin_ns = int(v)
+                    seen_tmin_ns = True
+                elif k == "tmin_us":
+                    stat.tmin_us = int(v)
+                    if not seen_tmin_ns:
+                        stat.tmin_ns = stat.tmin_us * 1000
                 elif k == "hyst": stat.hyst = int(v)
                 elif k == "zwidth": stat.zwidth = int(v)
                 elif k == "zmode": stat.zmode = v
@@ -523,7 +531,7 @@ class Interp1000MonitorApp:
         self.cards: Dict[str, Tuple[tk.Label, tk.Label]] = {}
         card_specs = [
             ("tgt",  "目标计数 (Target)",      "0",    "解缠理想边沿"),
-            ("emit", "发出计数 (Emitted)",     "0",    "TIM7 合成输出"),
+            ("emit", "发出计数 (Emitted)",     "0",    "TIM7+DMA 输出"),
             ("dec",  "自解码计数 (Self-Dec)",  "0",    "非法跳变: 0"),
             ("j2",   "J2 硬件回环 (TIM2)",     "0",    "未接回环线"),
             ("vel",  "实时速度 / 滞后",        "0 e/s","lag=0 | 0.00 mm/s"),
@@ -587,7 +595,7 @@ class Interp1000MonitorApp:
         self.v_drv = tk.StringVar(value="GPIO")
         self.v_zmode = tk.StringVar(value="CYCLE")
         self.v_zw = tk.IntVar(value=1)
-        self.v_tmin = tk.IntVar(value=4)
+        self.v_tmin_ns = tk.IntVar(value=100)
         self.v_lpf = tk.IntVar(value=1)
         self.v_still = tk.IntVar(value=0)
         self.v_hyst = tk.IntVar(value=64)
@@ -599,9 +607,9 @@ class Interp1000MonitorApp:
             cb.pack(side=tk.LEFT, padx=(0, 2))
             return cb
 
-        def add_spin(label, var, lo, hi, w=5):
+        def add_spin(label, var, lo, hi, w=5, inc=1):
             tk.Label(row1, text=label, bg="#FFFFFF", fg="#334155", font=("Microsoft YaHei UI", 8)).pack(side=tk.LEFT, padx=(6, 2))
-            sp = tk.Spinbox(row1, textvariable=var, from_=lo, to=hi, width=w)
+            sp = tk.Spinbox(row1, textvariable=var, from_=lo, to=hi, increment=inc, width=w)
             sp.pack(side=tk.LEFT, padx=(0, 2))
             return sp
 
@@ -609,7 +617,7 @@ class Interp1000MonitorApp:
         add_combo("驱动:", self.v_drv, ["GPIO", "DAC"], 5)
         add_combo("Z模式:", self.v_zmode, ["CYCLE", "HEAD"], 6)
         add_spin("Z宽:", self.v_zw, 1, 4, 3)
-        add_spin("TMIN(us):", self.v_tmin, 1, 200, 4)
+        add_spin("TMIN(ns):", self.v_tmin_ns, 80, 200000, 6, inc=10)
         add_spin("LPF:", self.v_lpf, 0, 6, 3)
         add_spin("STILL:", self.v_still, 0, 32, 3)
         add_spin("HYST:", self.v_hyst, 0, 120, 4)
@@ -757,7 +765,7 @@ class Interp1000MonitorApp:
             f"DRIVE {self.v_drv.get()}",
             f"ZMODE {self.v_zmode.get()}",
             f"ZWIDTH {int(self.v_zw.get())}",
-            f"TMIN {int(self.v_tmin.get())}",
+            f"TMIN_NS {int(self.v_tmin_ns.get())}",
             f"LPF {int(self.v_lpf.get())}",
             f"STILL {int(self.v_still.get())}",
             f"HYST {int(self.v_hyst.get())}",
@@ -771,7 +779,7 @@ class Interp1000MonitorApp:
         self._controls_synced = False
         self._send("FAST")
         self._send("STAT")
-        self._set_status("已下发极低时延预设: TMIN=4µs LPF=1 STILL=0 HYST=64（拆C30/C31后可手动设TMIN=1）。")
+        self._set_status("已下发极低时延预设: TMIN_NS=100 (10 MEdges/s DMA) LPF=1 STILL=0 HYST=64（未拆C30/C31回环可设4000）。")
 
     def _toggle_pwr(self):
         next_state = "OFF" if self.stat.pwr == "ON" else "ON"
@@ -854,7 +862,7 @@ class Interp1000MonitorApp:
         self.v_drv.set(st.drive)
         self.v_zmode.set(st.zmode)
         self.v_zw.set(st.zwidth)
-        self.v_tmin.set(st.tmin_us)
+        self.v_tmin_ns.set(st.tmin_ns)
         self.v_lpf.set(st.lpf)
         self.v_still.set(st.still)
         self.v_hyst.set(st.hyst)
@@ -1039,7 +1047,7 @@ def run_self_test() -> int:
     # 2. Parse 6-line STAT (incl. USB diagnostics) & malformed-line resilience
     st = StatSnapshot()
     for ln in (
-        "STAT mode=AUTO drive=GPIO tmin_us=10 hyst=90 zwidth=1 zmode=CYCLE dir=0 lpf=4 still=12 lock=1 pwr=ON en_j1=1 en_j3=1 v5_mv=4420",
+        "STAT mode=AUTO drive=GPIO out=DMA adc_khz=250 tmin_ns=100 tmin_us=1 hyst=90 zwidth=1 zmode=CYCLE dir=0 lpf=4 still=12 lock=1 pwr=ON en_j1=1 en_j3=1 v5_mv=4420",
         "CAL valid=1 fits=20 sectors=0xFFFFFFFF off=(-54,147) gs=13546 gc=14437 pk=-614 dphi_deg=-2.32 rms_pct=1.27",
         "OUT tgt=-893 emit=-893 lag=0 peak_lag=12 vel_e/s=0 Z=1/22 flt=[]",
         "CNT dec=-893 ill=0 j2=-893 j2z=22",
@@ -1047,6 +1055,7 @@ def run_self_test() -> int:
     ):
         assert update_stat_from_line(st, ln)
     assert st.dec == -893 and st.j2 == -893 and st.cal_valid == 1 and st.sectors == 0xFFFFFFFF
+    assert st.tmin_ns == 100 and st.tmin_us == 1
     assert st.usb_rst == 1 and st.usb_err == 2 and st.usb_susp == 3 and st.usb_drop == 4 and st.usb_pma == 5
     assert not update_stat_from_line(st, "STAT v5_mv=CORRUPT tmin_us=abc")
     assert not update_stat_from_line(st, "CAL rms_pct=not_a_float")

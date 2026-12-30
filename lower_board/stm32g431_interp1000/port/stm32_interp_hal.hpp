@@ -5,6 +5,7 @@
 
 #include "board_pins.h"
 #include "interp_config.hpp"
+#include "quadrature_synthesizer.hpp"
 
 namespace grating::interp1000 {
 
@@ -14,9 +15,9 @@ class InterpEngine;
  * Hardware abstraction singleton for STM32G431CBT6 (ProPrj_touch_lcd_0DRC_FIXED_main).
  * Manages:
  *   - 24 MHz HSE -> 170 MHz PLL (with 16 MHz HSI fallback), 2.500 V VREFBUF
- *   - 100 kHz dual simultaneous ADC1/ADC2 + DMA1_Ch1 (4x HW oversampling -> 14-bit)
+ *   - 250 kSPS 1-rank dual hardware differential ADC1/ADC2 + DMA1_Ch1 (4x HW oversampling)
  *   - Zero-overhead hardware CORDIC (PHASE + modulus)
- *   - Priority-0 TIM7 pulse synthesizer driving J3 A/B/Z (DAC symmetric or GPIO PP)
+ *   - TIM7 + DMA2_Ch1 -> GPIOA->BSRR zero-CPU quadrature burst engine (DAC fallback via TIM7 ISR)
  *   - EXTI0 J1 Z capture, P/Q forwarding, J1/J3 5V TPS2051B power + OCP
  *   - Flash Page 61 (0x0801E800) NV record persistence
  *   - USB 2.0 FS CDC console + clean reboot to Bootloader (0x08000000)
@@ -52,8 +53,10 @@ public:
     void setDriveMode(DriveMode mode);
     DriveMode driveMode() const { return drive_mode_; }
     void setMinEdgeUs(uint16_t us);
+    void setMinEdgeNs(uint32_t ns);
     void startOutputTimer(bool enable);
     void kickOutputTimerIfIdle();
+    void reapDmaOutput();
     void startAdc(bool enable);
 
     /* Inline atomic J3 A/B/Z output update called from Priority-0 TIM7 ISR */
@@ -100,8 +103,9 @@ public:
 private:
     Stm32InterpHal() = default;
 
-    static constexpr size_t kAdcDmaHalfLen = 1U;  /* 1 sample @ 200 kHz = 200 kHz ISR (0 us batching lag) */
-    static constexpr size_t kAdcHalfWords  = kAdcDmaHalfLen * 2U;
+    static constexpr size_t   kAdcDmaHalfLen = 4U;     /* 4 samples @ 250 kSPS = 16.0 us frame (62.5 kHz ISR) */
+    static constexpr size_t   kAdcHalfWords  = kAdcDmaHalfLen; /* 1 CDR word per dual diff sample */
+    static constexpr uint32_t kFrameTicks    = 2720U;  /* 16.0 us @ 170 MHz */
 
     static uint16_t applyBoardDacTrim(uint16_t code);
 
@@ -110,6 +114,10 @@ private:
     void initCordic();
     void initAnalog();
     void initTimers();
+    void initOutputDma();
+    void configureTim7ForDriveMode();
+    void reapDmaBurst(uint32_t &elapsed_ticks, uint32_t &rem_after);
+    void serviceDmaOutput();
     void initUsb();
     void initWatchdog();
     void processAdcBlock(const uint32_t *buf, unsigned count);
@@ -120,11 +128,17 @@ private:
     ADC_HandleTypeDef hadc2_{};
     DAC_HandleTypeDef hdac1_{};
     DMA_HandleTypeDef hdma_adc1_{};
+    DMA_HandleTypeDef hdma_tim7_{};
     TIM_HandleTypeDef htim2_{};
     TIM_HandleTypeDef htim6_{};
     IWDG_HandleTypeDef hiwdg_{};
 
     alignas(4) uint32_t adc_cdr_[kAdcHalfWords * 2U]{};
+    alignas(4) uint32_t dma_bsrr_[QuadratureSynthesizer::kMaxBurstWords]{};
+    QuadratureSynthesizer::BurstPlan dma_plan_{};
+    bool               dma_active_       = false;
+    uint32_t           dma_arr_          = 16U;
+    uint32_t           min_edge_ticks_   = 17U;  /* 100 ns @ 170 MHz */
 
     volatile DriveMode drive_mode_       = DriveMode::DacSymmetric;
     uint32_t           dac_low_trimmed_  = 0U;

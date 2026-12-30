@@ -8,7 +8,7 @@
  * Role: J1 1Vpp input -> Heydemann Lissajous calibration -> 1000x TTL output on J3.
  */
 
-/* J1 1Vpp analog inputs (ADC1 single-ended IN1/IN2, ADC2 IN3/IN4, via THS4521 G=3.0x) */
+/* J1 1Vpp analog inputs (ADC1_IN1/IN2 hw diff PA0+/PA1-, ADC2_IN3/IN4 hw diff PA6+/PA7-, via THS4521 G=3.0x) */
 #define PIN_J1_SIN_PORT         GPIOA
 #define PIN_J1_SIN_P            GPIO_PIN_0
 #define PIN_J1_SIN_N            GPIO_PIN_1

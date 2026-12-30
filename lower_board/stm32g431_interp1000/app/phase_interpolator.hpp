@@ -14,7 +14,7 @@ namespace grating::interp1000 {
  */
 class PhaseInterpolator {
 public:
-    static constexpr uint32_t kStillEnterSamples = 20000U;  /* 100 ms @ 200 kHz ADC rate */
+    static constexpr uint32_t kStillEnterSamples = 20000U;  /* 80 ms @ 250 kHz ADC rate */
 
     PhaseInterpolator() { reset(); }
 
@@ -202,21 +202,22 @@ public:
 
 private:
     static inline int64_t shrSigned(int64_t v, uint8_t shift) {
-        return (v >= 0) ? (v >> shift) : -((-v) >> shift);
+        return (v >= 0) ? static_cast<int64_t>(static_cast<uint64_t>(v) >> shift)
+                        : -static_cast<int64_t>(static_cast<uint64_t>(-v) >> shift);
     }
 
     static inline int64_t floorDiv65536(int64_t x) {
         if (x >= 0) {
-            return x / 65536LL;
+            return static_cast<int64_t>(static_cast<uint64_t>(x) >> 16U);
         }
-        return -(((-x) + 65535LL) / 65536LL);
+        return -static_cast<int64_t>((static_cast<uint64_t>(-x) + 65535ULL) >> 16U);
     }
 
     static inline int64_t ceilDiv65536(int64_t x) {
         if (x >= 0) {
-            return (x + 65535LL) / 65536LL;
+            return static_cast<int64_t>((static_cast<uint64_t>(x) + 65535ULL) >> 16U);
         }
-        return -((-x) / 65536LL);
+        return -static_cast<int64_t>(static_cast<uint64_t>(-x) >> 16U);
     }
 
     inline int64_t computeRoundedEdge() const {

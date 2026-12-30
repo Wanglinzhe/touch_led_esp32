@@ -154,8 +154,9 @@ void printHelp() {
         "  STREAM ON [ms]     Start CSV telemetry (default 100ms)\r\n"
         "  STREAM OFF         Stop CSV telemetry\r\n"
         "  CAL AUTO|FREEZE|BYPASS|RESET\r\n"
-        "  DRIVE DAC|GPIO     J3 PA4/PA5 drive mode (default GPIO)\r\n"
-        "  TMIN <1..200>      Min edge spacing in us (default 4; 1=C30/C31 removed)\r\n"
+        "  DRIVE DAC|GPIO     J3 PA4/PA5 drive mode (default GPIO+DMA)\r\n"
+        "  TMIN <1..200>      Min edge spacing in us (maps to TMIN_NS)\r\n"
+        "  TMIN_NS <80..200000> Min edge spacing in ns (def 100; HW floor 82ns)\r\n"
         "  HYST <0..120>      Hysteresis in 1/256 edge (default 64)\r\n"
         "  ZWIDTH <1..4>      Z pulse width in edges (default 1)\r\n"
         "  ZMODE HEAD|CYCLE   Z source: J1 index or 1/cycle (def CYCLE)\r\n"
@@ -163,7 +164,8 @@ void printHelp() {
         "  LOS <100..4000>    LOS min radius in ADC counts\r\n"
         "  LPF <0..6>         Phase-domain EMA shift (0=off, default 1)\r\n"
         "  STILL <0..32>      Standstill lock band in edges (default 0=off)\r\n"
-        "  FAST               Apply ultra-low-latency preset (keep cal)\r\n"
+        "  FAST               Ultra-low-latency DMA preset (TMIN_NS=100)\r\n"
+        "  SAFE               Unmodified PCB C30/C31 preset (TMIN_NS=4000)\r\n"
         "  ZERO               Zero logical counter & clear overspeed\r\n"
         "  PWR ON|OFF         Toggle J1+J3 5V power (clears OCP)\r\n"
         "  SAVE               Save config+calibration to Flash P61\r\n"
@@ -186,6 +188,10 @@ void printStat(const InterpEngine &engine, const Stm32InterpHal &hal) {
     else { b.str("BYPASS"); }
     b.str(" drive=");
     b.str((cfg.drive_mode == DriveMode::DacSymmetric) ? "DAC" : "GPIO");
+    b.str(" out=");
+    b.str((cfg.drive_mode == DriveMode::DacSymmetric) ? "DAC" : "DMA");
+    b.str(" adc_khz=250");
+    b.str(" tmin_ns="); b.u32(cfg.min_edge_ns);
     b.str(" tmin_us="); b.u32(cfg.min_edge_us);
     b.str(" hyst="); b.u32(cfg.hyst_q8);
     b.str(" zwidth="); b.u32(cfg.z_width_edges);
@@ -325,9 +331,13 @@ void handleCommand(char *line, InterpEngine &engine, Stm32InterpHal &hal,
         engine.setDriveMode(DriveMode::GpioPushPull);
         hal.setDriveMode(DriveMode::GpioPushPull);
         usbWriteStr("OK DRIVE GPIO\r\n");
+    } else if ((std::strncmp(line, "TMIN_NS ", 8U) == 0) && parseU32(line + 8, val)) {
+        engine.setMinEdgeNs(val);
+        hal.setMinEdgeNs(engine.config().min_edge_ns);
+        usbWriteStr("OK TMIN_NS\r\n");
     } else if ((std::strncmp(line, "TMIN ", 5U) == 0) && parseU32(line + 5, val)) {
         engine.setMinEdgeUs(static_cast<uint16_t>(val));
-        hal.setMinEdgeUs(engine.config().min_edge_us);
+        hal.setMinEdgeNs(engine.config().min_edge_ns);
         usbWriteStr("OK TMIN\r\n");
     } else if ((std::strncmp(line, "HYST ", 5U) == 0) && parseU32(line + 5, val)) {
         engine.setHystQ8(static_cast<uint16_t>(val));
@@ -358,14 +368,22 @@ void handleCommand(char *line, InterpEngine &engine, Stm32InterpHal &hal,
         engine.setStillBandEdges(static_cast<uint8_t>(val));
         usbWriteStr("OK STILL\r\n");
     } else if (std::strcmp(line, "FAST") == 0) {
-        engine.setMinEdgeUs(4U);
-        hal.setMinEdgeUs(4U);
+        engine.setMinEdgeNs(100U);
+        hal.setMinEdgeNs(100U);
         engine.setLpfShift(1U);
         engine.setStillBandEdges(0U);
         engine.setHystQ8(64U);
-        usbWriteStr("OK FAST (TMIN=4 LPF=1 STILL=0 HYST=64)\r\n");
+        usbWriteStr("OK FAST (TMIN_NS=100 LPF=1 STILL=0 HYST=64)\r\n");
+    } else if (std::strcmp(line, "SAFE") == 0) {
+        engine.setMinEdgeNs(4000U);
+        hal.setMinEdgeNs(4000U);
+        engine.setLpfShift(1U);
+        engine.setStillBandEdges(0U);
+        engine.setHystQ8(64U);
+        usbWriteStr("OK SAFE (TMIN_NS=4000 LPF=1 STILL=0 HYST=64)\r\n");
     } else if (std::strcmp(line, "ZERO") == 0) {
         IrqGuard lock;
+        hal.reapDmaOutput();
         engine.zeroPosition();
         hal.zeroJ2Counters();
         usbWriteStr("OK ZERO\r\n");
@@ -408,7 +426,7 @@ int main() {
     if (hal.loadNvRecord(nv)) {
         engine.applyNvRecord(nv);
         hal.setDriveMode(engine.config().drive_mode);
-        hal.setMinEdgeUs(engine.config().min_edge_us);
+        hal.setMinEdgeNs(engine.config().min_edge_ns);
     }
 
     /* Power on J1 (1Vpp input) and J3 (TTL diff output); J2 stays OFF */
