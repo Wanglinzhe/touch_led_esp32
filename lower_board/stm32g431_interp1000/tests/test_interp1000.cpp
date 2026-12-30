@@ -392,6 +392,9 @@ void testNvRecordCrc() {
     std::printf("[6/10] Testing NV record CRC32 round-trip & corruption check...\n");
     InterpEngine eng1;
     eng1.setDriveMode(DriveMode::DacSymmetric);
+    eng1.setOutputMode(OutputMode::Ttl1000x);
+    eng1.setDacAmpCounts(1234U);
+    eng1.setDacZeroTrim(-42);
     eng1.setCalMode(CalMode::Frozen);
     eng1.setMinEdgeNs(100U);
     eng1.setHystQ8(64U);
@@ -409,6 +412,9 @@ void testNvRecordCrc() {
     InterpEngine eng2;
     eng2.applyNvRecord(rec);
     assertTrue(eng2.config().drive_mode == DriveMode::DacSymmetric, "drive_mode mismatch");
+    assertTrue(eng2.config().out_mode == OutputMode::Ttl1000x, "out_mode mismatch");
+    assertTrue(eng2.config().dac_amp_counts == 1234U, "dac_amp_counts mismatch");
+    assertTrue(eng2.config().dac_zero_trim == -42, "dac_zero_trim mismatch");
     assertTrue(eng2.config().cal_mode == CalMode::Frozen, "cal_mode mismatch");
     assertTrue(eng2.config().min_edge_ns == 100U, "min_edge_ns mismatch");
     assertTrue(eng2.config().min_edge_us == 1U, "min_edge_us mismatch");
@@ -957,6 +963,68 @@ void testAmplitudeShiftNoDeadlockAndAgc() {
     assertTrue(max_ang_err_deg < 0.25, "phase error exceeded 0.25 deg after amplitude shift + AGC");
 }
 
+void testCalibrated1VppDacOutput() {
+    std::printf("[14/14] Testing calibrated 1.000 Vpp DAC1->DHR12RD output & 1VPP<->TTL switch...\n");
+    InterpEngine eng;
+    assertTrue(eng.config().out_mode == OutputMode::Analog1Vpp, "default out_mode must be Analog1Vpp");
+    assertTrue(eng.config().dac_amp_counts == 1067U, "default dac_amp_counts must be 1067");
+    assertTrue(eng.config().dac_zero_trim == -57, "default dac_zero_trim must be -57");
+
+    /* Verify exact packing at 0/90/180/270 deg around center 2048 - 57 = 1991 */
+    const uint32_t w0 = eng.packCalibratedDacWord(0, 4914, false);
+    assertTrue((w0 & 0xFFFFU) == 1991U && (w0 >> 16U) == 3058U, "DAC 0 deg pack mismatch");
+    const uint32_t w90 = eng.packCalibratedDacWord(4914, 0, false);
+    assertTrue((w90 & 0xFFFFU) == 3058U && (w90 >> 16U) == 1991U, "DAC 90 deg pack mismatch");
+    const uint32_t w180 = eng.packCalibratedDacWord(0, -4914, false);
+    assertTrue((w180 & 0xFFFFU) == 1991U && (w180 >> 16U) == 924U, "DAC 180 deg pack mismatch");
+    const uint32_t w270 = eng.packCalibratedDacWord(-4914, 0, false);
+    assertTrue((w270 & 0xFFFFU) == 924U && (w270 >> 16U) == 1991U, "DAC 270 deg pack mismatch");
+
+    /* LOS must safely park both channels at 0.000 V diff center (1991, 1991) */
+    const uint32_t w_los = eng.packCalibratedDacWord(4914, -4914, true);
+    assertTrue((w_los & 0xFFFFU) == 1991U && (w_los >> 16U) == 1991U, "DAC LOS park mismatch");
+
+    /* Live closed-loop calibration + AGC must produce 1991 +/- 1067 sinusoids even on 0.6 Vpp input */
+    eng.setCalMode(CalMode::AutoOnline);
+    for (int i = 0; i < 600; ++i) {
+        const double th = (static_cast<double>(i) / 200.0) * (2.0 * kPi);
+        const int16_t rs = static_cast<int16_t>(std::lround(120.0 + 2800.0 * std::sin(th)));
+        const int16_t rc = static_cast<int16_t>(std::lround(-90.0 + 2500.0 * std::cos(th + 0.12)));
+        uint32_t dw = 0U;
+        eng.onAdcSampleIsr(rs, rc, &swPhaseMod, (i % 4) == 0, &dw);
+        (void)eng.serviceMainLoop(static_cast<uint32_t>(i));
+    }
+    int min_s = 4096, max_s = 0, min_c = 4096, max_c = 0;
+    int z_hi_cnt = 0;
+    for (int i = 0; i < 200; ++i) {
+        const double th = (static_cast<double>(i) / 200.0) * (2.0 * kPi);
+        const int16_t rs = static_cast<int16_t>(std::lround(120.0 + 2800.0 * std::sin(th)));
+        const int16_t rc = static_cast<int16_t>(std::lround(-90.0 + 2500.0 * std::cos(th + 0.12)));
+        uint32_t dw = 0U;
+        eng.onAdcSampleIsr(rs, rc, &swPhaseMod, (i % 4) == 0, &dw);
+        const int ds = static_cast<int>(dw & 0xFFFFU);
+        const int dc = static_cast<int>(dw >> 16U);
+        if (ds < min_s) { min_s = ds; }
+        if (ds > max_s) { max_s = ds; }
+        if (dc < min_c) { min_c = dc; }
+        if (dc > max_c) { max_c = dc; }
+        if (eng.analogCycleZHigh()) { z_hi_cnt++; }
+    }
+    const int pp_s = max_s - min_s;
+    const int pp_c = max_c - min_c;
+    std::printf("  1Vpp DAC pp: sin=%d cos=%d (target=%d) z_hi=%d/200\n",
+                pp_s, pp_c, 2 * 1067, z_hi_cnt);
+    assertTrue(std::abs(pp_s - 2134) <= 60, "DAC SIN peak-to-peak out of +/-3% tolerance");
+    assertTrue(std::abs(pp_c - 2134) <= 60, "DAC COS peak-to-peak out of +/-3% tolerance");
+    assertTrue(z_hi_cnt >= 6 && z_hi_cnt <= 16, "analogCycleZHigh duty out of expected ~5% band");
+
+    /* Switch to TTL mode and confirm zero-error toggle */
+    eng.setOutputMode(OutputMode::Ttl1000x);
+    assertTrue(eng.config().out_mode == OutputMode::Ttl1000x, "switch to TTL failed");
+    eng.setOutputMode(OutputMode::Analog1Vpp);
+    assertTrue(eng.config().out_mode == OutputMode::Analog1Vpp, "switch back to 1VPP failed");
+}
+
 }  // namespace
 
 int main() {
@@ -973,6 +1041,7 @@ int main() {
     testZeroLagSteadyMotion();
     testDmaBurstHighSpeedAndZeroTail();
     testAmplitudeShiftNoDeadlockAndAgc();
-    std::printf("\nALL 13 TEST SUITES PASSED.\n");
+    testCalibrated1VppDacOutput();
+    std::printf("\nALL 14 TEST SUITES PASSED.\n");
     return 0;
 }

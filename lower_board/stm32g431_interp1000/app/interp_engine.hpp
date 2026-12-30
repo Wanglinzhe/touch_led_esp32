@@ -33,6 +33,9 @@ public:
 
     /* Configuration accessors */
     const RuntimeConfig &config() const { return cfg_; }
+    void setOutputMode(OutputMode m) { cfg_.out_mode = m; }
+    void setDacAmpCounts(uint16_t amp);
+    void setDacZeroTrim(int16_t trim);
     void setDriveMode(DriveMode m) { cfg_.drive_mode = m; }
     void setCalMode(CalMode m) { cfg_.cal_mode = m; }
     void setMinEdgeUs(uint16_t us);
@@ -55,9 +58,23 @@ public:
         j1_q_      = j1_q;
     }
 
-    /** Called inside DMA1_Channel1 ISR (100 kSPS hardware differential ADC). */
+    /** Called inside DMA1_Channel1 ISR (100 kSPS hardware differential ADC).
+     *  When out_dac_word != nullptr, writes packed DAC1->DHR12RD word (COS<<16 | SIN). */
     void onAdcSampleIsr(int16_t raw_sin, int16_t raw_cos, PhaseModFn phase_fn,
-                        bool feed_cal = true);
+                        bool feed_cal = true, uint32_t *out_dac_word = nullptr);
+
+    /** Clean 1-per-cycle Z trigger pulse (~5% duty around 0 deg) for Analog1Vpp oscilloscope view. */
+    inline bool analogCycleZHigh() const {
+        if (interp_.losFault()) {
+            return false;
+        }
+        const int32_t p = last_phase_q31_;
+        const int32_t abs_p = (p < 0) ? ((p == INT32_MIN) ? INT32_MAX : (0 - p)) : p;
+        return abs_p < 107374182;  /* +/-9 deg (18 deg / 360 deg = 5% duty) */
+    }
+
+    /** Pack normalized (sin, cos) into STM32 DAC1->DHR12RD (CH2=COS<<16 | CH1=SIN). */
+    uint32_t packCalibratedDacWord(int16_t norm_sin, int16_t norm_cos, bool los) const;
 
     /** Called inside Priority-0 TIM7 ISR (period = min_edge_us). */
     inline void onTim7TickIsr(bool &out_a, bool &out_b, bool &out_z) {
@@ -110,6 +127,7 @@ private:
     volatile int32_t  last_phase_q31_ = 0;
     volatile uint32_t adc_sample_cnt_ = 0U;
     uint32_t          agc_gain_q14_   = 16384U;
+    uint32_t          dac_scale_q14_  = 3557U;
 
     uint32_t last_vel_ms_  = 0U;
     uint32_t last_fit_ms_  = 0U;

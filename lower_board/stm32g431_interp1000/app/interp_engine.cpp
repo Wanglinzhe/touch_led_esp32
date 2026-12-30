@@ -1,5 +1,6 @@
 #include "interp_engine.hpp"
 
+#include <climits>
 #include <cstring>
 
 namespace grating::interp1000 {
@@ -22,6 +23,7 @@ void InterpEngine::resetAll() {
     last_phase_q31_ = 0;
     adc_sample_cnt_ = 0U;
     agc_gain_q14_   = 16384U;
+    setDacAmpCounts(kDac1VppAmpDefault);
     last_vel_ms_    = 0U;
     last_fit_ms_    = 0U;
     last_vel_e64_   = 0;
@@ -34,6 +36,40 @@ void InterpEngine::resetCalibration() {
     cal_.reset();
     agc_gain_q14_ = 16384U;
     last_fit_ms_  = 0U;
+}
+
+void InterpEngine::setDacAmpCounts(uint16_t amp) {
+    if (amp < kDac1VppAmpMin) { amp = kDac1VppAmpMin; }
+    if (amp > kDac1VppAmpMax) { amp = kDac1VppAmpMax; }
+    cfg_.dac_amp_counts = amp;
+    /* Precompute Q14 scale outside ISR: dac_delta = norm * (amp / 4914) */
+    dac_scale_q14_ = (static_cast<uint32_t>(amp) * 16384U + (static_cast<uint32_t>(kTargetRadius) / 2U)) /
+                     static_cast<uint32_t>(kTargetRadius);
+}
+
+void InterpEngine::setDacZeroTrim(int16_t trim) {
+    if (trim < kDacTrimMin) { trim = kDacTrimMin; }
+    if (trim > kDacTrimMax) { trim = kDacTrimMax; }
+    cfg_.dac_zero_trim = trim;
+}
+
+uint32_t InterpEngine::packCalibratedDacWord(int16_t norm_sin, int16_t norm_cos, bool los) const {
+    int32_t center = static_cast<int32_t>(kDacMidCode) + static_cast<int32_t>(cfg_.dac_zero_trim);
+    if (center < 0)    { center = 0; }
+    if (center > 4095) { center = 4095; }
+    if (los) {
+        const uint32_t c = static_cast<uint32_t>(center);
+        return (c << 16U) | c;
+    }
+    const int32_t ds = (static_cast<int32_t>(norm_sin) * static_cast<int32_t>(dac_scale_q14_) + 8192) >> 14;
+    const int32_t dc = (static_cast<int32_t>(norm_cos) * static_cast<int32_t>(dac_scale_q14_) + 8192) >> 14;
+    int32_t dac_s = center + ds;
+    int32_t dac_c = center + dc;
+    if (dac_s < 0)    { dac_s = 0; }
+    if (dac_s > 4095) { dac_s = 4095; }
+    if (dac_c < 0)    { dac_c = 0; }
+    if (dac_c > 4095) { dac_c = 4095; }
+    return (static_cast<uint32_t>(dac_c) << 16U) | static_cast<uint32_t>(dac_s);
 }
 
 void InterpEngine::setMinEdgeUs(uint16_t us) {
@@ -93,6 +129,9 @@ void InterpEngine::applyNvRecord(const InterpNvRecord &rec) {
         return;
     }
     cfg_.drive_mode     = static_cast<DriveMode>(rec.drive_mode);
+    cfg_.out_mode       = static_cast<OutputMode>(rec.out_mode);
+    setDacAmpCounts(rec.dac_amp_counts);
+    setDacZeroTrim(rec.dac_zero_trim);
     cfg_.cal_mode       = static_cast<CalMode>(rec.cal_mode);
     setMinEdgeNs(rec.min_edge_ns);
     cfg_.hyst_q8        = rec.hyst_q8;
@@ -114,6 +153,9 @@ void InterpEngine::exportNvRecord(InterpNvRecord &rec) const {
     rec.magic          = kNvMagic;
     rec.version        = kNvVersion;
     rec.drive_mode     = static_cast<uint8_t>(cfg_.drive_mode);
+    rec.out_mode       = static_cast<uint8_t>(cfg_.out_mode);
+    rec.dac_amp_counts = cfg_.dac_amp_counts;
+    rec.dac_zero_trim  = cfg_.dac_zero_trim;
     rec.cal_mode       = static_cast<uint8_t>(cfg_.cal_mode);
     rec.min_edge_us    = cfg_.min_edge_us;
     rec.min_edge_ns    = cfg_.min_edge_ns;
@@ -136,7 +178,7 @@ void InterpEngine::exportNvRecord(InterpNvRecord &rec) const {
 }
 
 void InterpEngine::onAdcSampleIsr(int16_t raw_sin, int16_t raw_cos, PhaseModFn phase_fn,
-                                  bool feed_cal) {
+                                  bool feed_cal, uint32_t *out_dac_word) {
     /* Always feed UNFILTERED raw (SIN, COS) into Lissajous calibrator & CORDIC so fast motion
      * never shrinks the circle or biases the Heydemann ellipse fit. LPF runs in phase domain. */
     last_raw_sin_ = raw_sin;
@@ -178,16 +220,17 @@ void InterpEngine::onAdcSampleIsr(int16_t raw_sin, int16_t raw_cos, PhaseModFn p
 
     last_phase_q31_ = cal_phase;
 
-    /* Common-mode AGC runs ONLY once per frame (feed_cal) for telemetry/Lissajous display.
+    /* Common-mode AGC updates once per frame (feed_cal) for telemetry & 1Vpp DAC output.
      * interp_.update() receives PRE-AGC cal_phase and cal_rad (0.000 deg phase error, LOS preserved). */
-    if (feed_cal) {
+    int16_t disp_sin = cal_sin;
+    int16_t disp_cos = cal_cos;
+    if (feed_cal || (out_dac_word != nullptr)) {
         if (bypass || !cal_valid) {
-            agc_gain_q14_ = 16384U;
-            last_cal_sin_ = cal_sin;
-            last_cal_cos_ = cal_cos;
-            last_cal_rad_ = cal_rad;
+            if (feed_cal) {
+                agc_gain_q14_ = 16384U;
+            }
         } else {
-            if (cal_rad >= cfg_.los_min_radius) {
+            if (feed_cal && (cal_rad >= cfg_.los_min_radius)) {
                 const uint32_t r_out = (static_cast<uint32_t>(cal_rad) * agc_gain_q14_) >> 14U;
                 int32_t err = kTargetRadius - static_cast<int32_t>(r_out);
                 if (err > kTargetRadius)  { err = kTargetRadius; }
@@ -204,9 +247,16 @@ void InterpEngine::onAdcSampleIsr(int16_t raw_sin, int16_t raw_cos, PhaseModFn p
             }
             const int32_t ds = (static_cast<int32_t>(cal_sin) * static_cast<int32_t>(agc_gain_q14_) + 8192) >> 14;
             const int32_t dc = (static_cast<int32_t>(cal_cos) * static_cast<int32_t>(agc_gain_q14_) + 8192) >> 14;
-            last_cal_sin_ = static_cast<int16_t>((ds > 16383) ? 16383 : ((ds < -16383) ? -16383 : ds));
-            last_cal_cos_ = static_cast<int16_t>((dc > 16383) ? 16383 : ((dc < -16383) ? -16383 : dc));
-            last_cal_rad_ = static_cast<uint16_t>((static_cast<uint32_t>(cal_rad) * agc_gain_q14_ + 8192U) >> 14U);
+            disp_sin = static_cast<int16_t>((ds > 16383) ? 16383 : ((ds < -16383) ? -16383 : ds));
+            disp_cos = static_cast<int16_t>((dc > 16383) ? 16383 : ((dc < -16383) ? -16383 : dc));
+        }
+
+        if (feed_cal) {
+            last_cal_sin_ = disp_sin;
+            last_cal_cos_ = disp_cos;
+            last_cal_rad_ = (bypass || !cal_valid)
+                                ? cal_rad
+                                : static_cast<uint16_t>((static_cast<uint32_t>(cal_rad) * agc_gain_q14_ + 8192U) >> 14U);
         }
     }
 
@@ -216,6 +266,10 @@ void InterpEngine::onAdcSampleIsr(int16_t raw_sin, int16_t raw_cos, PhaseModFn p
     if (!was_init && interp_.isInitialized()) {
         synth_.syncToEdge(interp_.targetEdge32(), interp_.targetEdge64());
         last_vel_e64_ = synth_.emittedEdge64();
+    }
+
+    if (out_dac_word != nullptr) {
+        *out_dac_word = packCalibratedDacWord(disp_sin, disp_cos, interp_.losFault());
     }
 
     adc_sample_cnt_++;

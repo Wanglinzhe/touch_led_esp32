@@ -84,6 +84,9 @@ class StreamSample:
 @dataclass
 class StatSnapshot:
     mode: str = "AUTO"
+    out_mode: str = "1VPP"
+    dac_amp: int = 1067
+    dac_off: int = -57
     drive: str = "GPIO"
     tmin_ns: int = 100
     tmin_us: int = 1
@@ -168,6 +171,10 @@ def update_stat_from_line(stat: StatSnapshot, line: str) -> bool:
             seen_tmin_ns = False
             for k, v in re.findall(r"(\w+)=([^\s]+)", ln):
                 if k == "mode": stat.mode = v
+                elif k == "out":
+                    stat.out_mode = "1VPP" if v.upper() == "1VPP" else "TTL"
+                elif k == "dac_amp": stat.dac_amp = int(v)
+                elif k == "dac_off": stat.dac_off = int(v)
                 elif k == "drive": stat.drive = v
                 elif k == "tmin_ns":
                     stat.tmin_ns = int(v)
@@ -531,7 +538,7 @@ class Interp1000MonitorApp:
         self.cards: Dict[str, Tuple[tk.Label, tk.Label]] = {}
         card_specs = [
             ("tgt",  "目标计数 (Target)",      "0",    "解缠理想边沿"),
-            ("emit", "发出计数 (Emitted)",     "0",    "TIM7+DMA 输出"),
+            ("emit", "发出计数 (Emitted)",     "0",    "J3 1Vpp 模拟输出"),
             ("dec",  "自解码计数 (Self-Dec)",  "0",    "非法跳变: 0"),
             ("j2",   "J2 硬件回环 (TIM2)",     "0",    "未接回环线"),
             ("vel",  "实时速度 / 滞后",        "0 e/s","lag=0 | 0.00 mm/s"),
@@ -591,6 +598,7 @@ class Interp1000MonitorApp:
         row1 = tk.Frame(ctrl, bg="#FFFFFF")
         row1.pack(fill=tk.X, padx=10, pady=6)
 
+        self.v_out = tk.StringVar(value="1VPP")
         self.v_cal = tk.StringVar(value="AUTO")
         self.v_drv = tk.StringVar(value="GPIO")
         self.v_zmode = tk.StringVar(value="CYCLE")
@@ -613,6 +621,7 @@ class Interp1000MonitorApp:
             sp.pack(side=tk.LEFT, padx=(0, 2))
             return sp
 
+        add_combo("输出:", self.v_out, ["1VPP", "TTL"], 5)
         add_combo("校准:", self.v_cal, ["AUTO", "FREEZE", "BYPASS"], 7)
         add_combo("驱动:", self.v_drv, ["GPIO", "DAC"], 5)
         add_combo("Z模式:", self.v_zmode, ["CYCLE", "HEAD"], 6)
@@ -761,6 +770,7 @@ class Interp1000MonitorApp:
 
     def _apply_params(self):
         cmds = [
+            f"OUT {self.v_out.get()}",
             f"CAL {self.v_cal.get()}",
             f"DRIVE {self.v_drv.get()}",
             f"ZMODE {self.v_zmode.get()}",
@@ -858,6 +868,7 @@ class Interp1000MonitorApp:
 
     def _sync_controls_from_stat(self):
         st = self.stat
+        self.v_out.set(st.out_mode)
         self.v_cal.set(st.mode)
         self.v_drv.set(st.drive)
         self.v_zmode.set(st.zmode)
@@ -905,7 +916,9 @@ class Interp1000MonitorApp:
             self.badge_flt.configure(text="状态: 正常", bg="#14532D", fg="#DCFCE7")
 
         self.cards["tgt"][0].configure(text=f"{tgt:+,d}")
-        self.cards["emit"][0].configure(text=f"{emit:+,d}")
+        emit_v, emit_s = self.cards["emit"]
+        emit_v.configure(text=f"{emit:+,d}")
+        emit_s.configure(text="J3 1Vpp 模拟输出" if st.out_mode == "1VPP" else "TIM7+DMA 输出")
 
         dec_v, dec_s = self.cards["dec"]
         dec_v.configure(text=f"{cnt:+,d}")
@@ -1047,7 +1060,7 @@ def run_self_test() -> int:
     # 2. Parse 6-line STAT (incl. USB diagnostics) & malformed-line resilience
     st = StatSnapshot()
     for ln in (
-        "STAT mode=AUTO drive=GPIO out=DMA adc_khz=100 tmin_ns=100 tmin_us=1 hyst=90 zwidth=1 zmode=CYCLE dir=0 lpf=4 still=12 lock=1 pwr=ON en_j1=1 en_j3=1 v5_mv=4420",
+        "STAT mode=AUTO out=1VPP dac_amp=1067 dac_off=-57 drive=GPIO adc_khz=100 tmin_ns=100 tmin_us=1 hyst=90 zwidth=1 zmode=CYCLE dir=0 lpf=4 still=12 lock=1 pwr=ON en_j1=1 en_j3=1 v5_mv=4420",
         "CAL valid=1 fits=20 sectors=0xFFFFFFFF off=(-54,147) gs=13546 gc=14437 pk=-614 dphi_deg=-2.32 rms_pct=1.27",
         "OUT tgt=-893 emit=-893 lag=0 peak_lag=12 vel_e/s=0 Z=1/22 flt=[]",
         "CNT dec=-893 ill=0 j2=-893 j2z=22",
@@ -1055,6 +1068,7 @@ def run_self_test() -> int:
     ):
         assert update_stat_from_line(st, ln)
     assert st.dec == -893 and st.j2 == -893 and st.cal_valid == 1 and st.sectors == 0xFFFFFFFF
+    assert st.out_mode == "1VPP" and st.dac_amp == 1067 and st.dac_off == -57
     assert st.tmin_ns == 100 and st.tmin_us == 1
     assert st.usb_rst == 1 and st.usb_err == 2 and st.usb_susp == 3 and st.usb_drop == 4 and st.usb_pma == 5
     assert not update_stat_from_line(st, "STAT v5_mv=CORRUPT tmin_us=abc")

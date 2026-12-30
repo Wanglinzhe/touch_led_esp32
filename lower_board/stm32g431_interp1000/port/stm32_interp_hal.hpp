@@ -49,7 +49,9 @@ public:
     uint32_t readJ2ZCount() const;
     void     zeroJ2Counters();
 
-    /* Drive mode & pulse rate */
+    /* Output mode (Analog 1Vpp vs 1000x TTL), drive mode & pulse rate */
+    void setOutputMode(OutputMode mode);
+    OutputMode outputMode() const { return out_mode_; }
     void setDriveMode(DriveMode mode);
     DriveMode driveMode() const { return drive_mode_; }
     void setMinEdgeUs(uint16_t us);
@@ -120,8 +122,10 @@ private:
     void initTimers();
     void initOutputDma();
     void configureTim7ForDriveMode();
+    void configureOutputHardware();
     void reapDmaBurst(uint32_t &elapsed_ticks, uint32_t &rem_after);
     void serviceDmaOutput();
+    void serviceAnalogDacOutput();
     void initUsb();
     void initWatchdog();
     void processAdcBlock(const uint32_t *buf, unsigned count);
@@ -139,12 +143,14 @@ private:
 
     alignas(4) uint32_t adc_cdr_[kAdcHalfWords * 2U]{};
     alignas(4) uint32_t dma_bsrr_[QuadratureSynthesizer::kMaxBurstWords]{};
+    alignas(4) uint32_t dma_dac_[kAdcDmaHalfLen]{};
     QuadratureSynthesizer::BurstPlan dma_plan_{};
     bool               dma_active_       = false;
     uint32_t           dma_arr_          = 16U;
     uint32_t           min_edge_ticks_   = 17U;  /* 100 ns @ 170 MHz */
 
-    volatile DriveMode drive_mode_       = DriveMode::DacSymmetric;
+    volatile OutputMode out_mode_        = OutputMode::Analog1Vpp;
+    volatile DriveMode  drive_mode_      = DriveMode::GpioPushPull;
     uint32_t           dac_low_trimmed_  = 0U;
     uint32_t           dac_high_trimmed_ = 3925U;
     bool               head_pwr_on_      = false;

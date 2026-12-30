@@ -26,7 +26,19 @@ constexpr uint32_t kFlashPageSize     = 0x00000800U;  /* 2 KB */
 constexpr uint32_t kBkpBootMagic      = 0xB007C0DEU;
 
 constexpr uint32_t kNvMagic           = 0x4B53314BU;  /* "KS1K" */
-constexpr uint16_t kNvVersion         = 2U;
+constexpr uint16_t kNvVersion         = 3U;
+
+/* J3 calibrated 1.000 Vpp analog DAC output (R55/R62=100R, C30/C31=10nF -> -3dB = 167 kHz).
+ * Open-circuit / oscilloscope high-Z full-scale (0..4095) = 1.918 Vpp with -57 count zero offset.
+ *   +/-1067 counts around 1991 (~0.56..1.87 V) -> exact 1.000 Vpp into oscilloscope high-Z.
+ *   (Use DACAMP 2047 when driving a 120 Ohm terminated differential receiver.) */
+constexpr uint16_t kDacMidCode        = 2048U;
+constexpr uint16_t kDac1VppAmpDefault = 1067U;
+constexpr uint16_t kDac1VppAmpMin     = 200U;
+constexpr uint16_t kDac1VppAmpMax     = 2047U;
+constexpr int16_t  kDacTrimDefault    = -57;
+constexpr int16_t  kDacTrimMin        = -400;
+constexpr int16_t  kDacTrimMax        = 400;
 
 /* J3 DAC symmetric levels (PA4/PA5 -> R55/R62 -> THS4521 U4/U5 with VOCM_1V25=1.25V)
  * Kept inside STM32G4 DAC output-buffer linear range [0.20 V, 2.30 V] to avoid
@@ -74,6 +86,11 @@ inline uint32_t calcCrc32(const uint8_t *data, size_t len) {
     return ~crc;
 }
 
+enum class OutputMode : uint8_t {
+    Ttl1000x   = 0U,  /* J3 outputs 1000x interpolated quadrature A/B/Z */
+    Analog1Vpp = 1U   /* J3 outputs Heydemann+AGC calibrated 1.000 Vpp SIN/COS via DAC1 */
+};
+
 enum class DriveMode : uint8_t {
     DacSymmetric = 0U,
     GpioPushPull = 1U
@@ -91,17 +108,20 @@ enum class ZMode : uint8_t {
 };
 
 struct RuntimeConfig {
-    DriveMode drive_mode       = DriveMode::GpioPushPull;
-    CalMode   cal_mode         = CalMode::AutoOnline;
-    uint16_t  min_edge_us      = kMinEdgeUsDefault;
-    uint32_t  min_edge_ns      = kMinEdgeNsDefault;
-    uint16_t  hyst_q8          = kHystQ8Default;
-    uint8_t   z_width_edges    = kZWidthDefault;
-    uint8_t   invert_dir       = 0U;
-    uint16_t  los_min_radius   = kLosMinRadiusDef;
-    uint8_t   lpf_shift        = kLpfShiftDefault;
-    uint8_t   still_band_edges = kStillBandDefault;
-    ZMode     z_mode           = ZMode::PerCycle;
+    OutputMode out_mode         = OutputMode::Analog1Vpp;
+    DriveMode  drive_mode       = DriveMode::GpioPushPull;
+    CalMode    cal_mode         = CalMode::AutoOnline;
+    uint16_t   min_edge_us      = kMinEdgeUsDefault;
+    uint32_t   min_edge_ns      = kMinEdgeNsDefault;
+    uint16_t   hyst_q8          = kHystQ8Default;
+    uint8_t    z_width_edges    = kZWidthDefault;
+    uint8_t    invert_dir       = 0U;
+    uint16_t   los_min_radius   = kLosMinRadiusDef;
+    uint8_t    lpf_shift        = kLpfShiftDefault;
+    uint8_t    still_band_edges = kStillBandDefault;
+    ZMode      z_mode           = ZMode::PerCycle;
+    uint16_t   dac_amp_counts   = kDac1VppAmpDefault;
+    int16_t    dac_zero_trim    = kDacTrimDefault;
 };
 
 struct HeydemannParams {
@@ -139,7 +159,11 @@ struct alignas(8) InterpNvRecord {
     uint8_t  still_band_edges; /* 34     */
     uint8_t  z_mode;           /* 35     */
     uint32_t min_edge_ns;      /* 36..39 */
-    uint8_t  reserved[20];     /* 40..59 */
+    uint8_t  out_mode;         /* 40     */
+    uint8_t  nv_pad;           /* 41     */
+    uint16_t dac_amp_counts;   /* 42..43 */
+    int16_t  dac_zero_trim;    /* 44..45 */
+    uint8_t  reserved[14];     /* 46..59 */
     uint32_t crc32;            /* 60..63 */
 
     void updateCrc() {
@@ -163,7 +187,10 @@ struct alignas(8) InterpNvRecord {
             (z_width_edges < kZWidthMin) || (z_width_edges > kZWidthMax) ||
             (invert_dir > 1U) || (lpf_shift > kLpfShiftMax) ||
             (still_band_edges > kStillBandMax) ||
-            (z_mode > static_cast<uint8_t>(ZMode::PerCycle))) {
+            (z_mode > static_cast<uint8_t>(ZMode::PerCycle)) ||
+            (out_mode > static_cast<uint8_t>(OutputMode::Analog1Vpp)) ||
+            (dac_amp_counts < kDac1VppAmpMin) || (dac_amp_counts > kDac1VppAmpMax) ||
+            (dac_zero_trim < kDacTrimMin) || (dac_zero_trim > kDacTrimMax)) {
             return false;
         }
         return true;

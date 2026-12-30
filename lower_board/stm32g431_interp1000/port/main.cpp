@@ -29,6 +29,7 @@ using grating::interp1000::InterpEngine;
 using grating::interp1000::InterpNvRecord;
 using grating::interp1000::InterpTelemetry;
 using grating::interp1000::OnlineLissajousCalibrator;
+using grating::interp1000::OutputMode;
 using grating::interp1000::Stm32InterpHal;
 using grating::interp1000::ZMode;
 
@@ -137,6 +138,17 @@ bool parseU32(const char *s, uint32_t &out) {
     return true;
 }
 
+bool parseI32(const char *s, int32_t &out) {
+    while (*s == ' ') { s++; }
+    bool neg = false;
+    if (*s == '-') { neg = true; s++; }
+    else if (*s == '+') { s++; }
+    uint32_t mag = 0U;
+    if (!parseU32(s, mag)) { return false; }
+    out = neg ? -static_cast<int32_t>(mag) : static_cast<int32_t>(mag);
+    return true;
+}
+
 void toUpperStr(char *s) {
     while (*s != '\0') {
         if ((*s >= 'a') && (*s <= 'z')) {
@@ -154,7 +166,10 @@ void printHelp() {
         "  STREAM ON [ms]     Start CSV telemetry (default 100ms)\r\n"
         "  STREAM OFF         Stop CSV telemetry\r\n"
         "  CAL AUTO|FREEZE|BYPASS|RESET\r\n"
-        "  DRIVE DAC|GPIO     J3 PA4/PA5 drive mode (default GPIO+DMA)\r\n"
+        "  OUT 1VPP|TTL       J3 output: calibrated 1Vpp analog (def) or 1000x TTL\r\n"
+        "  DACAMP <200..2047> 1Vpp DAC half-amp counts (def 1067 = 1.0Vpp hi-Z)\r\n"
+        "  DACOFF <-400..400> 1Vpp DAC zero-offset trim counts (def -57)\r\n"
+        "  DRIVE DAC|GPIO     TTL mode PA4/PA5 drive (default GPIO+DMA)\r\n"
         "  TMIN <1..200>      Min edge spacing in us (maps to TMIN_NS)\r\n"
         "  TMIN_NS <80..200000> Min edge spacing in ns (def 100; HW floor 82ns)\r\n"
         "  HYST <0..120>      Hysteresis in 1/256 edge (default 64)\r\n"
@@ -189,7 +204,13 @@ void printStat(const InterpEngine &engine, const Stm32InterpHal &hal) {
     b.str(" drive=");
     b.str((cfg.drive_mode == DriveMode::DacSymmetric) ? "DAC" : "GPIO");
     b.str(" out=");
-    b.str((cfg.drive_mode == DriveMode::DacSymmetric) ? "DAC" : "DMA");
+    if (cfg.out_mode == OutputMode::Analog1Vpp) {
+        b.str("1VPP");
+    } else {
+        b.str((cfg.drive_mode == DriveMode::DacSymmetric) ? "TTL_DAC" : "TTL_DMA");
+    }
+    b.str(" dac_amp="); b.u32(cfg.dac_amp_counts);
+    b.str(" dac_off="); b.i32(cfg.dac_zero_trim);
     b.str(" adc_khz=100");
     b.str(" tmin_ns="); b.u32(cfg.min_edge_ns);
     b.str(" tmin_us="); b.u32(cfg.min_edge_us);
@@ -324,6 +345,25 @@ void handleCommand(char *line, InterpEngine &engine, Stm32InterpHal &hal,
         IrqGuard lock;
         engine.resetCalibration();
         usbWriteStr("OK CAL RESET\r\n");
+    } else if (std::strcmp(line, "OUT 1VPP") == 0) {
+        engine.setOutputMode(OutputMode::Analog1Vpp);
+        hal.setOutputMode(OutputMode::Analog1Vpp);
+        usbWriteStr("OK OUT 1VPP\r\n");
+    } else if (std::strcmp(line, "OUT TTL") == 0) {
+        engine.setOutputMode(OutputMode::Ttl1000x);
+        hal.setOutputMode(OutputMode::Ttl1000x);
+        usbWriteStr("OK OUT TTL\r\n");
+    } else if ((std::strncmp(line, "DACAMP ", 7U) == 0) && parseU32(line + 7, val)) {
+        engine.setDacAmpCounts(static_cast<uint16_t>(val));
+        usbWriteStr("OK DACAMP\r\n");
+    } else if (std::strncmp(line, "DACOFF ", 7U) == 0) {
+        int32_t sv = 0;
+        if (parseI32(line + 7, sv)) {
+            engine.setDacZeroTrim(static_cast<int16_t>(sv));
+            usbWriteStr("OK DACOFF\r\n");
+        } else {
+            usbWriteStr("ERR DACOFF RANGE -400..400\r\n");
+        }
     } else if (std::strcmp(line, "DRIVE DAC") == 0) {
         engine.setDriveMode(DriveMode::DacSymmetric);
         hal.setDriveMode(DriveMode::DacSymmetric);
@@ -429,6 +469,7 @@ int main() {
         engine.applyNvRecord(nv);
         hal.setDriveMode(engine.config().drive_mode);
         hal.setMinEdgeNs(engine.config().min_edge_ns);
+        hal.setOutputMode(engine.config().out_mode);
     }
 
     /* Power on J1 (1Vpp input) and J3 (TTL diff output); J2 stays OFF */

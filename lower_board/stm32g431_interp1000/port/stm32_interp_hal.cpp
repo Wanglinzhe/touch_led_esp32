@@ -56,7 +56,8 @@ void Stm32InterpHal::init(InterpEngine &engine) {
     initTimers();
     initOutputDma();
     setMinEdgeNs(engine.config().min_edge_ns);
-    setDriveMode(engine.config().drive_mode);
+    drive_mode_ = engine.config().drive_mode;
+    setOutputMode(engine.config().out_mode);
     initUsb();
     initWatchdog();
 }
@@ -557,6 +558,88 @@ void Stm32InterpHal::zeroJ2Counters() {
     j2_z_count_ = 0U;
 }
 
+void Stm32InterpHal::configureOutputHardware() {
+    TIM7->CR1  &= ~TIM_CR1_CEN;
+    TIM7->DIER  = 0U;
+    DMA2_Channel1->CCR &= ~DMA_CCR_EN;
+    while ((DMA2_Channel1->CCR & DMA_CCR_EN) != 0U) {}
+    DMA2->IFCR  = 0x0000000FU;
+    dma_active_ = false;
+
+    GPIO_InitTypeDef g{};
+    if (out_mode_ == OutputMode::Analog1Vpp) {
+        HAL_NVIC_DisableIRQ(TIM7_IRQn);
+        g.Mode = GPIO_MODE_ANALOG;
+        g.Pull = GPIO_NOPULL;
+        g.Pin  = PIN_J3_A | PIN_J3_B;
+        HAL_GPIO_Init(GPIOA, &g);
+
+        DAC1->CR |= (DAC_CR_EN1 | DAC_CR_EN2);
+        for (volatile uint32_t i = 0U; i < 2600U; ++i) {
+            __NOP();
+        }
+        int32_t center = static_cast<int32_t>(kDacMidCode) +
+                         ((engine_ != nullptr) ? static_cast<int32_t>(engine_->config().dac_zero_trim)
+                                               : static_cast<int32_t>(kDacTrimDefault));
+        if (center < 0)    { center = 0; }
+        if (center > 4095) { center = 4095; }
+        DAC1->DHR12RD = (static_cast<uint32_t>(center) << 16U) | static_cast<uint32_t>(center);
+
+        DMA2_Channel1->CPAR = reinterpret_cast<uint32_t>(&DAC1->DHR12RD);
+        TIM7->PSC = 0U;
+        TIM7->ARR = 1699U;  /* Exact 100.000 kSPS (10.0 us spacing) */
+        TIM7->EGR = TIM_EGR_UG;
+        TIM7->SR  = 0U;
+    } else {
+        if (engine_ != nullptr) {
+            engine_->synthesizerMut().syncToEdge(engine_->interpolator().targetEdge32(),
+                                                 engine_->interpolator().targetEdge64());
+        }
+        if (drive_mode_ == DriveMode::DacSymmetric) {
+            g.Mode = GPIO_MODE_ANALOG;
+            g.Pull = GPIO_NOPULL;
+            g.Pin  = PIN_J3_A | PIN_J3_B;
+            HAL_GPIO_Init(GPIOA, &g);
+            DAC1->CR |= (DAC_CR_EN1 | DAC_CR_EN2);
+            for (volatile uint32_t i = 0U; i < 2600U; ++i) {
+                __NOP();
+            }
+            DAC1->DHR12RD = (dac_low_trimmed_ << 16U) | dac_low_trimmed_;
+        } else {
+            DAC1->CR &= ~(DAC_CR_EN1 | DAC_CR_EN2);
+            GPIOA->BSRR = (static_cast<uint32_t>(PIN_J3_A | PIN_J3_B) << 16U);
+            g.Mode  = GPIO_MODE_OUTPUT_PP;
+            g.Pull  = GPIO_NOPULL;
+            g.Speed = GPIO_SPEED_FREQ_MEDIUM;
+            g.Pin   = PIN_J3_A | PIN_J3_B;
+            HAL_GPIO_Init(GPIOA, &g);
+            DMA2_Channel1->CPAR = reinterpret_cast<uint32_t>(&GPIOA->BSRR);
+        }
+        configureTim7ForDriveMode();
+        if (output_enabled_ && (drive_mode_ == DriveMode::DacSymmetric)) {
+            TIM7->SR = 0U;
+            TIM7->CR1 |= TIM_CR1_CEN;
+        }
+    }
+}
+
+void Stm32InterpHal::setOutputMode(OutputMode mode) {
+    if (!dac_initialized_) {
+        out_mode_ = mode;
+        return;
+    }
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    if (out_mode_ == OutputMode::Ttl1000x) {
+        reapDmaOutput();
+    }
+    out_mode_ = mode;
+    configureOutputHardware();
+    if (primask == 0U) {
+        __enable_irq();
+    }
+}
+
 void Stm32InterpHal::setDriveMode(DriveMode mode) {
     if (!dac_initialized_) {
         drive_mode_ = mode;
@@ -564,36 +647,12 @@ void Stm32InterpHal::setDriveMode(DriveMode mode) {
     }
     const uint32_t primask = __get_PRIMASK();
     __disable_irq();
-    reapDmaOutput();
-    TIM7->CR1 &= ~TIM_CR1_CEN;
-
-    GPIO_InitTypeDef g{};
-    if (mode == DriveMode::DacSymmetric) {
-        g.Mode = GPIO_MODE_ANALOG;
-        g.Pull = GPIO_NOPULL;
-        g.Pin  = PIN_J3_A | PIN_J3_B;
-        HAL_GPIO_Init(GPIOA, &g);
-        DAC1->CR |= (DAC_CR_EN1 | DAC_CR_EN2);
-        /* ~15 us wakeup settling @ 170 MHz without HAL_Delay / SysTick dependency */
-        for (volatile uint32_t i = 0U; i < 2600U; ++i) {
-            __NOP();
-        }
-        DAC1->DHR12RD = (dac_low_trimmed_ << 16U) | dac_low_trimmed_;
-    } else {
-        DAC1->CR &= ~(DAC_CR_EN1 | DAC_CR_EN2);
-        GPIOA->BSRR = (static_cast<uint32_t>(PIN_J3_A | PIN_J3_B) << 16U);
-        g.Mode  = GPIO_MODE_OUTPUT_PP;
-        g.Pull  = GPIO_NOPULL;
-        g.Speed = GPIO_SPEED_FREQ_MEDIUM;
-        g.Pin   = PIN_J3_A | PIN_J3_B;
-        HAL_GPIO_Init(GPIOA, &g);
+    if (out_mode_ == OutputMode::Ttl1000x) {
+        reapDmaOutput();
     }
     drive_mode_ = mode;
-    configureTim7ForDriveMode();
-
-    if (output_enabled_ && (drive_mode_ == DriveMode::DacSymmetric)) {
-        TIM7->SR = 0U;
-        TIM7->CR1 |= TIM_CR1_CEN;
+    if (out_mode_ == OutputMode::Ttl1000x) {
+        configureOutputHardware();
     }
     if (primask == 0U) {
         __enable_irq();
@@ -615,7 +674,7 @@ void Stm32InterpHal::setMinEdgeNs(uint32_t ns) {
     if (ticks > 34000U) { ticks = 34000U; }  /* 200.0 us */
     min_edge_ticks_ = ticks;
 
-    if (drive_mode_ == DriveMode::DacSymmetric) {
+    if (drive_mode_ == DriveMode::DacSymmetric && out_mode_ == OutputMode::Ttl1000x) {
         uint32_t dac_ticks = (ns + 50U) / 100U;
         if (dac_ticks < 10U) { dac_ticks = 10U; }
         TIM7->ARR = dac_ticks - 1U;
@@ -630,18 +689,14 @@ void Stm32InterpHal::startOutputTimer(bool enable) {
     __disable_irq();
     output_enabled_ = enable;
     if (enable) {
-        if (drive_mode_ == DriveMode::GpioPushPull) {
-            configureTim7ForDriveMode();
-        } else {
-            TIM7->SR  = 0U;
-            TIM7->CNT = 0U;
-            TIM7->CR1 |= TIM_CR1_CEN;
-            TIM7->EGR = TIM_EGR_UG;  /* Sync initial A/B/Z pin state immediately */
-        }
+        configureOutputHardware();
     } else {
-        reapDmaOutput();
+        if (out_mode_ == OutputMode::Ttl1000x) {
+            reapDmaOutput();
+        }
         TIM7->CR1 &= ~TIM_CR1_CEN;
         TIM7->DIER = 0U;
+        DMA2_Channel1->CCR &= ~DMA_CCR_EN;
     }
     if (primask == 0U) {
         __enable_irq();
@@ -649,7 +704,8 @@ void Stm32InterpHal::startOutputTimer(bool enable) {
 }
 
 void Stm32InterpHal::kickOutputTimerIfIdle() {
-    if (!output_enabled_ || (engine_ == nullptr) || (drive_mode_ != DriveMode::DacSymmetric)) {
+    if (!output_enabled_ || (engine_ == nullptr) ||
+        (out_mode_ != OutputMode::Ttl1000x) || (drive_mode_ != DriveMode::DacSymmetric)) {
         return;
     }
     if (!engine_->synthesizer().hasPendingWork(engine_->interpolator().targetEdge32())) {
@@ -669,12 +725,40 @@ void Stm32InterpHal::kickOutputTimerIfIdle() {
 }
 
 void Stm32InterpHal::reapDmaOutput() {
-    if (!dma_active_) {
+    if (!dma_active_ || (out_mode_ != OutputMode::Ttl1000x)) {
         return;
     }
     uint32_t elapsed_ticks = 0U;
     uint32_t rem_after     = 0U;
     reapDmaBurst(elapsed_ticks, rem_after);
+}
+
+void Stm32InterpHal::serviceAnalogDacOutput() {
+    if (!output_enabled_ || (engine_ == nullptr)) {
+        return;
+    }
+    /* Stream 4 calibrated 1Vpp words to DAC1->DHR12RD at exact 100.000 kSPS (10.0 us spacing) */
+    TIM7->CR1 &= ~TIM_CR1_CEN;
+    TIM7->DIER = 0U;
+    DMA2_Channel1->CCR &= ~DMA_CCR_EN;
+    while ((DMA2_Channel1->CCR & DMA_CCR_EN) != 0U) {}
+
+    TIM7->SR   = 0U;
+    TIM7->ARR  = 1699U;
+    TIM7->CNT  = 1699U;  /* First sample transfers immediately (~5.9 ns), next 3 at 10, 20, 30 us */
+    DMA2->IFCR = 0x0000000FU;
+    DMA2_Channel1->CPAR  = reinterpret_cast<uint32_t>(&DAC1->DHR12RD);
+    DMA2_Channel1->CMAR  = reinterpret_cast<uint32_t>(dma_dac_);
+    DMA2_Channel1->CNDTR = kAdcDmaHalfLen;
+    DMA2_Channel1->CCR  |= DMA_CCR_EN;
+    TIM7->DIER = TIM_DIER_UDE;
+    TIM7->CR1  = TIM_CR1_CEN;
+
+    /* Drive J3 Z+- oscilloscope trigger / index mirror */
+    const bool z_hi = (engine_->config().z_mode == ZMode::PerCycle)
+                          ? engine_->analogCycleZHigh()
+                          : (HAL_GPIO_ReadPin(PIN_J1_Z_PORT, PIN_J1_Z) == GPIO_PIN_SET);
+    GPIOA->BSRR = z_hi ? PIN_J3_Z : (static_cast<uint32_t>(PIN_J3_Z) << 16U);
 }
 
 void Stm32InterpHal::reapDmaBurst(uint32_t &elapsed_ticks, uint32_t &rem_after) {
@@ -903,6 +987,8 @@ bool Stm32InterpHal::saveNvRecord(const InterpNvRecord &rec) {
     TIM6->CR1 &= ~TIM_CR1_CEN;
     reapDmaOutput();
     TIM7->CR1 &= ~TIM_CR1_CEN;
+    TIM7->DIER = 0U;
+    DMA2_Channel1->CCR &= ~DMA_CCR_EN;
 
     bool ok = waitIdle();
     if (ok && ((FLASH->CR & FLASH_CR_LOCK) != 0U)) {
@@ -986,17 +1072,30 @@ void Stm32InterpHal::processAdcBlock(const uint32_t *buf, unsigned count) {
     if ((engine_ == nullptr) || (count == 0U)) {
         return;
     }
-    for (unsigned i = 0U; i < count; ++i) {
-        const uint32_t w = buf[i];
-        const int16_t raw_sin = static_cast<int16_t>(static_cast<int32_t>(w & 0xFFFFU) - 8192);
-        const int16_t raw_cos = static_cast<int16_t>(static_cast<int32_t>(w >> 16U) - 8192);
-        const bool feed_cal = (i == (count - 1U));
-        engine_->onAdcSampleIsr(raw_sin, raw_cos, &Stm32InterpHal::cordicPhaseModulus, feed_cal);
-    }
-    if (drive_mode_ == DriveMode::GpioPushPull) {
-        serviceDmaOutput();
+    if (out_mode_ == OutputMode::Analog1Vpp) {
+        for (unsigned i = 0U; i < count; ++i) {
+            const uint32_t w = buf[i];
+            const int16_t raw_sin = static_cast<int16_t>(static_cast<int32_t>(w & 0xFFFFU) - 8192);
+            const int16_t raw_cos = static_cast<int16_t>(static_cast<int32_t>(w >> 16U) - 8192);
+            const bool feed_cal = (i == (count - 1U));
+            engine_->onAdcSampleIsr(raw_sin, raw_cos, &Stm32InterpHal::cordicPhaseModulus,
+                                    feed_cal, &dma_dac_[i]);
+        }
+        serviceAnalogDacOutput();
     } else {
-        kickOutputTimerIfIdle();
+        for (unsigned i = 0U; i < count; ++i) {
+            const uint32_t w = buf[i];
+            const int16_t raw_sin = static_cast<int16_t>(static_cast<int32_t>(w & 0xFFFFU) - 8192);
+            const int16_t raw_cos = static_cast<int16_t>(static_cast<int32_t>(w >> 16U) - 8192);
+            const bool feed_cal = (i == (count - 1U));
+            engine_->onAdcSampleIsr(raw_sin, raw_cos, &Stm32InterpHal::cordicPhaseModulus,
+                                    feed_cal, nullptr);
+        }
+        if (drive_mode_ == DriveMode::GpioPushPull) {
+            serviceDmaOutput();
+        } else {
+            kickOutputTimerIfIdle();
+        }
     }
 }
 
