@@ -887,6 +887,76 @@ void testDmaBurstHighSpeedAndZeroTail() {
     assertTrue(dec.count == eng.synthesizer().emittedEdge64(), "decoder mismatch after preemption/reversal");
 }
 
+void testAmplitudeShiftNoDeadlockAndAgc() {
+    std::printf("[13/13] Testing radius-gate deadlock recovery & zero-phase common-mode AGC...\n");
+    constexpr double kOffS   = 60.0;
+    constexpr double kOffC   = -80.0;
+    constexpr double kDeltaR = 6.0 * kPi / 180.0;
+
+    InterpEngine eng;
+    eng.setCalMode(CalMode::AutoOnline);
+    eng.setLpfShift(1U);
+    eng.setStillBandEdges(0U);
+
+    /* Phase 1: Lock on small circle (amp_s=2000, amp_c=1850; 7.2 deg/cal-sample < 11.25 deg sector) */
+    for (int i = 0; i < 600; ++i) {
+        const double th = (static_cast<double>(i) / 200.0) * (2.0 * kPi);
+        const int16_t rs = static_cast<int16_t>(std::lround(kOffS + 2000.0 * std::sin(th)));
+        const int16_t rc = static_cast<int16_t>(std::lround(kOffC + 1850.0 * std::cos(th + kDeltaR)));
+        eng.onAdcSampleIsr(rs, rc, &swPhaseMod, (i % 4) == 0);
+        (void)eng.serviceMainLoop(static_cast<uint32_t>(i));
+    }
+    assertTrue(eng.calibrator().params().valid, "Phase 1 small-circle cal did not lock");
+    const uint32_t fits_p1 = eng.calibrator().params().fit_count;
+
+    /* Phase 2: Step amplitude UP 2.25x (amp_s=4500, amp_c=4160; 4500 > 2000 * 1.375) */
+    uint16_t p2_min_r = 65535U, p2_max_r = 0U;
+    double max_ang_err_deg = 0.0;
+    for (int i = 0; i < 1200; ++i) {
+        const double th = (static_cast<double>(i) / 200.0) * (2.0 * kPi);
+        const int16_t rs = static_cast<int16_t>(std::lround(kOffS + 4500.0 * std::sin(th)));
+        const int16_t rc = static_cast<int16_t>(std::lround(kOffC + 4160.0 * std::cos(th + kDeltaR)));
+        eng.onAdcSampleIsr(rs, rc, &swPhaseMod, (i % 4) == 0);
+        (void)eng.serviceMainLoop(600U + static_cast<uint32_t>(i));
+        if (i >= 1100 && (i % 4) == 0) {
+            const InterpTelemetry t = eng.telemetry();
+            if (t.cal_radius < p2_min_r) { p2_min_r = t.cal_radius; }
+            if (t.cal_radius > p2_max_r) { p2_max_r = t.cal_radius; }
+            double a_err = std::atan2(static_cast<double>(t.cal_sin), static_cast<double>(t.cal_cos)) -
+                           std::atan2(std::sin(th), std::cos(th));
+            while (a_err > kPi)  { a_err -= 2.0 * kPi; }
+            while (a_err < -kPi) { a_err += 2.0 * kPi; }
+            const double deg = std::fabs(a_err) * (180.0 / kPi);
+            if (deg > max_ang_err_deg) { max_ang_err_deg = deg; }
+        }
+    }
+    const uint32_t fits_p2 = eng.calibrator().params().fit_count;
+
+    /* Phase 3: Step amplitude DOWN to 2400 / 2220 */
+    uint16_t p3_min_r = 65535U, p3_max_r = 0U;
+    for (int i = 0; i < 800; ++i) {
+        const double th = (static_cast<double>(i) / 200.0) * (2.0 * kPi);
+        const int16_t rs = static_cast<int16_t>(std::lround(kOffS + 2400.0 * std::sin(th)));
+        const int16_t rc = static_cast<int16_t>(std::lround(kOffC + 2220.0 * std::cos(th + kDeltaR)));
+        eng.onAdcSampleIsr(rs, rc, &swPhaseMod, (i % 4) == 0);
+        (void)eng.serviceMainLoop(1900U + static_cast<uint32_t>(i));
+        if (i >= 700 && (i % 4) == 0) {
+            const uint16_t cr = eng.telemetry().cal_radius;
+            if (cr < p3_min_r) { p3_min_r = cr; }
+            if (cr > p3_max_r) { p3_max_r = cr; }
+        }
+    }
+
+    std::printf("  fits: %u -> %u | up 2.25x R=[%u..%u] ang_err=%.3f deg | down R=[%u..%u]\n",
+                fits_p1, fits_p2, p2_min_r, p2_max_r, max_ang_err_deg, p3_min_r, p3_max_r);
+    assertTrue(fits_p2 > fits_p1, "calibrator deadlocked on small circle instead of re-fitting");
+    assertTrue(p2_min_r >= (kTargetRadius - 150) && p2_max_r <= (kTargetRadius + 150),
+               "AGC failed to stabilize 2.25x up-step near 4914 +/- 150");
+    assertTrue(p3_min_r >= (kTargetRadius - 150) && p3_max_r <= (kTargetRadius + 150),
+               "AGC failed to stabilize down-step near 4914 +/- 150");
+    assertTrue(max_ang_err_deg < 0.25, "phase error exceeded 0.25 deg after amplitude shift + AGC");
+}
+
 }  // namespace
 
 int main() {
@@ -902,6 +972,7 @@ int main() {
     testHighSpeedCalibrationStability();
     testZeroLagSteadyMotion();
     testDmaBurstHighSpeedAndZeroTail();
-    std::printf("\nALL 12 TEST SUITES PASSED.\n");
+    testAmplitudeShiftNoDeadlockAndAgc();
+    std::printf("\nALL 13 TEST SUITES PASSED.\n");
     return 0;
 }

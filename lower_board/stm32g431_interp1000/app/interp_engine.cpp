@@ -21,6 +21,7 @@ void InterpEngine::resetAll() {
     last_cal_rad_   = 0U;
     last_phase_q31_ = 0;
     adc_sample_cnt_ = 0U;
+    agc_gain_q14_   = 16384U;
     last_vel_ms_    = 0U;
     last_fit_ms_    = 0U;
     last_vel_e64_   = 0;
@@ -31,7 +32,8 @@ void InterpEngine::resetAll() {
 
 void InterpEngine::resetCalibration() {
     cal_.reset();
-    last_fit_ms_ = 0U;
+    agc_gain_q14_ = 16384U;
+    last_fit_ms_  = 0U;
 }
 
 void InterpEngine::setMinEdgeUs(uint16_t us) {
@@ -174,10 +176,39 @@ void InterpEngine::onAdcSampleIsr(int16_t raw_sin, int16_t raw_cos, PhaseModFn p
         phase_fn(cal_cos, cal_sin, cal_phase, cal_rad);
     }
 
-    last_cal_sin_   = cal_sin;
-    last_cal_cos_   = cal_cos;
-    last_cal_rad_   = cal_rad;
     last_phase_q31_ = cal_phase;
+
+    /* Common-mode AGC runs ONLY once per frame (feed_cal) for telemetry/Lissajous display.
+     * interp_.update() receives PRE-AGC cal_phase and cal_rad (0.000 deg phase error, LOS preserved). */
+    if (feed_cal) {
+        if (bypass || !cal_valid) {
+            agc_gain_q14_ = 16384U;
+            last_cal_sin_ = cal_sin;
+            last_cal_cos_ = cal_cos;
+            last_cal_rad_ = cal_rad;
+        } else {
+            if (cal_rad >= cfg_.los_min_radius) {
+                const uint32_t r_out = (static_cast<uint32_t>(cal_rad) * agc_gain_q14_) >> 14U;
+                int32_t err = kTargetRadius - static_cast<int32_t>(r_out);
+                if (err > kTargetRadius)  { err = kTargetRadius; }
+                if (err < -kTargetRadius) { err = -kTargetRadius; }
+                const int32_t prod = err * static_cast<int32_t>(agc_gain_q14_);
+                int32_t step = (prod >= 0) ? (prod >> 16) : -((-prod) >> 16);
+                /* Rate-limit AGC step (<= 0.39%/frame) so isolated 1-sample glitches never jerk gain */
+                if (step > 64)  { step = 64; }
+                if (step < -64) { step = -64; }
+                int32_t next_g = static_cast<int32_t>(agc_gain_q14_) + step;
+                if (next_g < 4096)  { next_g = 4096; }
+                if (next_g > 65536) { next_g = 65536; }
+                agc_gain_q14_ = static_cast<uint32_t>(next_g);
+            }
+            const int32_t ds = (static_cast<int32_t>(cal_sin) * static_cast<int32_t>(agc_gain_q14_) + 8192) >> 14;
+            const int32_t dc = (static_cast<int32_t>(cal_cos) * static_cast<int32_t>(agc_gain_q14_) + 8192) >> 14;
+            last_cal_sin_ = static_cast<int16_t>((ds > 16383) ? 16383 : ((ds < -16383) ? -16383 : ds));
+            last_cal_cos_ = static_cast<int16_t>((dc > 16383) ? 16383 : ((dc < -16383) ? -16383 : dc));
+            last_cal_rad_ = static_cast<uint16_t>((static_cast<uint32_t>(cal_rad) * agc_gain_q14_ + 8192U) >> 14U);
+        }
+    }
 
     const bool was_init = interp_.isInitialized();
     interp_.update(cal_phase, cal_rad, cfg_.hyst_q8, cfg_.los_min_radius,

@@ -371,7 +371,7 @@ class SerialWorker:
 
 
 class Interp1000MonitorApp:
-    kLissajousMax = 240
+    kLissajousMax = 100
     kTrendMax = 300
     kLogMax = 50000
 

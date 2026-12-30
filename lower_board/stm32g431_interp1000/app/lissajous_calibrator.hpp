@@ -49,6 +49,7 @@ public:
         last_sample_phase_q31_ = 0;
         has_last_sample_ = false;
         running_rad_q4_ = 0U;
+        rad_outlier_streak_ = 0U;
         fit_ready_ = false;
         std::memset(sector_sin_q3_, 0, sizeof(sector_sin_q3_));
         std::memset(sector_cos_q3_, 0, sizeof(sector_cos_q3_));
@@ -63,6 +64,7 @@ public:
         last_sample_phase_q31_ = 0;
         has_last_sample_ = false;
         running_rad_q4_ = 0U;
+        rad_outlier_streak_ = 0U;
         fit_ready_ = false;
         std::memset(sector_sin_q3_, 0, sizeof(sector_sin_q3_));
         std::memset(sector_cos_q3_, 0, sizeof(sector_cos_q3_));
@@ -130,17 +132,32 @@ public:
             has_last_sample_ = true;
         }
 
-        /* 2. Transient radius-dropout / spike rejection (+/-40% vs slow running radius) */
+        /* 2. Transient radius-dropout / spike rejection (+/-25% vs running radius)
+         * with sustained airgap-shift recovery (prevents permanent deadlock on small circle). */
         const uint32_t r_q4 = static_cast<uint32_t>(rough_radius) << 4U;
         if (running_rad_q4_ == 0U) {
             running_rad_q4_ = r_q4;
+            rad_outlier_streak_ = 0U;
         } else {
             const uint32_t avg_r = running_rad_q4_ >> 4U;
-            const uint32_t lo_r  = (avg_r * 5U) >> 3U;   /* ~62.5% zero-div lower bound */
-            const uint32_t hi_r  = (avg_r * 11U) >> 3U;  /* ~137.5% zero-div upper bound */
+            const uint32_t lo_r  = (avg_r * 6U) >> 3U;   /* 75% zero-div lower bound */
+            const uint32_t hi_r  = (avg_r * 10U) >> 3U;  /* 125% zero-div upper bound */
             if ((rough_radius < lo_r) || (rough_radius > hi_r)) {
+                if (++rad_outlier_streak_ >= 8U) {
+                    /* Sustained real amplitude shift: re-anchor and restart partial sectors
+                     * without wiping active params_ so two different-sized circles never mix. */
+                    running_rad_q4_     = r_q4;
+                    rad_outlier_streak_ = 0U;
+                    sector_mask_        = 0U;
+                    sector_updates_     = 0U;
+                    last_fit_updates_   = 0U;
+                    last_sector_bin_    = 0xFFU;
+                    prev_sector_bin_    = 0xFFU;
+                    fit_ready_          = false;
+                }
                 return;
             }
+            rad_outlier_streak_ = 0U;
             const int32_t dr = static_cast<int32_t>(r_q4) - static_cast<int32_t>(running_rad_q4_);
             running_rad_q4_ = static_cast<uint32_t>(static_cast<int32_t>(running_rad_q4_) + (dr >> 4));
         }
@@ -366,9 +383,12 @@ public:
             candidate.gain_cos_q14 = static_cast<int32_t>(std::lround(gc_f));
             candidate.phase_k_q14  = static_cast<int32_t>(std::lround(pk_f));
         } else {
-            /* Ultra-smooth refinement (8% new + 92% old) prevents visible amplitude jumping */
-            constexpr double kBlend = 0.08;
-            constexpr double kKeep  = 1.0 - kBlend;
+            /* Smooth refinement (8% new) when steady; faster (35% new) on clean >15% airgap shift */
+            const bool amp_shifted = (rms_pct < 1.5) && (params_.amp_sin > 1.0f) &&
+                                     (std::fabs(amp_s - static_cast<double>(params_.amp_sin)) >
+                                      0.15 * static_cast<double>(params_.amp_sin));
+            const double kBlend = amp_shifted ? 0.35 : 0.08;
+            const double kKeep  = 1.0 - kBlend;
             candidate.offset_sin   = static_cast<int16_t>(std::lround(kBlend * off_s + kKeep * params_.offset_sin));
             candidate.offset_cos   = static_cast<int16_t>(std::lround(kBlend * off_c + kKeep * params_.offset_cos));
             candidate.gain_sin_q14 = static_cast<int32_t>(std::lround(kBlend * gs_f  + kKeep * params_.gain_sin_q14));
@@ -403,6 +423,7 @@ private:
     int32_t  last_sample_phase_q31_ = 0;
     bool     has_last_sample_       = false;
     uint32_t running_rad_q4_        = 0U;
+    uint8_t  rad_outlier_streak_    = 0U;
     bool     fit_ready_             = false;
 };
 

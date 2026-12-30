@@ -109,6 +109,7 @@ private:
     volatile uint16_t last_cal_rad_   = 0U;
     volatile int32_t  last_phase_q31_ = 0;
     volatile uint32_t adc_sample_cnt_ = 0U;
+    uint32_t          agc_gain_q14_   = 16384U;
 
     uint32_t last_vel_ms_  = 0U;
     uint32_t last_fit_ms_  = 0U;
