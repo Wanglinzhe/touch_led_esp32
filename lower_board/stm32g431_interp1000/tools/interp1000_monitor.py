@@ -1047,7 +1047,7 @@ def run_self_test() -> int:
     # 2. Parse 6-line STAT (incl. USB diagnostics) & malformed-line resilience
     st = StatSnapshot()
     for ln in (
-        "STAT mode=AUTO drive=GPIO out=DMA adc_khz=250 tmin_ns=100 tmin_us=1 hyst=90 zwidth=1 zmode=CYCLE dir=0 lpf=4 still=12 lock=1 pwr=ON en_j1=1 en_j3=1 v5_mv=4420",
+        "STAT mode=AUTO drive=GPIO out=DMA adc_khz=100 tmin_ns=100 tmin_us=1 hyst=90 zwidth=1 zmode=CYCLE dir=0 lpf=4 still=12 lock=1 pwr=ON en_j1=1 en_j3=1 v5_mv=4420",
         "CAL valid=1 fits=20 sectors=0xFFFFFFFF off=(-54,147) gs=13546 gc=14437 pk=-614 dphi_deg=-2.32 rms_pct=1.27",
         "OUT tgt=-893 emit=-893 lag=0 peak_lag=12 vel_e/s=0 Z=1/22 flt=[]",
         "CNT dec=-893 ill=0 j2=-893 j2z=22",

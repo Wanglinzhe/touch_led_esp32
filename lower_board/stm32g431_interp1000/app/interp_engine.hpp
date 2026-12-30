@@ -55,7 +55,7 @@ public:
         j1_q_      = j1_q;
     }
 
-    /** Called inside DMA1_Channel1 ISR (250 kSPS hardware differential ADC). */
+    /** Called inside DMA1_Channel1 ISR (100 kSPS hardware differential ADC). */
     void onAdcSampleIsr(int16_t raw_sin, int16_t raw_cos, PhaseModFn phase_fn,
                         bool feed_cal = true);
 

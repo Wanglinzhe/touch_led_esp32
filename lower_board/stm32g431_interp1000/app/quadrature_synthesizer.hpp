@@ -22,8 +22,8 @@ class QuadratureSynthesizer {
 public:
     static constexpr int32_t  kOverspeedThreshEdges = static_cast<int32_t>(kEdgesPerCycle);
     static constexpr uint32_t kZStationaryTicks     = 16U;
-    static constexpr uint16_t kMaxBurstEdges        = 256U;
-    static constexpr uint16_t kMaxBurstWords        = kMaxBurstEdges + 4U; /* 1 lead NOP + 256 edges + 2 tail NOPs */
+    static constexpr uint16_t kMaxBurstEdges        = 512U;
+    static constexpr uint16_t kMaxBurstWords        = kMaxBurstEdges + 4U; /* 1 lead NOP + 512 edges + 2 tail NOPs */
     static constexpr uint16_t kNoZRise              = 0xFFFFU;
 
     struct BurstPlan {

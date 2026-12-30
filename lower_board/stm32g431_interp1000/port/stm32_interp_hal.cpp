@@ -224,7 +224,7 @@ void Stm32InterpHal::initAnalog() {
     __HAL_RCC_DMA1_CLK_ENABLE();
     __HAL_RCC_DMAMUX1_CLK_ENABLE();
 
-    /* DMA1 Ch1: dual diff ADC CDR -> circular ping-pong buffer (4 samples/half = 16 us frame @ 250 kSPS) */
+    /* DMA1 Ch1: dual diff ADC CDR -> circular ping-pong buffer (4 samples/half = 40 us frame @ 100 kSPS) */
     hdma_adc1_.Instance                 = DMA1_Channel1;
     hdma_adc1_.Init.Request             = DMA_REQUEST_ADC1;
     hdma_adc1_.Init.Direction           = DMA_PERIPH_TO_MEMORY;
@@ -280,7 +280,7 @@ void Stm32InterpHal::initAnalog() {
         enterSafeFaultState();
     }
 
-    ch.SamplingTime = ADC_SAMPLETIME_6CYCLES_5;  /* 4*19 cyc / 42.5 MHz = 1.788 us < 4.0 us (250 kSPS) */
+    ch.SamplingTime = ADC_SAMPLETIME_6CYCLES_5;  /* 4*19 cyc / 42.5 MHz = 1.788 us < 10.0 us (100 kSPS) */
     ch.SingleDiff   = ADC_DIFFERENTIAL_ENDED;
     ch.OffsetNumber = ADC_OFFSET_NONE;
 
@@ -373,11 +373,11 @@ void Stm32InterpHal::initTimers() {
     HAL_NVIC_SetPriority(TIM4_IRQn, 3, 0);
     HAL_NVIC_EnableIRQ(TIM4_IRQn);
 
-    /* TIM6: 170 MHz / 680 = 250 kHz TRGO exact (4.0 us per dual differential ADC sample) */
+    /* TIM6: 170 MHz / 1700 = 100 kHz TRGO exact (10.0 us per dual differential ADC sample) */
     htim6_.Instance         = TIM6;
     htim6_.Init.Prescaler   = 0U;
     htim6_.Init.CounterMode = TIM_COUNTERMODE_UP;
-    htim6_.Init.Period      = 679U;
+    htim6_.Init.Period      = 1699U;
     if (HAL_TIM_Base_Init(&htim6_) != HAL_OK) {
         enterSafeFaultState();
     }
@@ -395,6 +395,11 @@ void Stm32InterpHal::initTimers() {
     TIM7->EGR  = TIM_EGR_UG;
     TIM7->SR   = 0U;
     HAL_NVIC_SetPriority(TIM7_IRQn, 0, 0);
+
+    /* Enable Cortex-M4 DWT cycle counter for real-time ISR load telemetry */
+    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+    DWT->CYCCNT = 0U;
+    DWT->CTRL  |= DWT_CTRL_CYCCNTENA_Msk;
 }
 
 void Stm32InterpHal::initOutputDma() {
@@ -996,6 +1001,7 @@ void Stm32InterpHal::processAdcBlock(const uint32_t *buf, unsigned count) {
 }
 
 void Stm32InterpHal::irqDmaAdc() {
+    const uint32_t t0 = DWT->CYCCNT;
     const uint32_t isr = DMA1->ISR;
     if ((isr & DMA_ISR_HTIF1) != 0U) {
         DMA1->IFCR = DMA_IFCR_CHTIF1;
@@ -1013,6 +1019,11 @@ void Stm32InterpHal::irqDmaAdc() {
     }
     if ((ADC2->ISR & ADC_ISR_OVR) != 0U) {
         ADC2->ISR = ADC_ISR_OVR;
+    }
+    const uint32_t dt = DWT->CYCCNT - t0;
+    isr_last_cyc_ = dt;
+    if (dt > isr_max_cyc_) {
+        isr_max_cyc_ = dt;
     }
 }
 

@@ -34,7 +34,7 @@ public:
     static constexpr uint32_t kNumSectors       = 32U;
     static constexpr uint32_t kFullSectorMask   = 0xFFFFFFFFU;
     static constexpr uint32_t kRefitHitInterval = 64U;
-    /* Reject samples exceeding 30 deg/sample (~5.2 kHz @ 62.5 kHz cal feed rate) to prevent aliasing */
+    /* Reject samples exceeding 30 deg/sample (~2.1 kHz @ 25 kHz cal feed rate) to prevent aliasing */
     static constexpr int32_t  kMaxStepQ31       = 357913941;
 
     OnlineLissajousCalibrator() { reset(); }

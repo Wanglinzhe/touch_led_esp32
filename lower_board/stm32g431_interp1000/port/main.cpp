@@ -190,7 +190,7 @@ void printStat(const InterpEngine &engine, const Stm32InterpHal &hal) {
     b.str((cfg.drive_mode == DriveMode::DacSymmetric) ? "DAC" : "GPIO");
     b.str(" out=");
     b.str((cfg.drive_mode == DriveMode::DacSymmetric) ? "DAC" : "DMA");
-    b.str(" adc_khz=250");
+    b.str(" adc_khz=100");
     b.str(" tmin_ns="); b.u32(cfg.min_edge_ns);
     b.str(" tmin_us="); b.u32(cfg.min_edge_us);
     b.str(" hyst="); b.u32(cfg.hyst_q8);
@@ -247,6 +247,7 @@ void printStat(const InterpEngine &engine, const Stm32InterpHal &hal) {
     b.str(" susp="); b.u32(g_usb_stats.suspend_cnt);
     b.str(" drop="); b.u32(g_usb_stats.tx_drop);
     b.str(" pma="); b.u32(g_usb_stats.pmaovr_cnt);
+    b.str(" isr_cyc="); b.u32(hal.isrLastCycles()); b.ch('/'); b.u32(hal.isrMaxCycles());
     b.str("\r\n");
 
     usbWrite(out, b.pos);
@@ -386,6 +387,7 @@ void handleCommand(char *line, InterpEngine &engine, Stm32InterpHal &hal,
         hal.reapDmaOutput();
         engine.zeroPosition();
         hal.zeroJ2Counters();
+        hal.resetIsrCycleStats();
         usbWriteStr("OK ZERO\r\n");
     } else if (std::strcmp(line, "PWR ON") == 0) {
         ocp_latched = false;

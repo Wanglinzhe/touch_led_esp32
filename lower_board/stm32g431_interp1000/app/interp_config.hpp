@@ -9,7 +9,7 @@ namespace grating::interp1000 {
 /* Interpolation geometry: 1000 full A/B cycles per 1Vpp electrical period = 4000 quadrature edges.
  * On a 20 um pitch scale: 20 um / 4000 = 5 nm per quadrature edge.
  *
- * Standard 1.000 Vpp differential target radius on PCB (VREF=2500 mV, 250 kSPS 1-rank dual
+ * Standard 1.000 Vpp differential target radius on PCB (VREF=2500 mV, 100 kSPS 1-rank dual
  * hardware differential ADC with 4x HW oversampling -> 0..16380, midpoint 8192, THS4521 AFE G=3.0x):
  *   +/-0.500 V peak at J1 -> +/-1.500 V diff at ADC -> (1500 / 2500) * 8192 = 4915 (~4914) counts. */
 constexpr uint32_t kInterpCycles         = 1000U;

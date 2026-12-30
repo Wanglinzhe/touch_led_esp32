@@ -15,7 +15,7 @@ class InterpEngine;
  * Hardware abstraction singleton for STM32G431CBT6 (ProPrj_touch_lcd_0DRC_FIXED_main).
  * Manages:
  *   - 24 MHz HSE -> 170 MHz PLL (with 16 MHz HSI fallback), 2.500 V VREFBUF
- *   - 250 kSPS 1-rank dual hardware differential ADC1/ADC2 + DMA1_Ch1 (4x HW oversampling)
+ *   - 100 kSPS 1-rank dual hardware differential ADC1/ADC2 + DMA1_Ch1 (4x HW oversampling)
  *   - Zero-overhead hardware CORDIC (PHASE + modulus)
  *   - TIM7 + DMA2_Ch1 -> GPIOA->BSRR zero-CPU quadrature burst engine (DAC fallback via TIM7 ISR)
  *   - EXTI0 J1 Z capture, P/Q forwarding, J1/J3 5V TPS2051B power + OCP
@@ -95,6 +95,10 @@ public:
     void irqTim4();
     void irqExti0();
 
+    uint32_t isrLastCycles() const { return isr_last_cyc_; }
+    uint32_t isrMaxCycles() const { return isr_max_cyc_; }
+    void     resetIsrCycleStats() { isr_max_cyc_ = 0U; }
+
     /* ST HAL callbacks */
     void onAdcHalfCplt(ADC_HandleTypeDef *hadc);
     void onAdcFullCplt(ADC_HandleTypeDef *hadc);
@@ -103,9 +107,9 @@ public:
 private:
     Stm32InterpHal() = default;
 
-    static constexpr size_t   kAdcDmaHalfLen = 4U;     /* 4 samples @ 250 kSPS = 16.0 us frame (62.5 kHz ISR) */
+    static constexpr size_t   kAdcDmaHalfLen = 4U;     /* 4 samples @ 100 kSPS = 40.0 us frame (25 kHz ISR) */
     static constexpr size_t   kAdcHalfWords  = kAdcDmaHalfLen; /* 1 CDR word per dual diff sample */
-    static constexpr uint32_t kFrameTicks    = 2720U;  /* 16.0 us @ 170 MHz */
+    static constexpr uint32_t kFrameTicks    = 6800U;  /* 40.0 us @ 170 MHz */
 
     static uint16_t applyBoardDacTrim(uint16_t code);
 
@@ -147,6 +151,8 @@ private:
     bool               dac_initialized_  = false;
     volatile bool      output_enabled_   = false;
     volatile uint32_t  j2_z_count_       = 0U;
+    volatile uint32_t  isr_last_cyc_     = 0U;
+    volatile uint32_t  isr_max_cyc_      = 0U;
 };
 
 }  // namespace grating::interp1000

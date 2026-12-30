@@ -740,7 +740,7 @@ void testZeroLagSteadyMotion() {
 }
 
 void testDmaBurstHighSpeedAndZeroTail() {
-    std::printf("[12/12] Testing zero-CPU DMA burst (250kSPS, 3kHz sine, 12 MEdges/s, zero tail)...\n");
+    std::printf("[12/12] Testing zero-CPU DMA burst (100kSPS, 3kHz sine, 12 MEdges/s, zero tail)...\n");
     constexpr uint32_t kPinA = (1U << 4);
     constexpr uint32_t kPinB = (1U << 5);
     constexpr uint32_t kPinZ = (1U << 3);
@@ -781,13 +781,13 @@ void testDmaBurstHighSpeedAndZeroTail() {
     const uint32_t init_bsrr = eng.synthesizer().currentAbzBsrr(kPinA, kPinB, kPinZ);
     applyBsrr(init_bsrr);
 
-    /* 250 kSPS = 4 samples per 16.0 us frame.
-     * 3.01 kHz sine = 12.05 MEdges/s = 192 edges per 16.0 us frame (< 256 burst max, <= 194 HW max).
+    /* 100 kSPS = 4 samples per 40.0 us frame.
+     * 3.03 kHz sine = 12.12 MEdges/s = 485 edges per 40.0 us frame (< 512 burst max, <= 485 HW max).
      * Stop just before 4th wrap so a brick-wall 60 mm/s -> 0 stop tests exact zero-tail recovery
      * without crossing the 5th Z mark at edge 16002. */
     constexpr int kTotalCycles = 4;
-    constexpr int kSamplesPerCycle = 83;  /* 250 kHz / 3.01 kHz */
-    constexpr int kRunSamples = kTotalCycles * kSamplesPerCycle - 4;
+    constexpr int kSamplesPerCycle = 33;  /* 100 kHz / 3.03 kHz */
+    constexpr int kRunSamples = kTotalCycles * kSamplesPerCycle - 2;
     int max_frame_lag = 0;
     int64_t max_emitted = 0;
 
@@ -799,7 +799,7 @@ void testDmaBurstHighSpeedAndZeroTail() {
 
         if ((s % 4) == 0) {
             if (eng.synthesizerMut().buildDmaBurst(
-                    eng.interpolator().targetEdge32(), 194U, 0U,
+                    eng.interpolator().targetEdge32(), 485U, 0U,
                     eng.config().z_width_edges, eng.config().z_mode,
                     kPinA, kPinB, kPinZ, bsrr_buf, plan)) {
                 for (uint16_t i = 0U; i < plan.total_words; ++i) {
@@ -815,7 +815,7 @@ void testDmaBurstHighSpeedAndZeroTail() {
         }
     }
 
-    /* Sudden hard stop at exact end of kRunSamples: must settle with 0 backlog in 1 frame (16 us)! */
+    /* Sudden hard stop at exact end of kRunSamples: must settle with 0 backlog in 1 frame (40 us)! */
     const double final_theta = (static_cast<double>(kRunSamples) / static_cast<double>(kSamplesPerCycle)) * (2.0 * kPi);
     const int16_t fs = static_cast<int16_t>(std::lround(4914.0 * std::sin(final_theta)));
     const int16_t fc = static_cast<int16_t>(std::lround(4914.0 * std::cos(final_theta)));
@@ -824,7 +824,7 @@ void testDmaBurstHighSpeedAndZeroTail() {
             eng.onAdcSampleIsr(fs, fc, &swPhaseMod, (i == 3));
         }
         if (eng.synthesizerMut().buildDmaBurst(
-                eng.interpolator().targetEdge32(), 194U, 0U,
+                eng.interpolator().targetEdge32(), 485U, 0U,
                 eng.config().z_width_edges, eng.config().z_mode,
                 kPinA, kPinB, kPinZ, bsrr_buf, plan)) {
             for (uint16_t i = 0U; i < plan.total_words; ++i) {
